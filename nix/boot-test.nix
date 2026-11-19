@@ -1,4 +1,15 @@
 { self, pkgs }:
+let
+  package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+  # Every Run of the fake Pi plays this: who am I, was my home empty, can I read the other Run's home.
+  script = pkgs.writeText "fake-pi-script.json" (builtins.toJSON [ [
+    { bash = "id -un"; }
+    { bash = "ls -A $HOME | wc -l"; }
+    { bash = "echo mine > $HOME/mine; sleep 3"; }
+    { bash = ''for d in /home/pool*; do [ "$d" = "$HOME" ] || cat $d/mine; done 2>&1''; }
+    { bash = "echo $XDG_RUNTIME_DIR"; }
+  ] ]);
+in
 pkgs.testers.runNixOSTest {
   name = "ferro-boot";
   nodes.ferro = {
@@ -9,7 +20,8 @@ pkgs.testers.runNixOSTest {
       "f /run/host-secrets/op 0400 root root - hunter2hunter2"
       "f /run/host-secrets/anthropic 0400 root root - sk-test"
     ];
-    users.users.pool1 = { isNormalUser = true; };
+    ferromancer.maxConcurrentRuns = 2;
+    ferromancer.pi.command = [ "${pkgs.coreutils}/bin/env" "FAKE_PI_SCRIPT=${script}" "${package}/bin/fake-pi" ];
     ferromancer.operator = { username = "op"; email = "op@example.com"; passwordFile = "/run/host-secrets/op"; };
     ferromancer.agents = {
       boss = { role = "owner"; description = "owns"; model = "anthropic/m"; };
@@ -19,7 +31,7 @@ pkgs.testers.runNixOSTest {
     };
     systemd.services.ferromancer.environment.FERRO_SWEEP_SECS = "2";
     ferromancer.providers.anthropic.apiKeyFile = "/run/host-secrets/anthropic";
-    ferromancer.package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+    ferromancer.package = package;
     # Mimic the microVM: tmpfs root, one persistent state disk (vda, as there is no root disk).
     virtualisation.diskImage = null;
     virtualisation.emptyDiskImages = [ 512 ];
@@ -43,7 +55,7 @@ pkgs.testers.runNixOSTest {
     ferro.succeed("curl -sf http://127.0.0.1/ | grep -q Ferromancer")
     count = "sudo -u ferromancer psql -d ferromancer -Atc 'select count(*), max(installed_on) from _sqlx_migrations'"
     before = ferro.succeed(count)
-    assert before.startswith("2|"), before  # 0001 + 0002
+    assert before.startswith("3|"), before  # 0001 to 0003
     ferro.systemctl("restart ferromancer")
     ferro.wait_for_open_port(8080)
     assert ferro.succeed(count) == before
@@ -149,6 +161,41 @@ pkgs.testers.runNixOSTest {
     ferro.succeed("test $(curl -s -o /dev/null -w '%{http_code}' -u op:hunter2hunter2 http://127.0.0.1/gitea/api/v1/repos/op/r/branches) = 200")
     ferro.succeed(f"cd /tmp && git clone -b feature/x {url} b && cat b/f")
     ferro.succeed(f"cd /tmp/a && echo more >> f && {git} commit -am g && git push origin feature/x && cd /tmp/b && git pull -q && grep -q more f")
+
+    # Runs: the backend starts the fake Pi as a transient unit under a pool user, in a home that is empty at start
+    # and wiped at the end; the Run row records the lifecycle and the events land in a session file.
+    psql = "sudo -u ferromancer psql -d ferromancer -Atc"
+    sock = "--unix-socket /run/ferromancer/ctl.sock -H 'Content-Type: application/json' http://x/runs"
+    start = lambda agent: f"sudo -u ferromancer curl -sf {sock} -d '{{\"agent\":\"{agent}\",\"prompt\":\"go\"}}'"
+    ferro.succeed("test $(" + start("ghost").replace("curl -sf", "curl -s -o /dev/null -w '%{http_code}'") + ") = 404")
+    ferro.fail(f"sudo -u pool1 curl -sf {sock} -d '{{}}'")  # a Workspace cannot reach the socket
+    ferro.succeed("touch /home/pool1/stale /home/pool2/stale")  # left over: must be gone when the Run starts
+    ferro.succeed(f"({start('dev')} & {start('rev')} & wait)")
+    ferro.wait_until_succeeds(f"test $({psql} \"select count(*) from runs where state='running'\") = 2")
+    ferro.succeed("pgrep -u pool1 fake-pi && pgrep -u pool2 fake-pi")  # two Runs, two users, same time
+    ferro.wait_until_succeeds(f"test $({psql} \"select count(*) from runs where state='succeeded'\") = 2")
+    users = set()
+    for row in ferro.succeed(f"{psql} 'select id, workspace_user, exit_reason, ended_at >= started_at from runs order by id'").splitlines():
+        rid, user, reason, ordered = row.split("|")
+        assert (reason, ordered) == ("settled", "t"), row
+        events = [json.loads(l) for l in ferro.succeed(f"cat /state/ferromancer/runs/{rid}.jsonl").splitlines()]
+        out = [e["result"]["content"][0]["text"] for e in events if e["type"] == "tool_execution_end"]
+        assert out[0].strip() == user, out  # its processes ran as the pool user
+        assert out[1].strip() == "0", out  # home empty at start
+        assert "Permission denied" in out[3], out  # the other Run's home is unreadable
+        assert out[4].strip() == f"/run/{user}", out
+        assert events[-1]["type"] == "agent_settled"
+        users.add(user)
+    assert users == {"pool1", "pool2"}, users
+    for u in ["pool1", "pool2"]:
+        ferro.succeed(f"test -z \"$(ls -A /home/{u})\" && test ! -e /run/{u}")  # wiped at the end
+    # A Pi that dies mid-Run fails the Run and still releases and wipes its Workspace.
+    ferro.succeed(start("dev"))
+    ferro.wait_until_succeeds(f"test $({psql} \"select count(*) from runs where state='running'\") = 1")
+    ferro.succeed("pkill -KILL fake-pi")
+    ferro.wait_until_succeeds(f"{psql} \"select state || ': ' || exit_reason from runs where id = 3\" | grep -qx 'failed: pi exited before settling'")
+    for u in ["pool1", "pool2"]:
+        ferro.succeed(f"test -z \"$(ls -A /home/{u})\" && test ! -e /run/{u}")
 
     # State survives a restart, everything else does not.
     ferro.succeed("touch /state/marker /root-marker")

@@ -1,7 +1,9 @@
 mod provision;
+mod supervisor;
 
-use axum::{response::Html, routing::get, Router};
+use axum::{extract::State, http::StatusCode, response::Html, routing::{get, post}, Json, Router};
 use sqlx::postgres::PgPoolOptions;
+use std::sync::Arc;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -13,7 +15,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     sqlx::migrate!().run(&pool).await?;
 
     // Gitea may not be up yet, or an Agent may be misconfigured: retry in the background, never block serving.
-    let cfg = provision::Config::load()?;
+    let cfg = Arc::new(provision::Config::load()?);
+    let supervisor = supervisor::Supervisor::new(
+        cfg.clone(),
+        pool.clone(),
+        std::env::var("FERRO_RUNS_DIR").unwrap_or_else(|_| "/state/ferromancer/runs".into()).into(),
+    )?;
+    // ponytail: no scheduler yet (ticket 14), so Runs are started over a socket only the backend's user can reach.
+    // Never on the TCP listener: nginx publishes that.
+    let ctl_path = std::env::var("FERRO_CTL").unwrap_or_else(|_| "/run/ferromancer/ctl.sock".into());
+    let _ = std::fs::remove_file(&ctl_path);
+    let ctl = tokio::net::UnixListener::bind(&ctl_path)?;
+    let ctl_app = Router::new().route("/runs", post(start_run)).with_state((supervisor, cfg.clone()));
+    tokio::spawn(async move { axum::serve(ctl, ctl_app).await });
+
     tokio::spawn(async move {
         while let Err(e) = provision::run(&cfg, &pool).await {
             eprintln!("provisioning agents failed, retrying: {e}");
@@ -32,4 +47,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let app = Router::new().route("/", get(|| async { Html("<h1>Ferromancer</h1>") }));
     axum::serve(tokio::net::TcpListener::bind(listen).await?, app).await?;
     Ok(())
+}
+
+#[derive(serde::Deserialize)]
+struct StartRun {
+    agent: String,
+    prompt: String,
+}
+
+/// Blocks while every Workspace is in use, then returns the new Run's id.
+async fn start_run(
+    State((supervisor, cfg)): State<(Arc<supervisor::Supervisor>, Arc<provision::Config>)>,
+    Json(req): Json<StartRun>,
+) -> Result<Json<i64>, (StatusCode, String)> {
+    if !cfg.has_agent(&req.agent) {
+        return Err((StatusCode::NOT_FOUND, format!("no Agent named {}", req.agent)));
+    }
+    supervisor.start(&req.agent, &req.prompt).await.map(Json).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }

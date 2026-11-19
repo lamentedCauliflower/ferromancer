@@ -52,6 +52,11 @@ in
         description = "Host path of a file holding the Operator's Gitea password, inside `secretsDir`.";
       };
     };
+    vm.maxConcurrentRuns = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 4;
+      description = "Global cap on concurrent Runs; also the size of the Workspace pool.";
+    };
     port = lib.mkOption {
       type = lib.types.port;
       default = 80;
@@ -65,6 +70,7 @@ in
       ferromancer.package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
       ferromancer = {
         inherit (cfg) org agents;
+        inherit (cfg.vm) maxConcurrentRuns;
         operator = cfg.operator // { passwordFile = toGuest cfg.operator.passwordFile; };
         providers = lib.mapAttrs (_: p: { apiKeyFile = toGuest p.apiKeyFile; }) cfg.providers;
       };

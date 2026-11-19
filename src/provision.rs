@@ -10,10 +10,15 @@ use std::collections::BTreeMap;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Config {
     operator: String,
     org: String,
     agents: BTreeMap<String, Agent>,
+    /// Size of the Workspace pool, which is the global cap on concurrent Runs.
+    pub max_concurrent_runs: usize,
+    /// What a Run executes: Pi in RPC mode (the fake Pi in tests).
+    pub pi_command: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -22,6 +27,10 @@ struct Agent {
 }
 
 impl Config {
+    pub fn has_agent(&self, name: &str) -> bool {
+        self.agents.contains_key(name)
+    }
+
     pub fn load() -> Result<Config> {
         Ok(serde_json::from_slice(&std::fs::read(std::env::var("FERRO_CONFIG")?)?)?)
     }

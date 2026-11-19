@@ -72,7 +72,7 @@ pub enum Record {
 }
 
 pub struct Client {
-    _child: Child, // kill_on_drop
+    child: Child, // kill_on_drop
     stdin: ChildStdin,
     rx: mpsc::UnboundedReceiver<(String, Record)>,
     next_id: u64,
@@ -93,7 +93,7 @@ impl Client {
                 }
             }
         });
-        Ok(Self { _child: child, stdin, rx, next_id: 0 })
+        Ok(Self { child, stdin, rx, next_id: 0 })
     }
 
     pub async fn send(&mut self, command: Command) -> std::io::Result<()> {
@@ -115,6 +115,12 @@ impl Client {
 
     pub async fn abort(&mut self) -> std::io::Result<()> {
         self.send(Command::Abort).await
+    }
+
+    /// Closes stdin, which asks Pi to shut down, and waits for it to exit.
+    pub async fn finish(mut self) -> std::io::Result<std::process::ExitStatus> {
+        drop(self.stdin);
+        self.child.wait().await
     }
 
     /// The next record with its raw line (for the session file); `None` once Pi has exited.
