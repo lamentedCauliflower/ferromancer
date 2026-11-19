@@ -10,7 +10,8 @@ let
     inherit (cfg) org agents maxConcurrentRuns;
     piCommand = cfg.pi.command;
   });
-  api = "http://127.0.0.1:3000/api"; # what nginx forwards, minus the /gitea prefix
+  giteaPort = 3000; # a Run reaches it on its own loopback at this same port (pasta -T)
+  api = "http://127.0.0.1:${toString giteaPort}/api"; # what nginx forwards, minus the /gitea prefix
   ferroUrl = lib.removeSuffix "/gitea/" cfg.rootUrl; # where browsers reach the backend
   # Where bootstrap leaves the OAuth2 application's id and secret for the backend (the login, ticket 38).
   oauthFile = "/state/ferromancer-oauth/app.json";
@@ -51,9 +52,20 @@ let
     '';
   };
   poolUsers = lib.genList (i: "pool${toString (i + 1)}") cfg.maxConcurrentRuns;
+  # Every Run starts in its own user, mount and network namespaces (spike 02's recipe, as the pool user): the netns is a
+  # bind mount that goes with the mount namespace, and pasta (no auto-forwarding, no route to the guest's loopback)
+  # gives it the internet and one forward, Gitea, on the Run's own loopback. Pasta sits in the unit's cgroup, so it
+  # ends with the unit. Inside, uid 0 is the pool user and its subuid range maps to 1..65536.
+  runNs = pkgs.writeShellScript "ferro-run-ns" ''
+    exec ${pkgs.util-linux}/bin/unshare --user --map-root-user --map-auto --mount -- ${pkgs.runtimeShell} -ec '
+      NS=$XDG_RUNTIME_DIR/netns; touch "$NS"
+      ${pkgs.util-linux}/bin/unshare --net="$NS" true
+      ${pkgs.passt}/bin/pasta --config-net -t none -u none -U none --no-map-gw -T ${toString giteaPort} --netns "$NS" >/dev/null
+      exec ${pkgs.util-linux}/bin/nsenter --net="$NS" -- "$@"' sh "$@"
+  '';
   # Root-owned; the backend's only way to start or stop a Run unit (ticket 69).
   # The unit wipes the home, as root, before and after Pi, so it is empty at start and gone at the end whatever
-  # happens. Recipe proven in spike 02, minus the namespaces (tickets 19 and 20).
+  # happens. Recipe proven in spike 02.
   runHelper = pkgs.writeShellApplication {
     name = "ferro-run";
     runtimeInputs = [ pkgs.systemd ];
@@ -71,8 +83,9 @@ let
           exec systemd-run --system --quiet --pipe --wait --collect --unit="ferro-run-$id.service" \
             -p "User=$user" -p Delegate=yes -p "RuntimeDirectory=$user" -p "WorkingDirectory=/home/$user" \
             -p "ExecStartPre=$wipe" -p "ExecStopPost=$wipe" \
+            -p PrivateTmp=yes -p PrivateIPC=yes -p TemporaryFileSystem=/dev/shm:mode=1777 \
             -E "HOME=/home/$user" -E "XDG_RUNTIME_DIR=/run/$user" -E PATH=/run/wrappers/bin:/run/current-system/sw/bin \
-            -- "$@" ;;
+            -- ${runNs} "$@" ;;
         *) exit 64 ;;
       esac
     '';
@@ -199,7 +212,7 @@ in
       };
       settings.server = {
         HTTP_ADDR = "127.0.0.1";
-        HTTP_PORT = 3000;
+        HTTP_PORT = giteaPort;
         ROOT_URL = config.ferromancer.rootUrl;
         PUBLIC_URL_DETECTION = "never"; # never trust the Host header
       };

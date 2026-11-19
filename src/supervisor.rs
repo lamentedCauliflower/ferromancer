@@ -58,7 +58,7 @@ pub struct Task {
     pub issue: i64,
     /// The Agent's Gitea token.
     pub token: String,
-    /// Gitea's address as the Run reaches it, e.g. `http://127.0.0.1:3000`.
+    /// Gitea's address as the Run reaches it: its own loopback, where pasta forwards Gitea's port (nix/guest.nix), e.g. `http://127.0.0.1:3000`.
     pub gitea: String,
 }
 

@@ -14,8 +14,11 @@ let
     curl -sf -H "$h" -H 'Content-Type: application/json' $api/comments -d '{"body":"fake pi was here"}'
     curl -sf -H "$h" -H 'Content-Type: application/json' -X PATCH $api -d '{"state":"closed"}'
   '';
-  # Every Run of the fake Pi plays this: who am I, was my home empty, can I read the other Run's home.
-  # It ends by waiting while /tmp/hold exists, which is how the test keeps Runs (and so Workspaces) busy.
+  py = "${pkgs.python3}/bin/python3";
+  # Every Run of the fake Pi plays this: who am I, was my home empty, can I read the other Run's home, what do I see on
+  # the network, what do I leave in /tmp, /var/tmp, /dev/shm and SysV IPC, and what is there afterwards.
+  # In the middle it waits while /run/hold exists (not /tmp: that is private to the Run), which is how the test keeps
+  # Runs (and so Workspaces) busy.
   script = pkgs.writeText "fake-pi-script.json" (builtins.toJSON [ [
     { bash = "id -un"; }
     { bash = "ls -A $HOME | wc -l"; }
@@ -23,11 +26,31 @@ let
     { bash = ''for d in /home/pool*; do [ "$d" = "$HOME" ] || cat $d/mine; done 2>&1''; }
     { bash = "echo $XDG_RUNTIME_DIR"; }
     { bash = taskRun; }
-    { bash = "while [ -e /tmp/hold ]; do sleep 1; done"; }
+    # Each Run serves its own name on 4000, the same port in every Run, and on 4000 + its pool number.
+    { bash = ''
+      who=$(basename $XDG_RUNTIME_DIR); echo $who > $HOME/who
+      for p in 4000 400''${who#pool}; do ${py} -m http.server $p -d $HOME >/dev/null 2>&1 & done
+      sleep 1
+      echo "own=$(curl -s -m 3 http://127.0.0.1:4000/who)"
+      echo "internet=$(curl -s -m 5 http://outside:8000/)"
+      echo "gitea=$(curl -s -m 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/api/healthz)"
+    ''; }
+    { bash = "touch /tmp/m$$ /var/tmp/m$$ /dev/shm/m$$; ipcmk -Q >/dev/null"; }
+    { bash = "while [ -e /run/hold ]; do sleep 1; done"; }
+    { bash = "echo tmp=$(ls -A /tmp | wc -l) vartmp=$(ls -A /var/tmp | wc -l) shm=$(ls -A /dev/shm | wc -l) ipc=$(ipcs -q | grep -c '^0x')"; }
   ] ]);
 in
 pkgs.testers.runNixOSTest {
   name = "ferro-boot";
+  # Stands in for the internet: a host outside the guest that a Run must reach.
+  nodes.outside = { pkgs, ... }: {
+    networking.firewall.allowedTCPPorts = [ 8000 ];
+    systemd.services.http = {
+      wantedBy = [ "multi-user.target" ];
+      script = "${pkgs.python3}/bin/python3 -m http.server 8000 -d ${pkgs.writeTextDir "index.html" "hello-internet"}";
+    };
+    environment.systemPackages = [ pkgs.curl ];
+  };
   nodes.ferro = {
     imports = [ self.nixosModules.guest ];
     # What the virtiofs share looks like in the guest: sops-style root-owned 0400 files.
@@ -59,6 +82,7 @@ pkgs.testers.runNixOSTest {
   testScript = { nodes, ... }: ''
     import json
 
+    outside.wait_for_unit("http.service")
     ferro.wait_for_unit("gitea.service")
     ferro.wait_for_unit("nginx.service")
     ferro.wait_for_open_port(80)
@@ -382,11 +406,13 @@ pkgs.testers.runNixOSTest {
         assert (reason, ordered) == ("settled", "t"), row
         events = [json.loads(l) for l in ferro.succeed(f"cat /state/ferromancer/runs/{rid}.jsonl").splitlines()]
         out = [e["result"]["content"][0]["text"] for e in events if e["type"] == "tool_execution_end"]
-        assert out[0].strip() == user, out  # its processes ran as the pool user
+        assert out[0].strip() == "root", out  # uid 0 in its own user namespace, which is the pool user outside (pgrep -u below)
         assert out[1].strip() == "0", out  # home empty at start
         assert "Permission denied" in out[3], out  # the other Run's home is unreadable
         assert out[4].strip() == f"/run/{user}", out
         assert events[-1]["type"] == "agent_settled"
+        assert out[6].splitlines() == [f"own={user}", "internet=hello-internet", "gitea=200"], out  # same port in both Runs, outbound, Gitea on its own loopback
+        assert out[9].strip() == "tmp=1 vartmp=1 shm=1 ipc=1", out  # only its own leftovers, none of the other Run's or an earlier one's
         users.add(user)
     assert users == {"pool1", "pool2"}, users
     for u in ["pool1", "pool2"]:
@@ -398,6 +424,15 @@ pkgs.testers.runNixOSTest {
     ferro.wait_until_succeeds(f"{psql} \"select state || ': ' || exit_reason from runs where id = 3\" | grep -qx 'failed: pi exited before settling'")
     for u in ["pool1", "pool2"]:
         ferro.succeed(f"test -z \"$(ls -A /home/{u})\" && test ! -e /run/{u}")
+    ferro.wait_until_fails("pgrep passt")  # pasta went with the unit
+    # Stopping the unit takes pasta with it too.
+    ferro.succeed("touch /run/hold")  # keeps the Run alive
+    ferro.succeed(start("dev"))
+    ferro.wait_until_succeeds("pgrep passt && pgrep fake-pi")
+    ferro.succeed("systemctl stop $(systemctl list-units --plain --no-legend 'ferro-run-*' | cut -d' ' -f1)")
+    ferro.wait_until_succeeds(f"{psql} \"select state from runs where id = 4\" | grep -qx failed")
+    ferro.succeed("rm /run/hold")
+    ferro.wait_until_fails("pgrep passt")
 
     # The sweep starts a Task Run for an issue assigned to an Agent, once nothing open blocks it. Blocked by an open
     # issue it waits; the closed blocker is still in Gitea's dependency list and must not matter.
@@ -433,9 +468,40 @@ pkgs.testers.runNixOSTest {
     # With every Workspace busy the loop still protects and provisions, and the sweep takes no Claim for an item it
     # cannot start. Two held Runs fill the pool; r3's issue is Runnable (and would stall the sweep), then a repo
     # created afterwards is protected and stripped of its creator's admin within a few sweeps.
-    ferro.succeed("touch /tmp/hold")
+    ferro.succeed("touch /run/hold")
     ferro.succeed(f"({start('dev')} & {start('rev')} & wait)")
     ferro.wait_until_succeeds(f"test $({psql} \"select count(*) from runs where state='running'\") = 2")
+    # Each held Run is in a namespace of its own, which only its own listeners, outbound traffic and the Gitea forward cross.
+    # Probe from inside each one (nsenter into the fake Pi's namespaces). curl exits 0 on any HTTP answer, 7 on a refusal.
+    in_ns = lambda u, cmd: f"nsenter -t $(pgrep -u {u} fake-pi) -U -n --preserve-credentials -- {cmd}"
+    probe = lambda u, host, port: in_ns(u, f"curl -s -m 3 -o /dev/null http://{host}:{port}/")
+    for u in ["pool1", "pool2"]:
+        ferro.wait_until_succeeds(in_ns(u, f"curl -sf -m 3 http://127.0.0.1:400{u[-1]}/who"))  # bound its two ports
+    addrs = ferro.succeed("ip -4 -o addr show | awk '{print $4}' | cut -d/ -f1").split()  # 127.0.0.1 and every guest address
+    gw = ferro.succeed(in_ns("pool1", "ip -4 route show default")).split()[2]
+    # Everything a Run can reach, by loopback, the gateway or any guest address, across the guest's own services (nginx,
+    # the backend, Postgres, Gitea) and every Run's ports. Only its own listeners, and Gitea on the loopback forward, answer.
+    for u in ["pool1", "pool2"]:
+        own = ferro.succeed(in_ns(u, "ip -4 -o addr show scope global")).split()[3].split("/")[0]  # pasta copies a guest address in
+        reached = {(h, p) for h in ["127.0.0.1", gw] + addrs for p in [80, 8080, 5432, 3000, 4000, 4001, 4002]
+                   if ferro.execute(probe(u, h, p))[0] == 0}
+        mine = 4000 + int(u[-1])
+        # The test VM has a second interface, for the `outside` node; pasta connects to a guest's other addresses from the
+        # host side, so nginx's 0.0.0.0:80 answers there. The microVM has the one user-mode interface, which is `own`.
+        extra = {(h, 80) for h in addrs if h not in ["127.0.0.1", own]}
+        assert reached == {("127.0.0.1", 3000), ("127.0.0.1", 4000), ("127.0.0.1", mine), (own, 4000), (own, mine)} | extra, (u, reached)
+    for port in [80, 8080, 3000]:
+        ferro.succeed(f"curl -s -m 3 -o /dev/null http://127.0.0.1:{port}/")  # control: the same services answer outside the Runs
+    # Nothing a Run binds is reachable from the guest or from another machine.
+    for host in addrs:
+        for port in [4000, 4001, 4002]:
+            ferro.fail(f"curl -s -m 3 -o /dev/null http://{host}:{port}/")
+            if host != "127.0.0.1":
+                outside.fail(f"curl -s -m 3 -o /dev/null http://{host}:{port}/")
+    # Each Run left files and a message queue behind that the guest does not see.
+    ferro.succeed("test -z \"$(ls /tmp/m* /var/tmp/m* /dev/shm/m* 2>/dev/null)\"")
+    ferro.succeed("test $(ipcs -q | grep -c '^0x') = 0")
+    ferro.succeed("test $(pgrep -c passt) = 2")  # one per Run (pasta is passt under another name; its process is passt.avx2 or passt)
     ferro.succeed(boss("/orgs/ferro/repos", '{"name":"r3","auto_init":true,"default_branch":"main"}', "POST") + " | grep -q 201")
     ferro.succeed(boss("/repos/ferro/r3/issues", '{"title":"waits"}', "POST") + " | grep -q 201")
     ferro.succeed(boss("/repos/ferro/r3/issues/1", '{"assignees":["dev"]}', "PATCH") + " | grep -q 201")
@@ -448,7 +514,7 @@ pkgs.testers.runNixOSTest {
     assert ferro.succeed(f"{psql} 'select count(*) from claims'").strip() == "0"  # no Run, no Claim
     assert ferro.succeed(f"{psql} \"select count(*) from runs where repo = 'ferro/r3'\"").strip() == "0"
     # Once a Workspace is free a later sweep starts it.
-    ferro.succeed("rm /tmp/hold")
+    ferro.succeed("rm /run/hold")
     ferro.wait_until_succeeds(f"test $({psql} \"select count(*) from runs where repo = 'ferro/r3'\") -ge 1")
     ferro.succeed(boss("/repos/ferro/r3/issues/1", '{"state":"closed"}', "PATCH") + " | grep -q 201")  # or it would start again
     ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from runs where ended_at is null') = 0")
