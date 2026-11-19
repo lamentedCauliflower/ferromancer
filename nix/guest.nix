@@ -11,7 +11,7 @@ let
     piCommand = cfg.pi.command;
   });
   api = "http://127.0.0.1:3000/api"; # what nginx forwards, minus the /gitea prefix
-  # Idempotent: converges the Operator admin (and its password) and the org. Runs as the gitea user.
+  # Idempotent: converges the Operator admin (and its password) and the (private) org. Runs as the gitea user.
   # ponytail: the password is briefly in the gitea CLI argv (no file option); email/admin-flag drift is not repaired.
   bootstrap = pkgs.writeShellApplication {
     name = "ferromancer-bootstrap";
@@ -26,8 +26,13 @@ let
       # curl -K - keeps the credentials out of argv.
       call() { printf 'user = "%s:%s"\n' ${lib.escapeShellArg cfg.operator.username} "$pw" | curl -sS -K - -H 'Content-Type: application/json' "$@"; }
       if [ "$(call -o /dev/null -w '%{http_code}' ${api}/v1/orgs/${lib.escapeShellArg cfg.org})" = 404 ]; then
-        call -f -o /dev/null -d ${lib.escapeShellArg (builtins.toJSON { username = cfg.org; })} ${api}/v1/orgs
+        call -f -o /dev/null -d ${lib.escapeShellArg (builtins.toJSON { username = cfg.org; visibility = "private"; })} ${api}/v1/orgs
       fi
+      # An org made public by an earlier Ferro is switched.
+      case $(call -f ${api}/v1/orgs/${lib.escapeShellArg cfg.org}) in
+        *'"visibility":"private"'*) ;;
+        *) call -f -o /dev/null -X PATCH -d '{"visibility":"private"}' ${api}/v1/orgs/${lib.escapeShellArg cfg.org} ;;
+      esac
     '';
   };
   poolUsers = lib.genList (i: "pool${toString (i + 1)}") cfg.maxConcurrentRuns;
@@ -181,6 +186,7 @@ in
         PUBLIC_URL_DETECTION = "never"; # never trust the Host header
       };
       settings.admin.DISABLE_REGULAR_ORG_CREATION = true;
+      settings.service.REQUIRE_SIGNIN_VIEW = true; # nothing is readable anonymously; only the Operator and Agents get in
       settings.repository.ALLOW_FORK_WITHOUT_MAXIMUM_LIMIT = false; # forks then count against max_repo_creation (0)
     };
 

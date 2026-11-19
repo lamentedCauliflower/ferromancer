@@ -44,6 +44,7 @@ pkgs.testers.runNixOSTest {
       dev = { role = "implementer"; description = "builds"; model = "anthropic/m"; reportsTo = "boss"; };
       rev = { role = "reviewer"; description = "reviews"; model = "anthropic/m"; reportsTo = "boss"; };
       plan = { role = "planner"; description = "plans"; model = "anthropic/m"; reportsTo = "boss"; };
+      squat = { role = "implementer"; description = "has its name taken"; model = "anthropic/m"; reportsTo = "boss"; };
       ghoul = { role = "implementer"; description = "is made unhealthy"; model = "anthropic/m"; reportsTo = "boss"; };
     };
     systemd.services.ferromancer.environment.FERRO_SWEEP_SECS = "2";
@@ -62,7 +63,7 @@ pkgs.testers.runNixOSTest {
     ferro.succeed("curl -sf http://127.0.0.1/gitea/api/healthz")
 
     # Pinned URL: the page links and loads its assets under /gitea/, whatever the Host header says.
-    ferro.succeed("curl -sf -H 'Host: evil.example' -o /tmp/home.html http://127.0.0.1/gitea/")
+    ferro.succeed("curl -sf -H 'Host: evil.example' -o /tmp/home.html http://127.0.0.1/gitea/user/login")
     ferro.succeed("grep -q 'href=\"/gitea/' /tmp/home.html")
     ferro.fail("grep -q evil.example /tmp/home.html")
     ferro.succeed("curl -sf -o /dev/null http://127.0.0.1$(grep -o '/gitea/assets/[^\"]*\\.css' /tmp/home.html | head -1)")
@@ -124,6 +125,17 @@ pkgs.testers.runNixOSTest {
     agit = lambda n: f"cd /tmp && rm -rf agit-{n} && git clone -q http://{n}:$({tok.format(n)})@127.0.0.1/gitea/ferro/r1.git agit-{n} && cd agit-{n} && echo {n} > {n} && git add {n} && git -c user.name=t -c user.email=t@example.com commit -qm {n} && git push origin HEAD:refs/for/main -o topic={n}"
     ferro.fail(agit("plan"))
     ferro.succeed(agit("dev"))  # control: the same push works for an implementer
+
+    # Nothing is readable without signing in: pages go to the login form, the API says 401 or 403, and the Operator still gets in.
+    ferro.succeed(bot("boss", "/repos/ferro/r1/issues", '{"title":"i"}') + " | grep -q 201")
+    anon = lambda path: f"curl -s -o /dev/null -w '%{{http_code}} %{{redirect_url}}' http://127.0.0.1/gitea{path}"
+    for page in ["/ferro/r1", "/ferro/r1/issues/3", "/ferro/r1/pulls/1", "/explore/repos", "/ferro"]:
+        ferro.succeed(anon(page) + " | grep -q '^303 .*/user/login'")
+    for path in ["/repos/ferro/r1", "/repos/ferro/r1/issues/3", "/repos/ferro/r1/pulls/1", "/repos/search", "/orgs/ferro", "/users/boss", "/user"]:
+        ferro.succeed(anon("/api/v1" + path) + " | grep -qE '^40[13] '")
+        ferro.succeed(f"test $(curl -s -o /dev/null -w '%{{http_code}}' -u op:hunter2hunter2 {gitea}{path}) = 200")  # the Operator is unaffected
+    ferro.fail("curl -sf 'http://127.0.0.1/gitea/ferro/r1.git/info/refs?service=git-upload-pack'")  # no anonymous clone
+    ferro.succeed("curl -sf -u op:hunter2hunter2 http://127.0.0.1/gitea/api/v1/orgs/ferro | grep -q '\"visibility\":\"private\"'")
 
     # From here to the end one Agent is unhealthy (its login disabled, its token gone), so provisioning runs on every
     # sweep, merges included.
@@ -197,6 +209,12 @@ pkgs.testers.runNixOSTest {
     # One failing Agent does not stop the others. The Operator disables plan's login and both plan and rev lose
     # their tokens, so each needs the Bot's own credentials to mint a new one: rev gets it, plan cannot log in.
     ferro.succeed(login("plan", "true"))
+    # rev also holds a second token, made behind Ferromancer's back; its re-mint must revoke that and the old stored one.
+    old_rev = ferro.succeed(tok.format("rev")).strip()
+    extra = json.loads(ferro.succeed(op + "/users/rev/tokens -d '{\"name\":\"extra\",\"scopes\":[\"read:user\"]}'"))["sha1"]
+    as_token = lambda t: f"curl -s -o /dev/null -w '%{{http_code}}' -H 'Authorization: token {t}' {gitea}/user"
+    for t in [old_rev, extra]:
+        ferro.succeed(as_token(t) + " | grep -qx 200")
     ferro.succeed(f"{psql} \"delete from agent_tokens where agent in ('plan', 'rev')\"")
     ferro.systemctl("restart ferromancer")  # provisions every Agent again, in name order: plan fails before rev
     ferro.wait_until_succeeds(health("plan") + " | grep -q '^false:.'")
@@ -205,10 +223,29 @@ pkgs.testers.runNixOSTest {
     assert ferro.succeed(tok.format("rev")).strip() != tokens_before.split()[3]
     for n in ["dev", "boss", "rev"]:
         ferro.succeed(health(n) + " | grep -qx 'true:none'")
+    for t in [old_rev, extra]:
+        ferro.succeed(as_token(t) + " | grep -qx 401")
+    ferro.succeed(as_token(ferro.succeed(tok.format("rev")).strip()) + " | grep -qx 200")
+    assert len(json.loads(ferro.succeed(op + "/users/rev/tokens"))) == 1
     # Cured without another restart: still retried, and healthy again with a working token.
     ferro.succeed(login("plan", "false"))
     ferro.wait_until_succeeds(health("plan") + " | grep -qx 'true:none'")
     ferro.succeed(bot("plan", "/user", "") + " | grep -q 200")
+
+    # A name taken by an account Ferromancer did not create is not adopted: squat's account becomes an ordinary user
+    # (own email and password, own token), and provisioning marks the Agent unhealthy and leaves the account alone.
+    ferro.wait_until_succeeds(health("squat") + " | grep -qx 'true:none'")
+    ferro.succeed(op + "/admin/users/squat -X PATCH -d '{\"login_name\":\"squat\",\"source_id\":0,\"email\":\"squat@example.com\",\"password\":\"hunter2hunter2\",\"must_change_password\":false}'")
+    mine = json.loads(ferro.succeed("curl -sf -u squat:hunter2hunter2 -H 'Content-Type: application/json' " + gitea + "/users/squat/tokens -d '{\"name\":\"mine\",\"scopes\":[\"read:user\"]}'"))["sha1"]
+    ferro.succeed(f"{psql} \"delete from agent_tokens where agent = 'squat'\"")
+    ferro.systemctl("restart ferromancer")
+    ferro.wait_until_succeeds(health("squat") + " | grep -qx 'false:username taken by a non-Agent account'")
+    ferro.sleep(5)  # and the retries leave it be
+    assert ferro.succeed(tok.format("squat")).strip() == ""
+    ferro.succeed("curl -sf -u squat:hunter2hunter2 " + gitea + "/user | grep -q '\"email\":\"squat@example.com\"'")  # password and email kept
+    ferro.succeed(as_token(mine) + " | grep -qx 200")  # token kept
+    for n in ["dev", "boss", "rev", "plan"]:
+        ferro.succeed(health(n) + " | grep -qx 'true:none'")
 
     # Secrets: the service reads its credentials; a pool user can read neither the files nor the service's copies.
     ferro.succeed("sudo -u ferromancer grep -q sk-test /run/credentials/ferromancer.service/provider-anthropic")
@@ -219,7 +256,7 @@ pkgs.testers.runNixOSTest {
     # Bootstrap made the Operator an admin who can log in, plus the org; only admins may make more.
     ferro.wait_for_unit("ferromancer-bootstrap.service")
     ferro.succeed("curl -sf -u op:hunter2hunter2 http://127.0.0.1/gitea/api/v1/user | grep -q '\"is_admin\":true'")
-    org = "curl -sf http://127.0.0.1/gitea/api/v1/orgs/ferro"
+    org = "curl -sf -u op:hunter2hunter2 http://127.0.0.1/gitea/api/v1/orgs/ferro"
     org_before = ferro.succeed(org)
     ferro.systemctl("restart ferromancer-bootstrap")  # second run: no error, nothing changes
     assert ferro.succeed(org) == org_before

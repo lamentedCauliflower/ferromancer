@@ -4,10 +4,10 @@
 
 **Blocked by:** 63 (Provisioning isolates failing Agents)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Anonymous requests to repos, issues, the API and the explore pages under `/gitea/` are refused or redirected to sign-in
-- [ ] The org is private, and Agents and the Operator still have their access
-- [ ] Provisioning marks an Agent unhealthy, with reason 'username taken by a non-Agent account', when the existing user wasn't created by Ferromancer (e.g. isn't a Bot account or has a non-`bots.invalid` email), instead of adopting it
-- [ ] When Ferromancer does re-mint an Agent's token, every other token on that account is deleted
-- [ ] A VM test covers anonymous refusal and the non-Agent name clash
+- [x] Anonymous requests to repos, issues, the API and the explore pages under `/gitea/` are refused or redirected to sign-in
+- [x] The org is private, and Agents and the Operator still have their access
+- [x] Provisioning marks an Agent unhealthy, with reason 'username taken by a non-Agent account', when the existing user wasn't created by Ferromancer (e.g. isn't a Bot account or has a non-`bots.invalid` email), instead of adopting it
+- [x] When Ferromancer does re-mint an Agent's token, every other token on that account is deleted
+- [x] A VM test covers anonymous refusal and the non-Agent name clash

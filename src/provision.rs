@@ -175,6 +175,17 @@ async fn ensure_teams(g: &Gitea, org: &str) -> Result<Vec<(&'static str, i64)>> 
 }
 
 async fn provision(g: &Gitea, pool: &PgPool, teams: &[(&str, i64)], name: &str, agent: &Agent) -> Result<()> {
+    // Only an account we created is ours to reset: its email is the marker (an Operator can see every email).
+    // ponytail: anyone who can set an email can claim a name; the Bot type (ticket 62) is the sturdier marker.
+    let existing = g.as_operator(Method::GET, &format!("/users/{name}")).send().await?;
+    let missing = existing.status() == StatusCode::NOT_FOUND;
+    if !missing {
+        let email = existing.error_for_status()?.json::<Value>().await?["email"].as_str().unwrap_or("").to_string();
+        if !email.eq_ignore_ascii_case(&format!("{name}@bots.invalid")) {
+            return Err("username taken by a non-Agent account".into());
+        }
+    }
+
     // Reuse the stored token while Gitea still accepts it and it carries exactly its Role's scopes.
     let stored: Option<String> =
         sqlx::query_scalar("select token from agent_tokens where agent = $1").bind(name).fetch_optional(pool).await?;
@@ -191,7 +202,7 @@ async fn provision(g: &Gitea, pool: &PgPool, teams: &[(&str, i64)], name: &str, 
         })
     };
 
-    if g.as_operator(Method::GET, &format!("/users/{name}")).send().await?.status() == StatusCode::NOT_FOUND {
+    if missing {
         // The password is never used or kept: Gitea needs one, and tokens are minted below.
         g.as_operator(Method::POST, "/admin/users")
             .json(&json!({ "username": name, "email": format!("{name}@bots.invalid"), "password": random_secret()?, "must_change_password": false }))
@@ -220,9 +231,17 @@ async fn provision(g: &Gitea, pool: &PgPool, teams: &[(&str, i64)], name: &str, 
         return Ok(());
     }
 
-    // Token calls need the Bot's own credentials. Drop a stale token of ours first: names are unique.
+    // Every token the account holds goes first, ours included (names are unique), so a stale one stops working.
     let tokens = format!("{}/users/{name}/tokens", g.base);
-    g.http.delete(format!("{tokens}/ferromancer")).basic_auth(name, Some(&bot_pw)).send().await?;
+    loop {
+        let held: Vec<Value> = g.as_operator(Method::GET, &format!("/users/{name}/tokens?limit=50")).send().await?.error_for_status()?.json().await?;
+        if held.is_empty() {
+            break;
+        }
+        for t in held {
+            g.as_operator(Method::DELETE, &format!("/users/{name}/tokens/{}", t["id"])).send().await?.error_for_status()?;
+        }
+    }
     let made: Value = g.http.post(&tokens).basic_auth(name, Some(&bot_pw))
         .json(&json!({ "name": "ferromancer", "scopes": scopes(&agent.role) }))
         .send().await?.error_for_status()?.json().await?;
