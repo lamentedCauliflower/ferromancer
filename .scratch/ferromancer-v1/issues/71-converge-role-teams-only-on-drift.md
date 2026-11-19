@@ -4,9 +4,9 @@
 
 **Blocked by:** 63 (Provisioning isolates failing Agents)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] A team whose settings already match is not modified, and a drifted one is corrected
-- [ ] Team membership changes only when an Agent's Role changed
-- [ ] The root cause of the flaky merge 405 is identified and noted in the commit; if it isn't team churn, fix what it is
-- [ ] The boot VM test passes 5 consecutive runs, with an Agent kept unhealthy throughout so provisioning runs every sweep
+- [x] A team whose settings already match is not modified, and a drifted one is corrected
+- [x] Team membership changes only when an Agent's Role changed
+- [x] The root cause of the flaky merge 405 is identified and noted in the commit; if it isn't team churn, fix what it is
+- [x] The boot VM test passes 5 consecutive runs, with an Agent kept unhealthy throughout so provisioning runs every sweep

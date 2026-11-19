@@ -44,6 +44,7 @@ pkgs.testers.runNixOSTest {
       dev = { role = "implementer"; description = "builds"; model = "anthropic/m"; reportsTo = "boss"; };
       rev = { role = "reviewer"; description = "reviews"; model = "anthropic/m"; reportsTo = "boss"; };
       plan = { role = "planner"; description = "plans"; model = "anthropic/m"; reportsTo = "boss"; };
+      ghoul = { role = "implementer"; description = "is made unhealthy"; model = "anthropic/m"; reportsTo = "boss"; };
     };
     systemd.services.ferromancer.environment.FERRO_SWEEP_SECS = "2";
     ferromancer.providers.anthropic.apiKeyFile = "/run/host-secrets/anthropic";
@@ -124,16 +125,38 @@ pkgs.testers.runNixOSTest {
     ferro.fail(agit("plan"))
     ferro.succeed(agit("dev"))  # control: the same push works for an implementer
 
+    # From here to the end one Agent is unhealthy (its login disabled, its token gone), so provisioning runs on every
+    # sweep, merges included.
+    op = f"curl -sf -u op:hunter2hunter2 -H 'Content-Type: application/json' {gitea}"
+    psql = "sudo -u ferromancer psql -d ferromancer -Atc"
+    health = lambda n: f"{psql} \"select healthy || ':' || coalesce(reason, 'none') from agents_state where agent = '{n}'\""
+    login = lambda n, off: op + f"/admin/users/{n} -X PATCH -d '{{\"login_name\":\"{n}\",\"source_id\":0,\"prohibit_login\":" + off + "}'"
+    ferro.wait_until_succeeds(tok.format("ghoul") + " | grep -q .")
+    ferro.succeed(login("ghoul", "true"))
+    ferro.succeed(f"{psql} \"delete from agent_tokens where agent = 'ghoul'\"")
+    ferro.systemctl("restart ferromancer")
+    ferro.wait_until_succeeds(health("ghoul") + " | grep -q '^false:.'")
+
     # A new repo gets main protected within a sweep; an implementer can neither push to main nor merge, even approved.
     prot = "/repos/ferro/r1/branch_protections/main"
-    op = f"curl -sf -u op:hunter2hunter2 -H 'Content-Type: application/json' {gitea}"
     ferro.wait_until_succeeds(op + prot)
+    # Provisioning and the sweep write to Gitea only on drift. Rewriting a protection rule, even unchanged, makes Gitea mark
+    # the PR "checking" for a moment and a merge then gets 405; so with nothing drifting, no team, membership or rule is written.
+    writes = "journalctl -u gitea --no-pager | grep -cE 'completed (PATCH|PUT|DELETE) /api/v1/(teams/|repos/ferro/r1/branch_protections)'"
+    before_writes = ferro.succeed(writes)
+    ferro.sleep(6)  # a few sweeps
+    assert ferro.succeed(writes) == before_writes, "a sweep wrote a team, membership or protection rule that was already right"
     ferro.fail("cd /tmp/agit-dev && git push origin HEAD:main")
     merge, ok = '{"Do":"merge"}', " | grep -q '^2'"
     ferro.fail(bot("rev", "/repos/ferro/r1/pulls/1/merge", merge) + ok)  # one approval required
     ferro.succeed(bot("rev", "/repos/ferro/r1/pulls/1/reviews", '{"event":"APPROVED"}') + ok)
     ferro.fail(bot("dev", "/repos/ferro/r1/pulls/1/merge", merge) + ok)  # approved, but not on the merge whitelist
     ferro.succeed(bot("rev", "/repos/ferro/r1/pulls/1/merge", merge) + ok)
+    # A team that drifted is put back.
+    import json
+    reviewers = next(t["id"] for t in json.loads(ferro.succeed(op + "/orgs/ferro/teams")) if t["name"] == "role-reviewer")
+    ferro.succeed(op + f"/teams/{reviewers} -X PATCH -d '{{\"description\":\"drifted\"}}'")
+    ferro.wait_until_succeeds(op + f"/teams/{reviewers} | grep -q 'Agents with the reviewer Role'")
     # No rule survives a sweep, whoever changed it. The operator weakening it is undone.
     std = lambda: op + prot + " | grep -q '\"required_approvals\":1'"
     ferro.succeed(op + prot + " -X PATCH -d '{\"required_approvals\":2}'")
@@ -156,24 +179,24 @@ pkgs.testers.runNixOSTest {
     ferro.succeed(bot("boss", "/orgs", '{"username":"x"}') + " | grep -q 403")
     ferro.succeed(bot("dev", "/repos/ferro/r1/forks", '{}') + " | grep -q 403")
     # Tokens carry only their Role's scopes.
-    import json
     scopes = lambda n: sorted(json.loads(ferro.succeed(f"curl -sf -u op:hunter2hunter2 {gitea}/users/{n}/tokens"))[0]["scopes"])
     assert scopes("plan") == ["read:repository", "read:user", "write:issue"], scopes("plan")
     assert scopes("dev") == ["read:user", "write:issue", "write:repository"], scopes("dev")
     assert scopes("boss") == ["read:user", "write:issue", "write:organization", "write:repository"], scopes("boss")
     ferro.succeed("curl -sf -u op:hunter2hunter2 http://127.0.0.1/gitea/api/v1/admin/users | grep -o '\"login\":\"dev\"[^}]*' | grep -q '\"restricted\":true'")
+    # An Agent in a team that is not its Role's is moved out of it.
+    member = f"{reviewers}/members/dev"
+    ferro.succeed(op + f"/teams/{member} -X PUT")
     ferro.systemctl("restart ferromancer")  # idempotent: nothing new, tokens reused
     ferro.wait_for_open_port(8080)
+    ferro.wait_until_succeeds(f"test $(curl -s -o /dev/null -w '%{{http_code}}' -u op:hunter2hunter2 {gitea}/teams/{member}) = 404")
     ferro.sleep(5)
     assert ferro.succeed("; ".join(tok.format(n) for n in agents)) == tokens_before
     ferro.succeed(bot("dev", "/user/repos", '{"name":"nope"}') + " | grep -q 403")
 
     # One failing Agent does not stop the others. The Operator disables plan's login and both plan and rev lose
     # their tokens, so each needs the Bot's own credentials to mint a new one: rev gets it, plan cannot log in.
-    psql = "sudo -u ferromancer psql -d ferromancer -Atc"
-    health = lambda n: f"{psql} \"select healthy || ':' || coalesce(reason, 'none') from agents_state where agent = '{n}'\""
-    login = lambda off: op + "/admin/users/plan -X PATCH -d '{\"login_name\":\"plan\",\"source_id\":0,\"prohibit_login\":" + off + "}'"
-    ferro.succeed(login("true"))
+    ferro.succeed(login("plan", "true"))
     ferro.succeed(f"{psql} \"delete from agent_tokens where agent in ('plan', 'rev')\"")
     ferro.systemctl("restart ferromancer")  # provisions every Agent again, in name order: plan fails before rev
     ferro.wait_until_succeeds(health("plan") + " | grep -q '^false:.'")
@@ -183,7 +206,7 @@ pkgs.testers.runNixOSTest {
     for n in ["dev", "boss", "rev"]:
         ferro.succeed(health(n) + " | grep -qx 'true:none'")
     # Cured without another restart: still retried, and healthy again with a working token.
-    ferro.succeed(login("false"))
+    ferro.succeed(login("plan", "false"))
     ferro.wait_until_succeeds(health("plan") + " | grep -qx 'true:none'")
     ferro.succeed(bot("plan", "/user", "") + " | grep -q 200")
 

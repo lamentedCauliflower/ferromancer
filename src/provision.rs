@@ -83,12 +83,25 @@ pub async fn protect(cfg: &Config) -> Result<()> {
                 g.as_operator(Method::DELETE, &format!("{repo}/collaborators/{agent}")).send().await?.error_for_status()?;
             }
             let path = format!("{repo}/branch_protections");
-            let exists = g.as_operator(Method::GET, &format!("{path}/main")).send().await?.status() != StatusCode::NOT_FOUND;
-            let (method, url) = if exists { (Method::PATCH, format!("{path}/main")) } else { (Method::POST, path) };
+            let current = g.as_operator(Method::GET, &format!("{path}/main")).send().await?;
+            let (method, url) = if current.status() == StatusCode::NOT_FOUND {
+                (Method::POST, path)
+            } else if differs(&current.error_for_status()?.json().await?, &rule) {
+                (Method::PATCH, format!("{path}/main"))
+            } else {
+                continue;
+            };
             g.as_operator(method, &url).json(&rule).send().await?.error_for_status()?;
         }
     }
     unreachable!()
+}
+
+/// Whether Gitea's `current` JSON lacks any of the `wanted` settings. Writing a branch protection rule makes Gitea mark every
+/// open pull request on that branch as "checking" until it re-checks them, and a merge in that window is refused with 405
+/// "Please try again later" (`CheckPullMergeable`). So a rule or team is only written when it drifted.
+fn differs(current: &Value, wanted: &Value) -> bool {
+    wanted.as_object().into_iter().flatten().any(|(k, v)| &current[k] != v)
 }
 
 /// `retry_only` skips the healthy Agents: after the first full pass, only an unhealthy one needs another go.
@@ -139,7 +152,7 @@ fn scopes(role: &str) -> Vec<&'static str> {
     s
 }
 
-/// Creates or corrects the four Role teams; returns their ids by Role.
+/// Creates the four Role teams, or corrects one that drifted; returns their ids by Role.
 async fn ensure_teams(g: &Gitea, org: &str) -> Result<Vec<(&'static str, i64)>> {
     let existing: Vec<Value> = g.as_operator(Method::GET, &format!("/orgs/{org}/teams?limit=50")).send().await?.error_for_status()?.json().await?;
     let mut ids = vec![];
@@ -148,7 +161,9 @@ async fn ensure_teams(g: &Gitea, org: &str) -> Result<Vec<(&'static str, i64)>> 
         let id = match existing.iter().find(|t| t["name"] == body["name"]) {
             Some(t) => {
                 let id = t["id"].as_i64().ok_or("Gitea returned no team id")?;
-                g.as_operator(Method::PATCH, &format!("/teams/{id}")).json(&body).send().await?.error_for_status()?;
+                if differs(t, &body) {
+                    g.as_operator(Method::PATCH, &format!("/teams/{id}")).json(&body).send().await?.error_for_status()?;
+                }
                 id
             }
             None => g.as_operator(Method::POST, &format!("/orgs/{org}/teams")).json(&body).send().await?.error_for_status()?
@@ -194,9 +209,11 @@ async fn provision(g: &Gitea, pool: &PgPool, teams: &[(&str, i64)], name: &str, 
     g.as_operator(Method::PATCH, &format!("/admin/users/{name}")).json(&patch).send().await?.error_for_status()?;
     // In exactly one Role team: join its own, leave the others (a changed Role moves the Agent).
     for (role, id) in teams {
-        let member = g.as_operator(if *role == agent.role { Method::PUT } else { Method::DELETE }, &format!("/teams/{id}/members/{name}")).send().await?;
-        if *role == agent.role {
-            member.error_for_status()?;
+        let url = format!("/teams/{id}/members/{name}");
+        let is_member = g.as_operator(Method::GET, &url).send().await?.status() == StatusCode::OK;
+        let should = *role == agent.role;
+        if is_member != should {
+            g.as_operator(if should { Method::PUT } else { Method::DELETE }, &url).send().await?.error_for_status()?;
         }
     }
     if token_ok {
@@ -220,4 +237,18 @@ fn random_secret() -> Result<String> {
     let mut b = [0u8; 24];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut b)?;
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn differs_only_on_a_wanted_setting() {
+        let wanted = json!({ "required_approvals": 1, "merge_whitelist_teams": ["role-reviewer"] });
+        assert!(!differs(&json!({ "required_approvals": 1, "merge_whitelist_teams": ["role-reviewer"], "priority": 3 }), &wanted));
+        assert!(differs(&json!({ "required_approvals": 2, "merge_whitelist_teams": ["role-reviewer"] }), &wanted));
+        assert!(differs(&json!({ "required_approvals": 1, "merge_whitelist_teams": [] }), &wanted));
+        assert!(differs(&json!({}), &wanted));
+    }
 }
