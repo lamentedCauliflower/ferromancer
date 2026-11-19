@@ -76,17 +76,30 @@
           assert lib.assertMsg (pinned == pkgs.pi-coding-agent.version)
             "src/pi.rs targets Pi ${pinned} but the flake has ${pkgs.pi-coding-agent.version}: re-check the RPC types, then bump PI_VERSION";
           pkgs.runCommand "pi-pin" { } "touch $out";
-        # Secrets reach the guest through a read-only share and systemd credentials, never the store.
+        # Secrets reach the guest through a read-only share of a root-only copy of the declared files
+        # and systemd credentials, never the store, and never the rest of the host's secrets directory.
         secrets-share =
           let
             guest = host.config.microvm.vms.ferro.config.config;
             creds = u: guest.systemd.services.${u}.serviceConfig.LoadCredential;
+            # copy script, source dir, staging dir, then the declared files relative to the source
+            exec = lib.splitString " " host.config.systemd.services.ferromancer-secrets.serviceConfig.ExecStart;
+            staged = builtins.elemAt exec 2;
           in
           assert builtins.any (sh: sh.tag == "secrets" && sh.proto == "virtiofs" && sh.readOnly
-            && sh.source == "/run/secrets" && sh.mountPoint == "/run/host-secrets") guest.microvm.shares;
+            && sh.source == staged && sh.mountPoint == "/run/host-secrets") guest.microvm.shares;
+          assert staged != "/run/secrets" && builtins.elemAt exec 1 == "/run/secrets";
+          assert lib.drop 3 exec == [ "op" "anthropic" ];
           assert creds "ferromancer" == [ "operator-password:/run/host-secrets/op" "provider-anthropic:/run/host-secrets/anthropic" ];
           assert creds "ferromancer-bootstrap" == "operator-password:/run/host-secrets/op";
-          pkgs.runCommand "secrets-share" { } "touch $out";
+          # Run the real copy command on a secrets directory holding an undeclared file: it must not appear.
+          pkgs.runCommand "secrets-share" { } ''
+            mkdir src; echo k > src/op; echo k > src/anthropic; echo other > src/undeclared
+            echo stale > src/old; mkdir -p dst; echo stale > dst/old
+            ${builtins.elemAt exec 0} $PWD/src $PWD/dst ${toString (lib.drop 3 exec)}
+            [ "$(ls dst | sort | tr '\n' ' ')" = "anthropic op " ] || { ls -la dst; exit 1; }
+            touch $out
+          '';
       };
     };
 }

@@ -5,6 +5,22 @@ let
   guestSecrets = "/run/host-secrets";
   inSecrets = p: lib.hasPrefix "${cfg.secretsDir}/" p;
   toGuest = p: guestSecrets + lib.removePrefix cfg.secretsDir p;
+  # Only this root-only copy of the declared files is shared, never `secretsDir` itself.
+  staged = "/run/ferromancer-secrets";
+  declared = [ cfg.operator.passwordFile ] ++ lib.mapAttrsToList (_: p: p.apiKeyFile) cfg.providers;
+  copySecrets = pkgs.writeShellApplication {
+    name = "ferromancer-copy-secrets";
+    runtimeInputs = [ pkgs.coreutils pkgs.findutils ];
+    # usage: src dst relative-file...
+    text = ''
+      src=$1 dst=$2
+      shift 2
+      install -d -m 0700 "$dst"
+      find "$dst" -mindepth 1 -delete
+      cd "$src"
+      for f; do install -D -m 0400 "$f" "$dst/$f"; done
+    '';
+  };
 in
 {
   imports = [ microvm.nixosModules.host ];
@@ -25,8 +41,9 @@ in
       type = lib.types.str; # a string, never a path: it must not be copied into the Nix store
       default = "/run/secrets";
       description = ''
-        Host directory shared read-only into the Ferro (sops-nix's default). Every secret file below
-        must live in it. Keep the files root-owned and mode 0400: file ownership passes through the share.
+        Host directory (sops-nix's default) holding the secret files declared below, which must all
+        live in it. Only those files are copied, root-only, to ${staged} on each Ferro start and shared
+        read-only into the VM; the rest of this directory never reaches the guest.
       '';
     };
     providers = lib.mkOption {
@@ -86,7 +103,7 @@ in
         shares = [{
           proto = "virtiofs";
           tag = "secrets";
-          source = cfg.secretsDir;
+          source = staged;
           mountPoint = guestSecrets;
           readOnly = true;
         }];
@@ -109,7 +126,7 @@ in
       map (p: {
         assertion = inSecrets p;
         message = "services.ferromancer: secret file ${p} must be inside services.ferromancer.secretsDir (${cfg.secretsDir}).";
-      }) ([ cfg.operator.passwordFile ] ++ lib.mapAttrsToList (_: p: p.apiKeyFile) cfg.providers)
+      }) declared
       ++ [{
         # Gitea usernames ignore case, so `Dev` and `dev` would be one account.
         assertion = lib.length (lib.unique (lower names)) == lib.length names;
@@ -134,6 +151,21 @@ in
           message = "${mine}.${n}.reportsTo: there is no Agent named `${toString a.reportsTo}`.";
         }
       ]) names;
+
+    # Copied afresh whenever virtiofsd starts, so a rotated secret reaches the guest on the next Ferro start.
+    systemd.services.ferromancer-secrets = {
+      description = "Copy the Ferro's declared secrets into its share";
+      serviceConfig = {
+        Type = "oneshot"; # no RemainAfterExit: every start of the share reruns it
+        ExecStart = lib.escapeShellArgs ([ (lib.getExe copySecrets) cfg.secretsDir staged ]
+          ++ map (lib.removePrefix "${cfg.secretsDir}/") declared);
+      };
+    };
+    systemd.services."microvm-virtiofsd@ferro" = {
+      requires = [ "ferromancer-secrets.service" ];
+      after = [ "ferromancer-secrets.service" ];
+      overrideStrategy = "asDropin";
+    };
 
     # qemu runs as the unprivileged microvm user.
     systemd.services."microvm@ferro".serviceConfig.AmbientCapabilities =
