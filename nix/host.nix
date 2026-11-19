@@ -54,6 +54,17 @@ in
           type = lib.types.str;
           description = "Host path of a file holding the provider's API key, inside `secretsDir`.";
         };
+        options.baseUrl = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default = null;
+          description = "Custom endpoint. Alone, it routes a built-in provider through a proxy; with `api`, it declares a provider of its own.";
+        };
+        options.api = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default = null;
+          example = "openai-completions";
+          description = "Pi API type of a custom endpoint (openai-completions, openai-responses, anthropic-messages, google-generative-ai).";
+        };
       });
     };
     agents = lib.mkOption {
@@ -89,7 +100,7 @@ in
         inherit (cfg) org agents;
         inherit (cfg.vm) maxConcurrentRuns;
         operator = cfg.operator // { passwordFile = toGuest cfg.operator.passwordFile; };
-        providers = lib.mapAttrs (_: p: { apiKeyFile = toGuest p.apiKeyFile; }) cfg.providers;
+        providers = lib.mapAttrs (_: p: p // { apiKeyFile = toGuest p.apiKeyFile; }) cfg.providers;
       };
       # qemu user-mode gateway (IPv4 and IPv6), which it forwards to the host's loopback.
       ferromancer.runBlockedAddresses = [ "10.0.2.2" "fec0::2" ];

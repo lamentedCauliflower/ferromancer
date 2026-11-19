@@ -156,10 +156,10 @@ impl Supervisor {
         })
     }
 
-    /// Runs `ferro-run` (root, via sudo), which holds the launch recipe from spike 02 and refuses any user outside the pool.
+    /// Runs `ferro-run` (root, via sudo), which holds the launch recipe from spike 02, refuses any user outside the pool and maps the Agent to its Pi bundle.
     fn command(&self, id: i64, user: &str, agent: &str, task: Option<&Task>) -> Command {
         let mut c = Command::new("sudo");
-        c.args(["-n", "ferro-run", "start", &id.to_string(), user, "--"]);
+        c.args(["-n", "ferro-run", "start", &id.to_string(), user, agent, "--"]);
         if let Some(t) = task {
             // Absolute: systemd-run resolves the command with the helper's own PATH, which holds only systemd.
             let (scheme, host) = t.gitea.split_once("://").unwrap_or(("http", &t.gitea));

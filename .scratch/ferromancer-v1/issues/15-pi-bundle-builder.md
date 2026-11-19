@@ -4,9 +4,9 @@
 
 **Blocked by:** 08 (Declare agents and create their Bot accounts)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Each Agent's bundle reflects its provider, model, thinking level and tool exclusions
-- [ ] The system prompt is assembled in the order Ferro base, then Role default, then the Agent's own prompt
-- [ ] Telemetry and version checks are disabled
-- [ ] Changing an Agent's config changes only that Agent's bundle
+- [x] Each Agent's bundle reflects its provider, model, thinking level and tool exclusions
+- [x] The system prompt is assembled in the order Ferro base, then Role default, then the Agent's own prompt
+- [x] Telemetry and version checks are disabled
+- [x] Changing an Agent's config changes only that Agent's bundle

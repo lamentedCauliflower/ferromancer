@@ -51,6 +51,8 @@ let
       fi
     '';
   };
+  bundles = import ./bundle.nix { inherit pkgs lib; inherit (cfg) agents providers; };
+  bundleCases = lib.concatStringsSep "\n" (lib.mapAttrsToList (n: b: "${lib.escapeShellArg n}) bundle=${b} ;;") bundles);
   poolUsers = lib.genList (i: "pool${toString (i + 1)}") cfg.maxConcurrentRuns;
   # Every Run starts in its own user, mount and network namespaces (spike 02's recipe, as the pool user): the netns is a
   # bind mount that goes with the mount namespace, and pasta (no auto-forwarding, no route to the guest's loopback)
@@ -62,6 +64,13 @@ let
       ${pkgs.util-linux}/bin/unshare --net="$NS" true
       ${pkgs.passt}/bin/pasta --config-net -t none -u none -U none --no-map-gw -T ${toString giteaPort} --netns "$NS" >/dev/null
       exec ${pkgs.util-linux}/bin/nsenter --net="$NS" -- "$@"' sh "$@"
+  '';
+  # Gives the Run its Agent's bundle as a writable copy (Pi locks and writes files in its agent directory), then runs
+  # the rest. It lives in the Run's runtime directory, which goes with the unit and keeps the home clean.
+  withBundle = pkgs.writeShellScript "ferro-run-bundle" ''
+    ${pkgs.coreutils}/bin/cp -rL --no-preserve=mode "$1" "$XDG_RUNTIME_DIR/pi-agent"
+    shift
+    exec "$@"
   '';
   # Root-owned; the backend's only way to start or stop a Run unit (ticket 69).
   # The unit wipes the home, as root, before and after Pi, so it is empty at start and gone at the end whatever
@@ -75,17 +84,24 @@ let
       case $verb in
         stop) exec systemctl stop "ferro-run-$id.service" ;;
         start)
-          user=$3
+          user=$3 agent=$4
           case $user in ${lib.concatStringsSep "|" poolUsers}) ;; *) exit 64 ;; esac
-          [ "$4" = -- ] || exit 64
-          shift 4
+          # The Agent's name picks its bundle here; the backend never passes a path.
+          bundle=
+          case $agent in
+            ${bundleCases}
+            *) exit 64 ;;
+          esac
+          [ "$5" = -- ] || exit 64
+          shift 5
           wipe="+${pkgs.findutils}/bin/find /home/$user -mindepth 1 -delete"
           exec systemd-run --system --quiet --pipe --wait --collect --unit="ferro-run-$id.service" \
             -p "User=$user" -p Delegate=yes -p "RuntimeDirectory=$user" -p "WorkingDirectory=/home/$user" \
             -p "ExecStartPre=$wipe" -p "ExecStopPost=$wipe" \
             -p PrivateTmp=yes -p PrivateIPC=yes -p TemporaryFileSystem=/dev/shm:mode=1777 \
             -E "HOME=/home/$user" -E "XDG_RUNTIME_DIR=/run/$user" -E PATH=/run/wrappers/bin:/run/current-system/sw/bin \
-            -- ${runNs} "$@" ;;
+            -E "PI_CODING_AGENT_DIR=/run/$user/pi-agent" -E PI_TELEMETRY=0 -E PI_OFFLINE=1 -E PI_SKIP_VERSION_CHECK=1 \
+            -- ${withBundle} "$bundle" ${runNs} "$@" ;;
         *) exit 64 ;;
       esac
     '';
@@ -120,6 +136,8 @@ in
     description = "Model providers. Each key file's guest path is handed to the Ferromancer service as credential provider-<name>.";
     type = lib.types.attrsOf (lib.types.submodule {
       options.apiKeyFile = lib.mkOption { type = lib.types.str; }; # a string, never a path: no store copy
+      options.baseUrl = lib.mkOption { type = lib.types.nullOr lib.types.str; default = null; };
+      options.api = lib.mkOption { type = lib.types.nullOr lib.types.str; default = null; };
     });
   };
   options.ferromancer.maxConcurrentRuns = lib.mkOption {
@@ -135,7 +153,7 @@ in
   options.ferromancer.pi.command = lib.mkOption {
     type = lib.types.listOf lib.types.str;
     default = [ "pi" "--mode" "rpc" ];
-    description = "What a Run executes. The fake Pi in tests; the real, pinned Pi once tickets 15 and 16 land.";
+    description = "What a Run executes. The fake Pi in tests; the real, pinned Pi once ticket 16 lands. Each Run is already given its Agent's bundle (ticket 15).";
   };
   options.ferromancer.package = lib.mkOption {
     type = lib.types.package;

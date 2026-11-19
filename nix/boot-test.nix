@@ -1,5 +1,6 @@
 { self, pkgs }:
 let
+  inherit (pkgs) lib;
   package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
   # A Task Run only (cwd is the seeded clone): act in it as the Agent, comment, and close the issue, since nothing else
   # stops the next sweep from starting another Run.
@@ -38,6 +39,12 @@ let
     { bash = "touch /tmp/m$$ /var/tmp/m$$ /dev/shm/m$$; ipcmk -Q >/dev/null"; }
     { bash = "while [ -e /run/hold ]; do sleep 1; done"; }
     { bash = "echo tmp=$(ls -A /tmp | wc -l) vartmp=$(ls -A /var/tmp | wc -l) shm=$(ls -A /dev/shm | wc -l) ipc=$(ipcs -q | grep -c '^0x')"; }
+    # The Agent's bundle: where Pi is pointed, that it is a writable copy, the telemetry and update switches, then its files.
+    { bash = ''
+      echo "dir=$PI_CODING_AGENT_DIR telemetry=$PI_TELEMETRY offline=$PI_OFFLINE skip=$PI_SKIP_VERSION_CHECK"
+      touch $PI_CODING_AGENT_DIR/settings.json $PI_CODING_AGENT_DIR/probe && echo writable
+      cat $PI_CODING_AGENT_DIR/settings.json; echo; cat $PI_CODING_AGENT_DIR/APPEND_SYSTEM.md
+    ''; }
   ] ]);
 in
 pkgs.testers.runNixOSTest {
@@ -74,8 +81,8 @@ pkgs.testers.runNixOSTest {
     ferromancer.operator = { username = "op"; email = "op@example.com"; passwordFile = "/run/host-secrets/op"; };
     ferromancer.agents = {
       boss = { role = "owner"; description = "owns"; model = "anthropic/m"; };
-      dev = { role = "implementer"; description = "builds"; model = "anthropic/m"; reportsTo = "boss"; };
-      rev = { role = "reviewer"; description = "reviews"; model = "anthropic/m"; reportsTo = "boss"; };
+      dev = { role = "implementer"; description = "builds"; model = "anthropic/m"; reportsTo = "boss"; thinking = "high"; prompt = "DEV-PROMPT"; tools.exclude = [ "bash" ]; };
+      rev = { role = "reviewer"; description = "reviews"; model = "anthropic/m"; reportsTo = "boss"; prompt = "REV-PROMPT"; };
       plan = { role = "planner"; description = "plans"; model = "anthropic/m"; reportsTo = "boss"; };
       squat = { role = "implementer"; description = "has its name taken"; model = "anthropic/m"; reportsTo = "boss"; };
       ghoul = { role = "implementer"; description = "is made unhealthy"; model = "anthropic/m"; reportsTo = "boss"; };
@@ -91,6 +98,8 @@ pkgs.testers.runNixOSTest {
   };
   testScript = { nodes, ... }: ''
     import json
+
+    prompts = ${builtins.toJSON (lib.genAttrs [ "base" "owner" "planner" "implementer" "reviewer" ] (n: builtins.readFile ./prompts/${n}.md))}
 
     fakehost_ip = "${nodes.fakehost.networking.primaryIPAddress}"
     outside_ip = "${nodes.outside.networking.primaryIPAddress}"
@@ -456,8 +465,8 @@ pkgs.testers.runNixOSTest {
     ferro.wait_until_succeeds("pgrep -u pool1 fake-pi && pgrep -u pool2 fake-pi")  # two Runs, two users, same time (the row says running once the prompt is queued, slightly before the unit is up)
     ferro.wait_until_succeeds(f"test $({psql} \"select count(*) from runs where state='succeeded'\") = 2")
     users = set()
-    for row in ferro.succeed(f"{psql} 'select id, workspace_user, exit_reason, ended_at >= started_at from runs order by id'").splitlines():
-        rid, user, reason, ordered = row.split("|")
+    for row in ferro.succeed(f"{psql} 'select id, workspace_user, exit_reason, ended_at >= started_at, agent from runs order by id'").splitlines():
+        rid, user, reason, ordered, agent = row.split("|")
         assert (reason, ordered) == ("settled", "t"), row
         events = [json.loads(l) for l in ferro.succeed(f"cat /state/ferromancer/runs/{rid}.jsonl").splitlines()]
         out = [e["result"]["content"][0]["text"] for e in events if e["type"] == "tool_execution_end"]
@@ -468,6 +477,14 @@ pkgs.testers.runNixOSTest {
         assert events[-1]["type"] == "agent_settled"
         assert out[6].splitlines() == [f"own={user}", "internet=hello-internet", "gitea=200"], out  # same port in both Runs, outbound, Gitea on its own loopback
         assert out[9].strip() == "tmp=1 vartmp=1 shm=1 ipc=1", out  # only its own leftovers, none of the other Run's or an earlier one's
+        # Each Run was pointed at its own Agent's bundle, a writable copy of it, with telemetry and update checks off.
+        head, writable, settings, *prompt = out[10].splitlines()
+        assert head == f"dir=/run/{user}/pi-agent telemetry=0 offline=1 skip=1" and writable == "writable", out[10]
+        settings = json.loads(settings)
+        assert (settings["defaultProvider"], settings["defaultModel"], settings["enableInstallTelemetry"]) == ("anthropic", "m", False), settings
+        role = {"dev": "implementer", "rev": "reviewer"}[agent]
+        assert "\n".join(prompt) == "\n\n".join([prompts["base"].strip(), prompts[role].strip(), agent.upper() + "-PROMPT"]), prompt  # base, then Role, then the Agent's own
+        assert (settings.get("defaultThinkingLevel"), settings.get("defaultTools")) == (("high", ["-bash"]) if agent == "dev" else (None, None)), settings
         users.add(user)
     assert users == {"pool1", "pool2"}, users
     for u in ["pool1", "pool2"]:
@@ -696,9 +713,9 @@ pkgs.testers.runNixOSTest {
     ferro.fail(be + "systemctl kill ferromancer")
     helper = ferro.succeed(be + "sudo -n -l | grep -o '/nix/store/[^ ]*ferro-run$'").strip()
     sudo = be + "sudo -n " + helper
-    ferro.succeed(sudo + " start 98 pool1 -- true")  # control: the helper does start a pool user's Run
-    for refused in ["start 98 root -- id", "start 98 gitea -- id", "start 98 \"\" -- id", "start 98 pool9 -- id", "start 98 pool1 id",
-                    "start evil pool1 -- id", "stop gitea", "stop 1.service", "restart 98"]:
+    ferro.succeed(sudo + " start 98 pool1 dev -- true")  # control: the helper does start a pool user's Run
+    for refused in ["start 98 root dev -- id", "start 98 gitea dev -- id", "start 98 \"\" dev -- id", "start 98 pool9 dev -- id", "start 98 pool1 dev id",
+                    "start 98 pool1 ghost -- id", "start 98 pool1 /nix/store -- id", "start 98 pool1 -- id", "start evil pool1 dev -- id", "stop gitea", "stop 1.service", "restart 98"]:
         ferro.fail(sudo + " " + refused)
     ferro.fail(be + "sudo -n /run/current-system/sw/bin/id")  # no other root command
     ferro.fail("sudo -u pool1 sudo -n " + helper + " start 98 pool1 -- true")  # nor may a Workspace use it

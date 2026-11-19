@@ -1,5 +1,5 @@
 # The shape of one `agents.<name>`; shared by the host and guest modules.
-# Prompt, skills, extensions, limits and the like are added by the tickets that use them.
+# Skills, extensions, limits and the like are added by the tickets that use them.
 { lib }:
 lib.types.submodule {
   options = {
@@ -12,6 +12,22 @@ lib.types.submodule {
       type = lib.types.str;
       example = "anthropic/claude-sonnet-5-5";
       description = "`<provider>/<model id>`; the provider must be declared in `providers`.";
+    };
+    thinking = lib.mkOption {
+      type = lib.types.nullOr (lib.types.enum [ "off" "minimal" "low" "medium" "high" "xhigh" "max" ]);
+      default = null;
+      description = "Pi's thinking level; null leaves Pi's default (medium). Only models that support thinking honour it.";
+    };
+    prompt = lib.mkOption {
+      type = lib.types.lines;
+      default = "";
+      description = "The Agent's own system prompt, appended after the Ferro base and its Role's default.";
+    };
+    tools.exclude = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [ "bash" ];
+      description = "Exact names of Pi tools to remove from the default selection (read, bash, edit, write).";
     };
     reportsTo = lib.mkOption {
       type = lib.types.nullOr lib.types.str;

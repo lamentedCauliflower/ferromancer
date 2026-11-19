@@ -67,6 +67,33 @@
           # An unknown Role is rejected by the option type.
           assert !(builtins.tryEval (hostWith (agents { x = agent // { role = "boss"; }; })).config.services.ferromancer.agents.x.role).success;
           pkgs.runCommand "agent-assertions" { } "touch $out";
+        # Each Agent's Pi bundle: its provider, model, thinking and exclusions, the prompt order, telemetry off, and a
+        # change to one Agent's config moves only that Agent's store path.
+        pi-bundle =
+          let
+            custom = { apiKeyFile = "/run/secrets/local"; baseUrl = "http://x/v1"; api = "openai-completions"; };
+            dev = agent // { role = "implementer"; thinking = "high"; prompt = "DEV-PROMPT"; tools.exclude = [ "bash" ]; };
+            rev = agent // { role = "reviewer"; model = "local/qwen/7b"; };
+            bundles = { devAgent ? dev, local ? custom }:
+              let c = (hostWith { services.ferromancer = { agents = { inherit rev; dev = devAgent; }; providers.local = local; }; }).config.services.ferromancer;
+              in import ./nix/bundle.nix { inherit pkgs lib; inherit (c) agents providers; };
+            b = bundles { };
+            moved = other: lib.attrNames (lib.filterAttrs (n: v: v.outPath != b.${n}.outPath) other);
+          in
+          assert lib.assertMsg (moved (bundles { devAgent = dev // { prompt = "other"; }; }) == [ "dev" ]) "a prompt change must move only dev's bundle";
+          assert lib.assertMsg (moved (bundles { devAgent = dev // { tools.exclude = [ ]; }; }) == [ "dev" ]) "an exclusion change must move only dev's bundle";
+          assert lib.assertMsg (moved (bundles { local = custom // { baseUrl = "http://y/v1"; }; }) == [ "rev" ]) "a provider change must move only its Agents' bundles";
+          pkgs.runCommand "pi-bundle" { nativeBuildInputs = [ pkgs.jq ]; } ''
+            jq -e '.defaultProvider == "anthropic" and .defaultModel == "m" and .defaultThinkingLevel == "high"
+              and .defaultTools == ["-bash"] and .enableInstallTelemetry == false and .defaultProjectTrust == "never"' ${b.dev}/settings.json
+            jq -e '.defaultProvider == "local" and .defaultModel == "qwen/7b" and (has("defaultThinkingLevel") | not) and (has("defaultTools") | not)
+              and .enableInstallTelemetry == false' ${b.rev}/settings.json
+            jq -e '.providers == {anthropic: {apiKey: "$FERRO_API_KEY"}}' ${b.dev}/models.json
+            jq -e '.providers.local == {apiKey: "$FERRO_API_KEY", baseUrl: "http://x/v1", api: "openai-completions", models: [{id: "qwen/7b", reasoning: false}]}' ${b.rev}/models.json
+            { cat ${./nix/prompts/base.md}; echo; cat ${./nix/prompts/implementer.md}; echo; echo DEV-PROMPT; } | diff - ${b.dev}/APPEND_SYSTEM.md
+            { cat ${./nix/prompts/base.md}; echo; cat ${./nix/prompts/reviewer.md}; } | diff - ${b.rev}/APPEND_SYSTEM.md
+            touch $out
+          '';
         # src/pi.rs's types are written against one Pi version; fail when nixpkgs' Pi moves off it.
         pi-pin =
           let
