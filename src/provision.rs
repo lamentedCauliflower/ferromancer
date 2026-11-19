@@ -59,26 +59,33 @@ fn gitea(cfg: &Config) -> Result<Gitea> {
     })
 }
 
-/// Gives every org repo without a rule for `main` the standard protection (ADR 0002): no direct push, one
-/// approval from the reviewer team, only the reviewer team merges, no admin override. Existing rules are left alone.
+/// Makes every org repo standard (ADR 0002). Agents act only through their Role team, so any direct collaborator
+/// access is stripped (Gitea makes a repo's creator an admin, who could edit or delete its protection). Every `main`
+/// rule is then reset (or recreated) to: no direct push, one approval from the reviewer team, only the reviewer team
+/// merges, no admin override, no file patterns that bypass it.
 /// ponytail: lists every repo each sweep; fine for a LAN-sized Ferro, use the repo-created webhook (ticket 31) to narrow.
 pub async fn protect(cfg: &Config) -> Result<()> {
     let g = gitea(cfg)?;
     let reviewers = team_name("reviewer");
+    let rule = json!({ "branch_name": "main", "rule_name": "main", "enable_push": false, "enable_push_whitelist": false,
+        "push_whitelist_usernames": [], "push_whitelist_teams": [],
+        "enable_merge_whitelist": true, "merge_whitelist_usernames": [], "merge_whitelist_teams": [reviewers],
+        "required_approvals": 1, "enable_approvals_whitelist": true, "approvals_whitelist_username": [], "approvals_whitelist_teams": [reviewers],
+        "block_admin_merge_override": true, "protected_file_patterns": "", "unprotected_file_patterns": "" });
     for page in 1.. {
         let repos: Vec<Value> = g.as_operator(Method::GET, &format!("/orgs/{}/repos?limit=50&page={page}", cfg.org)).send().await?.error_for_status()?.json().await?;
         if repos.is_empty() {
             return Ok(());
         }
         for r in repos {
-            let path = format!("/repos/{}/branch_protections", r["full_name"].as_str().ok_or("repo without full_name")?);
-            if g.as_operator(Method::GET, &format!("{path}/main")).send().await?.status() != StatusCode::NOT_FOUND {
-                continue;
+            let repo = format!("/repos/{}", r["full_name"].as_str().ok_or("repo without full_name")?);
+            for agent in cfg.agents.keys() {
+                g.as_operator(Method::DELETE, &format!("{repo}/collaborators/{agent}")).send().await?.error_for_status()?;
             }
-            g.as_operator(Method::POST, &path).json(&json!({ "branch_name": "main", "enable_push": false,
-                "enable_merge_whitelist": true, "merge_whitelist_teams": [reviewers],
-                "required_approvals": 1, "enable_approvals_whitelist": true, "approvals_whitelist_teams": [reviewers],
-                "block_admin_merge_override": true })).send().await?.error_for_status()?;
+            let path = format!("{repo}/branch_protections");
+            let exists = g.as_operator(Method::GET, &format!("{path}/main")).send().await?.status() != StatusCode::NOT_FOUND;
+            let (method, url) = if exists { (Method::PATCH, format!("{path}/main")) } else { (Method::POST, path) };
+            g.as_operator(method, &url).json(&rule).send().await?.error_for_status()?;
         }
     }
     unreachable!()

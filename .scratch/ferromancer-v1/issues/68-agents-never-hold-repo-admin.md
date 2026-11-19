@@ -4,9 +4,9 @@
 
 **Blocked by:** 10 (Protect main on new repos)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] The sweep removes any Agent's direct collaborator access on org repos, including the admin access Gitea grants a repo's creator, so Agents act only through their Role team
-- [ ] The sweep resets every `main` protection rule to the standard one, recreating it if it was deleted, so any change made between sweeps is undone
-- [ ] A VM test: an owner Agent creates a repo, tries to edit and to delete the protection rule, and either is refused or has its change undone within one sweep; it can never merge or push to `main`
-- [ ] Operator-made repos and rules follow the same standard, and there is no per-repo opt-out in this ticket
+- [x] The sweep removes any Agent's direct collaborator access on org repos, including the admin access Gitea grants a repo's creator, so Agents act only through their Role team
+- [x] The sweep resets every `main` protection rule to the standard one, recreating it if it was deleted, so any change made between sweeps is undone
+- [x] A VM test: an owner Agent creates a repo, tries to edit and to delete the protection rule, and either is refused or has its change undone within one sweep; it can never merge or push to `main`
+- [x] Operator-made repos and rules follow the same standard, and there is no per-repo opt-out in this ticket

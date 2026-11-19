@@ -114,10 +114,25 @@ pkgs.testers.runNixOSTest {
     ferro.succeed(bot("rev", "/repos/ferro/r1/pulls/1/reviews", '{"event":"APPROVED"}') + ok)
     ferro.fail(bot("dev", "/repos/ferro/r1/pulls/1/merge", merge) + ok)  # approved, but not on the merge whitelist
     ferro.succeed(bot("rev", "/repos/ferro/r1/pulls/1/merge", merge) + ok)
-    # Already-protected repos are left untouched: a changed rule survives further sweeps.
+    # No rule survives a sweep, whoever changed it. The operator weakening it is undone.
+    std = lambda: op + prot + " | grep -q '\"required_approvals\":1'"
     ferro.succeed(op + prot + " -X PATCH -d '{\"required_approvals\":2}'")
-    ferro.sleep(6)
-    ferro.succeed(op + prot + " | grep -q '\"required_approvals\":2'")
+    ferro.wait_until_succeeds(std())
+    # An owner Agent that is a repo admin (as Gitea makes a repo's creator) can weaken or delete the rule ...
+    collab = "/repos/ferro/r1/collaborators/boss"
+    admin = lambda: op + collab + " -X PUT -d '{\"permission\":\"admin\"}'"
+    ferro.wait_until_succeeds(admin() + " && " + bot("boss", prot, '{"required_approvals":0,"enable_push":true}') + " -X PATCH | grep -q '^2'")
+    ferro.wait_until_succeeds(std())  # ... but the sweep undoes it, and strips the admin access
+    ferro.wait_until_succeeds(admin() + " && " + bot("boss", prot, "") + " -X DELETE | grep -q '^2'")
+    ferro.wait_until_succeeds(std())  # recreated
+    ferro.wait_until_succeeds(f"test $(curl -s -o /dev/null -w '%{{http_code}}' -u op:hunter2hunter2 {gitea}{collab}) = 404")
+    ferro.succeed(op + prot + " | grep -q '\"enable_push\":false'")
+    # Without it, the owner is refused, and can neither push to main nor merge into it, even approved.
+    ferro.succeed(bot("boss", prot, '{"required_approvals":0}') + " -X PATCH | grep -q 403")
+    ferro.succeed(bot("boss", prot, "") + " -X DELETE | grep -q 403")
+    ferro.succeed(bot("rev", "/repos/ferro/r1/pulls/2/reviews", '{"event":"APPROVED"}') + ok)
+    ferro.fail(bot("boss", "/repos/ferro/r1/pulls/2/merge", merge) + ok)
+    ferro.fail(f"cd /tmp && rm -rf own && git clone -q http://boss:$({tok.format('boss')})@127.0.0.1/gitea/ferro/r1.git own && cd own && echo x > x && git add x && git -c user.name=t -c user.email=t@example.com commit -qm x && git push origin HEAD:main")
     ferro.succeed(bot("boss", "/orgs", '{"username":"x"}') + " | grep -q 403")
     ferro.succeed(bot("dev", "/repos/ferro/r1/forks", '{}') + " | grep -q 403")
     # Tokens carry only their Role's scopes.
