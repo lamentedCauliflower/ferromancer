@@ -4,9 +4,9 @@
 
 **Blocked by:** 03 (Boot a microVM with Postgres and Gitea)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Gitea's web UI loads at `/gitea/` from the host, with working assets and links
-- [ ] `ROOT_URL` is pinned and URL detection from the Host header is disabled
-- [ ] Escaped paths (e.g. `%2F` in branch names) survive the proxy
-- [ ] A VM test clones, pushes and fetches a repository over HTTP through the sub-path
+- [x] Gitea's web UI loads at `/gitea/` from the host, with working assets and links
+- [x] `ROOT_URL` is pinned and URL detection from the Host header is disabled
+- [x] Escaped paths (e.g. `%2F` in branch names) survive the proxy
+- [x] A VM test clones, pushes and fetches a repository over HTTP through the sub-path

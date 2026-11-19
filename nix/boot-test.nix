@@ -6,30 +6,54 @@ pkgs.testers.runNixOSTest {
     # Mimic the microVM: tmpfs root, one persistent state disk (vda, as there is no root disk).
     virtualisation.diskImage = null;
     virtualisation.emptyDiskImages = [ 512 ];
+    environment.systemPackages = [ pkgs.git pkgs.curl ];
     virtualisation.fileSystems."/state" = { device = "/dev/vda"; fsType = "ext4"; autoFormat = true; };
   };
   testScript = { nodes, ... }: ''
     ferro.wait_for_unit("gitea.service")
-    ferro.wait_for_open_port(3000)
-    ferro.succeed("curl -sf http://127.0.0.1:3000/api/healthz")
+    ferro.wait_for_unit("nginx.service")
+    ferro.wait_for_open_port(80)
+    ferro.succeed("curl -sf http://127.0.0.1/gitea/api/healthz")
+
+    # Pinned URL: the page links and loads its assets under /gitea/, whatever the Host header says.
+    ferro.succeed("curl -sf -H 'Host: evil.example' -o /tmp/home.html http://127.0.0.1/gitea/")
+    ferro.succeed("grep -q 'href=\"/gitea/' /tmp/home.html")
+    ferro.fail("grep -q evil.example /tmp/home.html")
+    ferro.succeed("curl -sf -o /dev/null http://127.0.0.1$(grep -o '/gitea/assets/[^\"]*\\.css' /tmp/home.html | head -1)")
+
+    ferro.succeed("curl -sI http://127.0.0.1/gitea | grep -qi '^location: /gitea/'")
 
     # Gitea runs on Postgres, which is reachable by socket only.
     ferro.succeed("ls /run/postgresql/.s.PGSQL.5432")
     ferro.fail("ss -ltn | grep -q ':5432'")
     ferro.succeed("sudo -u gitea psql -d gitea -c 'select count(*) from repository'")
 
-    # State survives a restart, everything else does not.
     ferro.succeed(
         "su -l gitea -c 'GITEA_WORK_DIR=/state/gitea ${nodes.ferro.services.gitea.package}/bin/gitea admin user create "
-        "--username op --email op@example.com --password hunter2hunter2'"
+        "--username op --email op@example.com --password hunter2hunter2 --must-change-password=false'"
     )
+
+    # Clone, push and fetch through the sub-path, including an escaped branch name.
+    api = "curl -sf -u op:hunter2hunter2 -H 'Content-Type: application/json' http://127.0.0.1/gitea/api/v1"
+    ferro.succeed(api + "/user/repos -d '{\"name\":\"r\",\"auto_init\":true,\"default_branch\":\"main\"}' | grep -q '\"clone_url\":\"http://localhost/gitea/op/r.git\"'")
+    git = "git -c user.name=t -c user.email=t@example.com"
+    url = "http://op:hunter2hunter2@127.0.0.1/gitea/op/r.git"
+    ferro.succeed(f"cd /tmp && git clone {url} a && cd a && git checkout -b feature/x && echo hi > f && git add f && {git} commit -m f && git push origin feature/x")
+    ferro.succeed(api + "/repos/op/r/branches/feature%2Fx | grep -q '\"name\":\"feature/x\"'")
+    # %2F must reach Gitea still escaped: owner "op/r" is not a user (a decoded slash would find op's repo r).
+    ferro.succeed("test $(curl -s -o /dev/null -w '%{http_code}' -u op:hunter2hunter2 http://127.0.0.1/gitea/api/v1/repos/op%2Fr/branches) = 404")
+    ferro.succeed("test $(curl -s -o /dev/null -w '%{http_code}' -u op:hunter2hunter2 http://127.0.0.1/gitea/api/v1/repos/op/r/branches) = 200")
+    ferro.succeed(f"cd /tmp && git clone -b feature/x {url} b && cat b/f")
+    ferro.succeed(f"cd /tmp/a && echo more >> f && {git} commit -am g && git push origin feature/x && cd /tmp/b && git pull -q && grep -q more f")
+
+    # State survives a restart, everything else does not.
     ferro.succeed("touch /state/marker /root-marker")
     ferro.shutdown()
     ferro.start()
     ferro.wait_for_unit("gitea.service")
-    ferro.wait_for_open_port(3000)
+    ferro.wait_for_open_port(80)
     ferro.succeed("test -e /state/marker")
     ferro.fail("test -e /root-marker")
-    ferro.succeed("curl -sf http://127.0.0.1:3000/api/v1/users/op")
+    ferro.succeed("curl -sf http://127.0.0.1/gitea/api/v1/users/op")
   '';
 }

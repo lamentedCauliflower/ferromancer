@@ -1,17 +1,36 @@
 { self, microvm }:
 { config, lib, ... }:
+let
+  cfg = config.services.ferromancer;
+in
 {
   imports = [ microvm.nixosModules.host ];
 
-  options.services.ferromancer.enable = lib.mkEnableOption "a Ferromancer microVM (Gitea + Postgres)";
+  options.services.ferromancer = {
+    enable = lib.mkEnableOption "a Ferromancer microVM (Gitea + Postgres)";
+    address = lib.mkOption {
+      type = lib.types.str;
+      default = "localhost";
+      description = "Host name or IP the Ferro is reached at. Pinned into Gitea's ROOT_URL, so it appears in clone URLs.";
+    };
+    port = lib.mkOption {
+      type = lib.types.port;
+      default = 80;
+      description = "Host port forwarded to the Ferro's HTTP port, on all host addresses.";
+    };
+  };
 
-  config = lib.mkIf config.services.ferromancer.enable {
+  config = lib.mkIf cfg.enable {
     microvm.vms.ferro.config = {
       imports = [ self.nixosModules.guest ];
+      ferromancer.rootUrl = "http://${cfg.address}${lib.optionalString (cfg.port != 80) ":${toString cfg.port}"}/gitea/";
       microvm = {
         hypervisor = "qemu";
         vcpu = 2;
         mem = 2560; # not 2048: qemu hangs at exactly 2GB (microvm.nix#171)
+        # User-mode networking: the host's network config is untouched.
+        interfaces = [{ type = "user"; id = "ferro"; mac = "02:00:00:00:00:01"; }];
+        forwardPorts = [{ host.port = cfg.port; guest.port = 80; }];
         # Only this volume survives a VM restart; the rest of the guest is tmpfs.
         volumes = [{
           image = "state.img";
@@ -20,5 +39,9 @@
         }];
       };
     };
+
+    # qemu runs as the unprivileged microvm user.
+    systemd.services."microvm@ferro".serviceConfig.AmbientCapabilities =
+      lib.mkIf (cfg.port < 1024) [ "CAP_NET_BIND_SERVICE" ];
   };
 }
