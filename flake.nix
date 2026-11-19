@@ -20,6 +20,8 @@
       # What runs inside the Ferro VM; also the node under test.
       nixosModules.guest = ./nix/guest.nix;
 
+      packages.${system}.default = pkgs.callPackage ./nix/package.nix { };
+
       checks.${system} = {
         boot = import ./nix/boot-test.nix { inherit self pkgs; };
         # Builds the real microVM runner from a host config with only `enable = true`.

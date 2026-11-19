@@ -3,6 +3,7 @@ pkgs.testers.runNixOSTest {
   name = "ferro-boot";
   nodes.ferro = {
     imports = [ self.nixosModules.guest ];
+    ferromancer.package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
     # Mimic the microVM: tmpfs root, one persistent state disk (vda, as there is no root disk).
     virtualisation.diskImage = null;
     virtualisation.emptyDiskImages = [ 512 ];
@@ -20,6 +21,26 @@ pkgs.testers.runNixOSTest {
     ferro.succeed("grep -q 'href=\"/gitea/' /tmp/home.html")
     ferro.fail("grep -q evil.example /tmp/home.html")
     ferro.succeed("curl -sf -o /dev/null http://127.0.0.1$(grep -o '/gitea/assets/[^\"]*\\.css' /tmp/home.html | head -1)")
+
+    # Ferromancer serves / and has applied its migrations; a restart re-runs them as a no-op.
+    ferro.wait_for_unit("ferromancer.service")
+    ferro.succeed("curl -sf http://127.0.0.1/ | grep -q Ferromancer")
+    count = "sudo -u ferromancer psql -d ferromancer -Atc 'select count(*), max(installed_on) from _sqlx_migrations'"
+    before = ferro.succeed(count)
+    assert before.startswith("1|"), before
+    ferro.systemctl("restart ferromancer")
+    ferro.wait_for_open_port(8080)
+    assert ferro.succeed(count) == before
+
+    # Gitea does not depend on it: stopped or crashed, / is a 502 and Gitea still answers.
+    ferro.systemctl("stop ferromancer")
+    ferro.succeed("test $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1/) = 502")
+    ferro.succeed("curl -sf http://127.0.0.1/gitea/api/healthz")
+    ferro.systemctl("start ferromancer")
+    ferro.wait_for_open_port(8080)
+    ferro.succeed("systemctl kill -s KILL ferromancer")
+    ferro.succeed("curl -sf http://127.0.0.1/gitea/api/healthz")
+    ferro.wait_until_succeeds("curl -sf http://127.0.0.1/ | grep -q Ferromancer")  # Restart=on-failure
 
     ferro.succeed("curl -sI http://127.0.0.1/gitea | grep -qi '^location: /gitea/'")
 

@@ -1,5 +1,5 @@
 { self, microvm }:
-{ config, lib, ... }:
+{ config, lib, pkgs, ... }:
 let
   cfg = config.services.ferromancer;
 in
@@ -23,6 +23,7 @@ in
   config = lib.mkIf cfg.enable {
     microvm.vms.ferro.config = {
       imports = [ self.nixosModules.guest ];
+      ferromancer.package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
       ferromancer.rootUrl = "http://${cfg.address}${lib.optionalString (cfg.port != 80) ":${toString cfg.port}"}/gitea/";
       microvm = {
         hypervisor = "qemu";

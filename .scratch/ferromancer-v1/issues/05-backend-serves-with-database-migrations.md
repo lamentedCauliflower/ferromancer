@@ -4,9 +4,9 @@
 
 **Blocked by:** 04 (Serve Gitea at /gitea/ and reach it from the host)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Visiting `/` from the host shows the placeholder
-- [ ] The Ferromancer database and its migrations are applied on startup, and re-running is a no-op
-- [ ] Stopping or crashing the Ferromancer service leaves Gitea reachable
-- [ ] A VM test covers both of the above
+- [x] Visiting `/` from the host shows the placeholder
+- [x] The Ferromancer database and its migrations are applied on startup, and re-running is a no-op
+- [x] Stopping or crashing the Ferromancer service leaves Gitea reachable
+- [x] A VM test covers both of the above
