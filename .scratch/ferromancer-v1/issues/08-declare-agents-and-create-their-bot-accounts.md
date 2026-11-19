@@ -4,10 +4,10 @@
 
 **Blocked by:** 06 (Create the Operator account and org at bootstrap)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Build fails with a clear message for: duplicate or invalid Gitea usernames, an unknown Role, an undeclared provider, or a `reportsTo` naming a missing Agent
-- [ ] A Ferro with zero Agents is valid
-- [ ] Each declared Agent exists in Gitea as a Bot account with zero repo-creation quota (owners excepted)
-- [ ] Each Agent's token is stored and works against the Gitea API
-- [ ] Bootstrap is idempotent and reuses existing tokens
+- [x] Build fails with a clear message for: duplicate or invalid Gitea usernames, an unknown Role, an undeclared provider, or a `reportsTo` naming a missing Agent
+- [x] A Ferro with zero Agents is valid
+- [x] Each declared Agent exists in Gitea as a Bot account with zero repo-creation quota (owners excepted)
+- [x] Each Agent's token is stored and works against the Gitea API
+- [x] Bootstrap is idempotent and reuses existing tokens

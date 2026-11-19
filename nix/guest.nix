@@ -4,6 +4,11 @@
 let
   cfg = config.ferromancer;
   gitea = config.services.gitea.package;
+  # Non-secret config the backend reads at start.
+  configFile = pkgs.writeText "ferromancer.json" (builtins.toJSON {
+    operator = cfg.operator.username;
+    inherit (cfg) org agents;
+  });
   api = "http://127.0.0.1:3000/api"; # what nginx forwards, minus the /gitea prefix
   # Idempotent: converges the Operator admin (and its password) and the org. Runs as the gitea user.
   # ponytail: the password is briefly in the gitea CLI argv (no file option); email/admin-flag drift is not repaired.
@@ -44,6 +49,11 @@ in
       description = "Guest path of a file holding the Operator's Gitea password. Only the bootstrap unit can read it.";
     };
   };
+  options.ferromancer.agents = lib.mkOption {
+    default = { };
+    description = "The Agents; each becomes a Gitea Bot account.";
+    type = lib.types.attrsOf (import ./agent.nix { inherit lib; });
+  };
   options.ferromancer.providers = lib.mkOption {
     default = { };
     description = "Model providers. Each key file's guest path is handed to the Ferromancer service as credential provider-<name>.";
@@ -74,13 +84,15 @@ in
       wantedBy = [ "multi-user.target" ];
       wants = [ "postgresql.target" ];
       after = [ "postgresql.target" ];
+      environment.FERRO_CONFIG = configFile;
       environment.DATABASE_URL = "postgres://ferromancer@localhost/ferromancer?host=/run/postgresql"; # socket wins over host; peer auth
       serviceConfig = {
         ExecStart = lib.getExe config.ferromancer.package;
         User = "ferromancer";
         # The share's files are root-owned and 0400; systemd reads them and gives this unit alone a private copy.
         # ponytail: a missing file fails the unit; make that per-Agent health when providers are consumed (ticket 16).
-        LoadCredential = lib.mapAttrsToList (n: p: "provider-${n}:${p.apiKeyFile}") cfg.providers;
+        LoadCredential = [ "operator-password:${cfg.operator.passwordFile}" ]
+          ++ lib.mapAttrsToList (n: p: "provider-${n}:${p.apiKeyFile}") cfg.providers;
         Restart = "on-failure";
         RestartSec = 2;
       };

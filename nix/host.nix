@@ -39,6 +39,11 @@ in
         };
       });
     };
+    agents = lib.mkOption {
+      default = { };
+      description = "The Agents. Each becomes a restricted Gitea Bot account. Zero is valid.";
+      type = lib.types.attrsOf (import ./agent.nix { inherit lib; });
+    };
     operator = {
       username = lib.mkOption { type = lib.types.str; description = "Operator's Gitea admin username."; };
       email = lib.mkOption { type = lib.types.str; description = "Operator's email address."; };
@@ -59,7 +64,7 @@ in
       imports = [ self.nixosModules.guest ];
       ferromancer.package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
       ferromancer = {
-        inherit (cfg) org;
+        inherit (cfg) org agents;
         operator = cfg.operator // { passwordFile = toGuest cfg.operator.passwordFile; };
         providers = lib.mapAttrs (_: p: { apiKeyFile = toGuest p.apiKeyFile; }) cfg.providers;
       };
@@ -87,10 +92,42 @@ in
       };
     };
 
-    assertions = map (p: {
-      assertion = inSecrets p;
-      message = "services.ferromancer: secret file ${p} must be inside services.ferromancer.secretsDir (${cfg.secretsDir}).";
-    }) ([ cfg.operator.passwordFile ] ++ lib.mapAttrsToList (_: p: p.apiKeyFile) cfg.providers);
+    assertions =
+      let
+        names = lib.attrNames cfg.agents;
+        lower = map lib.toLower;
+        # Gitea's rule, roughly: alphanumeric start, then letters, digits, `_`, `.` or `-`; no trailing dot.
+        validName = n: builtins.match "[a-zA-Z0-9][a-zA-Z0-9_.-]{0,39}" n != null && !(lib.hasSuffix "." n);
+        mine = "services.ferromancer.agents";
+      in
+      map (p: {
+        assertion = inSecrets p;
+        message = "services.ferromancer: secret file ${p} must be inside services.ferromancer.secretsDir (${cfg.secretsDir}).";
+      }) ([ cfg.operator.passwordFile ] ++ lib.mapAttrsToList (_: p: p.apiKeyFile) cfg.providers)
+      ++ [{
+        # Gitea usernames ignore case, so `Dev` and `dev` would be one account.
+        assertion = lib.length (lib.unique (lower names)) == lib.length names;
+        message = "${mine}: names must be unique ignoring case (Gitea usernames are case-insensitive): ${toString names}.";
+      }]
+      ++ lib.concatMap (n: let a = cfg.agents.${n}; provider = lib.head (lib.splitString "/" a.model); in [
+        {
+          assertion = validName n;
+          message = "${mine}.${n}: `${n}` is not a valid Gitea username (1-40 characters: letters, digits, `_`, `.`, `-`; starts with a letter or digit; no trailing dot).";
+        }
+        {
+          # Users and orgs share one namespace in Gitea.
+          assertion = !(builtins.elem (lib.toLower n) (lower [ cfg.operator.username cfg.org ]));
+          message = "${mine}.${n}: the name clashes with the Operator's username or the org (${cfg.operator.username}, ${cfg.org}).";
+        }
+        {
+          assertion = lib.hasInfix "/" a.model && cfg.providers ? ${provider};
+          message = "${mine}.${n}.model: `${a.model}` must be `<provider>/<model id>` with a provider declared in services.ferromancer.providers (declared: ${toString (lib.attrNames cfg.providers)}).";
+        }
+        {
+          assertion = a.reportsTo == null || cfg.agents ? ${a.reportsTo};
+          message = "${mine}.${n}.reportsTo: there is no Agent named `${toString a.reportsTo}`.";
+        }
+      ]) names;
 
     # qemu runs as the unprivileged microvm user.
     systemd.services."microvm@ferro".serviceConfig.AmbientCapabilities =

@@ -11,6 +11,10 @@ pkgs.testers.runNixOSTest {
     ];
     users.users.pool1 = { isNormalUser = true; };
     ferromancer.operator = { username = "op"; email = "op@example.com"; passwordFile = "/run/host-secrets/op"; };
+    ferromancer.agents = {
+      boss = { role = "owner"; description = "owns"; model = "anthropic/m"; };
+      dev = { role = "implementer"; description = "builds"; model = "anthropic/m"; reportsTo = "boss"; };
+    };
     ferromancer.providers.anthropic.apiKeyFile = "/run/host-secrets/anthropic";
     ferromancer.package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
     # Mimic the microVM: tmpfs root, one persistent state disk (vda, as there is no root disk).
@@ -36,7 +40,7 @@ pkgs.testers.runNixOSTest {
     ferro.succeed("curl -sf http://127.0.0.1/ | grep -q Ferromancer")
     count = "sudo -u ferromancer psql -d ferromancer -Atc 'select count(*), max(installed_on) from _sqlx_migrations'"
     before = ferro.succeed(count)
-    assert before.startswith("1|"), before
+    assert before.startswith("2|"), before  # 0001 + 0002
     ferro.systemctl("restart ferromancer")
     ferro.wait_for_open_port(8080)
     assert ferro.succeed(count) == before
@@ -57,6 +61,21 @@ pkgs.testers.runNixOSTest {
     ferro.succeed("ls /run/postgresql/.s.PGSQL.5432")
     ferro.fail("ss -ltn | grep -q ':5432'")
     ferro.succeed("sudo -u gitea psql -d gitea -c 'select count(*) from repository'")
+
+    # Each Agent is a restricted Bot account whose stored token works; only the owner may create repos.
+    tok = "sudo -u ferromancer psql -d ferromancer -Atc \"select token from agent_tokens where agent='{}'\""
+    ferro.wait_until_succeeds(tok.format("dev") + " | grep -q .")
+    ferro.wait_until_succeeds(tok.format("boss") + " | grep -q .")
+    tokens_before = ferro.succeed(tok.format("dev") + "; " + tok.format("boss"))
+    bot = lambda n, path, data: f"curl -s -o /dev/null -w '%{{http_code}}' -H \"Authorization: token $({tok.format(n)})\" -H 'Content-Type: application/json' http://127.0.0.1/gitea/api/v1{path} -d '{data}'"
+    ferro.succeed(bot("dev", "/user/repos", '{"name":"nope"}') + " | grep -q 403")
+    ferro.succeed(bot("boss", "/user/repos", '{"name":"mine"}') + " | grep -q 201")
+    ferro.succeed("curl -sf -u op:hunter2hunter2 http://127.0.0.1/gitea/api/v1/admin/users | grep -o '\"login\":\"dev\"[^}]*' | grep -q '\"restricted\":true'")
+    ferro.systemctl("restart ferromancer")  # idempotent: nothing new, tokens reused
+    ferro.wait_for_open_port(8080)
+    ferro.sleep(5)
+    assert ferro.succeed(tok.format("dev") + "; " + tok.format("boss")) == tokens_before
+    ferro.succeed(bot("dev", "/user/repos", '{"name":"nope"}') + " | grep -q 403")
 
     # Secrets: the service reads its credentials; a pool user can read neither the files nor the service's copies.
     ferro.succeed("sudo -u ferromancer grep -q sk-test /run/credentials/ferromancer.service/provider-anthropic")

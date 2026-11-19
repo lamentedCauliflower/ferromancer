@@ -13,10 +13,12 @@
     let
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
-      host = nixpkgs.lib.nixosSystem {
+      lib = nixpkgs.lib;
+      hostWith = extra: nixpkgs.lib.nixosSystem {
         inherit system;
         modules = [
           self.nixosModules.default
+          extra
           {
             services.ferromancer = {
               enable = true;
@@ -29,6 +31,11 @@
           }
         ];
       };
+      host = hostWith { };
+      # Messages of the failed assertions of a host with `extra` config on top.
+      failures = extra: lib.concatStringsSep "\n"
+        (map (a: a.message) (lib.filter (a: !a.assertion) (hostWith extra).config.assertions));
+      agent = { role = "implementer"; description = "d"; model = "anthropic/m"; };
     in
     {
       # Import on the host and set `services.ferromancer.enable = true`.
@@ -42,16 +49,34 @@
         boot = import ./nix/boot-test.nix { inherit self pkgs; };
         # Builds the real microVM runner from a host config with the required options only.
         runner = host.config.microvm.vms.ferro.config.config.microvm.declaredRunner;
+        # Bad Agent config fails the build with a message that names the problem; zero Agents is fine (`runner`).
+        agent-assertions =
+          let
+            expect = what: extra: needle:
+              assert lib.assertMsg (lib.hasInfix needle (failures extra)) "${what}: expected '${needle}' in:\n${failures extra}";
+              true;
+            agents = a: { services.ferromancer.agents = a; };
+          in
+          assert lib.assertMsg (failures { } == "") "zero agents must be valid";
+          assert lib.assertMsg (failures (agents { dev = agent; reviewer = agent // { role = "reviewer"; reportsTo = "dev"; }; }) == "") "valid agents rejected";
+          assert expect "bad username" (agents { "bad name" = agent; }) "not a valid Gitea username";
+          assert expect "case clash" (agents { Dev = agent; dev = agent; }) "unique ignoring case";
+          assert expect "operator clash" (agents { op = agent; }) "clashes with the Operator";
+          assert expect "undeclared provider" (agents { dev = agent // { model = "openai/m"; }; }) "provider declared";
+          assert expect "missing reportsTo" (agents { dev = agent // { reportsTo = "ghost"; }; }) "no Agent named `ghost`";
+          # An unknown Role is rejected by the option type.
+          assert !(builtins.tryEval (hostWith (agents { x = agent // { role = "boss"; }; })).config.services.ferromancer.agents.x.role).success;
+          pkgs.runCommand "agent-assertions" { } "touch $out";
         # Secrets reach the guest through a read-only share and systemd credentials, never the store.
         secrets-share =
           let
             guest = host.config.microvm.vms.ferro.config.config;
-            creds = guest.systemd.services.ferromancer.serviceConfig.LoadCredential
-              ++ [ guest.systemd.services.ferromancer-bootstrap.serviceConfig.LoadCredential ];
+            creds = u: guest.systemd.services.${u}.serviceConfig.LoadCredential;
           in
           assert builtins.any (sh: sh.tag == "secrets" && sh.proto == "virtiofs" && sh.readOnly
             && sh.source == "/run/secrets" && sh.mountPoint == "/run/host-secrets") guest.microvm.shares;
-          assert creds == [ "provider-anthropic:/run/host-secrets/anthropic" "operator-password:/run/host-secrets/op" ];
+          assert creds "ferromancer" == [ "operator-password:/run/host-secrets/op" "provider-anthropic:/run/host-secrets/anthropic" ];
+          assert creds "ferromancer-bootstrap" == "operator-password:/run/host-secrets/op";
           pkgs.runCommand "secrets-share" { } "touch $out";
       };
     };
