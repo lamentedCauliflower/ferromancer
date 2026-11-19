@@ -1,14 +1,114 @@
+import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Theme } from "@astryxdesign/core/theme";
 import { Heading } from "@astryxdesign/core/Heading";
 import { Badge } from "@astryxdesign/core/Badge";
+import { Button } from "@astryxdesign/core/Button";
+import { Link } from "@astryxdesign/core/Link";
+import { Selector } from "@astryxdesign/core/Selector";
+import { Table } from "@astryxdesign/core/Table";
+import { Banner } from "@astryxdesign/core/Banner";
+import { TextInput } from "@astryxdesign/core/TextInput";
+import { Timestamp } from "@astryxdesign/core/Timestamp";
+import { HStack } from "@astryxdesign/core/HStack";
+import { VStack } from "@astryxdesign/core/VStack";
 import { neutralTheme } from "@astryxdesign/theme-neutral/built";
 import "./main.css";
 
-// Shell only. Pages arrive with their own tickets; the server returns this page for every client route.
-createRoot(document.getElementById("root")).render(
-  <Theme theme={neutralTheme}>
-    <Heading level={1}>Ferromancer</Heading>
-    <Badge label="astryx" />
-  </Theme>,
+// Two routes, so no router: the server returns this page for every client path.
+function useRoute() {
+  const [path, setPath] = useState(location.pathname);
+  useEffect(() => {
+    const on = () => setPath(location.pathname);
+    addEventListener("popstate", on);
+    return () => removeEventListener("popstate", on);
+  }, []);
+  return path;
+}
+
+// A link that stays in the SPA unless the browser wants it elsewhere (new tab, etc.).
+function Nav({ to, children }) {
+  const go = (e) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return;
+    e.preventDefault();
+    history.pushState(null, "", to);
+    dispatchEvent(new PopStateEvent("popstate"));
+  };
+  return <Link href={to} onClick={go}>{children}</Link>;
+}
+
+const STATES = ["starting", "running", "succeeded", "failed", "timed_out", "cancelled", "interrupted"];
+const VARIANT = { running: "info", starting: "info", succeeded: "success", failed: "error", timed_out: "warning", cancelled: "neutral", interrupted: "warning" };
+
+const duration = (r) => {
+  const s = Math.round(((r.ended_at ? Date.parse(r.ended_at) : Date.now()) - Date.parse(r.started_at)) / 1000);
+  return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+};
+
+const columns = [
+  { key: "id", header: "Run", renderCell: (r) => <Nav to={`/runs/${r.id}`}>#{r.id}</Nav> },
+  { key: "agent", header: "Agent" },
+  { key: "trigger", header: "Trigger", renderCell: (r) => r.trigger ?? "manual" },
+  {
+    key: "item",
+    header: "Item",
+    renderCell: (r) => (r.repo ? <Link href={`/gitea/${r.repo}/issues/${r.issue}`}>{r.repo}#{r.issue}</Link> : "-"),
+  },
+  { key: "state", header: "State", renderCell: (r) => <Badge variant={VARIANT[r.state]} label={r.state} /> },
+  { key: "started_at", header: "Started", renderCell: (r) => <Timestamp value={r.started_at} format="date_time" /> },
+  { key: "ended_at", header: "Ended", renderCell: (r) => (r.ended_at ? <Timestamp value={r.ended_at} format="date_time" /> : "-") },
+  { key: "duration", header: "Duration", renderCell: duration },
+];
+
+function RunList() {
+  const [filters, setFilters] = useState({ agent: "", state: "", repo: "", trigger: "" });
+  const [runs, setRuns] = useState([]);
+  const [next, setNext] = useState(null);
+  const [error, setError] = useState(null);
+  const query = (before) => {
+    const q = new URLSearchParams(Object.entries(filters).filter(([, v]) => v));
+    if (before) q.set("before", before);
+    return fetch(`/api/runs?${q}`).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`${r.status}`))));
+  };
+  // A new filter starts over; the previous request is dropped if it has not answered yet.
+  useEffect(() => {
+    let stale = false;
+    query().then(
+      (p) => !stale && (setRuns(p.runs), setNext(p.next), setError(null)),
+      (e) => !stale && setError(e.message),
+    );
+    return () => { stale = true; };
+  }, [filters]);
+  const set = (k) => (v) => setFilters((f) => ({ ...f, [k]: v ?? "" }));
+  const options = (xs) => xs.map((value) => ({ value }));
+  return (
+    <VStack gap={4} padding={4}>
+      <Heading level={1}>Runs</Heading>
+      <HStack gap={3}>
+        <TextInput label="Agent" value={filters.agent} onChange={set("agent")} />
+        <TextInput label="Repository" value={filters.repo} onChange={set("repo")} placeholder="org/name" />
+        <Selector label="State" hasClear value={filters.state || null} onChange={set("state")} options={options(STATES)} />
+        <Selector label="Trigger" hasClear value={filters.trigger || null} onChange={set("trigger")} options={options(["issue", "review", "rework"])} />
+      </HStack>
+      {error && <Banner status="error" title={`Could not load Runs: ${error}`} />}
+      <Table data={runs} columns={columns} idKey="id" />
+      {next && <Button label="Load more" onClick={() => query(next).then((p) => (setRuns((rs) => [...rs, ...p.runs]), setNext(p.next)))} />}
+    </VStack>
+  );
+}
+
+// Ticket 40 fills this in.
+const RunDetail = ({ id }) => (
+  <VStack gap={4} padding={4}>
+    <Heading level={1}>Run #{id}</Heading>
+    <Nav to="/">All Runs</Nav>
+  </VStack>
 );
+
+function App() {
+  const path = useRoute();
+  const run = path.match(/^\/runs\/(\d+)\/?$/);
+  return <Theme theme={neutralTheme}>{run ? <RunDetail id={run[1]} /> : <RunList />}</Theme>;
+}
+
+createRoot(document.getElementById("root")).render(<App />);

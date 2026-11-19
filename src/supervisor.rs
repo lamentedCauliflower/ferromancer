@@ -60,6 +60,8 @@ pub struct Task {
     pub token: String,
     /// Gitea's address as the Run reaches it: its own loopback, where pasta forwards Gitea's port (nix/guest.nix), e.g. `http://127.0.0.1:3000`.
     pub gitea: String,
+    /// What started it: the Runnable's trigger kind.
+    pub trigger: &'static str,
 }
 
 /// Runs as the pool user in front of Pi. It reads the token from the first line of stdin, so the token is never in
@@ -107,8 +109,8 @@ impl Supervisor {
     /// A `task` seeds the Workspace and, once the Run has ended, releases the Claim on its item.
     pub async fn start_in(self: &Arc<Self>, ws: Workspace, agent: &str, prompt: &str, task: Option<Task>) -> Result<i64> {
         let session = self.runs_dir.join("pending");
-        let id: i64 = sqlx::query_scalar("insert into runs (agent, workspace_user, session_file, repo, issue) values ($1, $2, $3, $4, $5) returning id")
-            .bind(agent).bind(&ws.user).bind(session.to_str()).bind(task.as_ref().map(|t| &t.repo)).bind(task.as_ref().map(|t| t.issue)).fetch_one(&self.db).await?;
+        let id: i64 = sqlx::query_scalar("insert into runs (agent, workspace_user, session_file, repo, issue, trigger) values ($1, $2, $3, $4, $5, $6) returning id")
+            .bind(agent).bind(&ws.user).bind(session.to_str()).bind(task.as_ref().map(|t| &t.repo)).bind(task.as_ref().map(|t| t.issue)).bind(task.as_ref().map(|t| t.trigger)).fetch_one(&self.db).await?;
         let (this, agent, prompt) = (self.clone(), agent.to_string(), prompt.to_string());
         tokio::spawn(async move {
             let (state, reason) = match this.drive(id, &ws.user, &agent, &prompt, task.as_ref()).await {

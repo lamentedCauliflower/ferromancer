@@ -13,7 +13,8 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 
 /// Never waits: with every Workspace in use it starts nothing and takes no Claim, and a later sweep tries again.
 /// ponytail: sequential, one item at a time.
-pub async fn sweep(cfg: &Config, db: &PgPool, supervisor: &Arc<Supervisor>) -> Result<()> {
+/// `ui` is where the Operator reaches the UI (`FERRO_URL`): Gitea comments link to it.
+pub async fn sweep(cfg: &Config, db: &PgPool, supervisor: &Arc<Supervisor>, ui: &str) -> Result<()> {
     let g = gitea(cfg)?;
     let issues = snapshot(&g, cfg).await?;
     let claims: HashSet<(String, i64)> = sqlx::query_as("select repo, issue from claims").fetch_all(db).await?.into_iter().collect();
@@ -21,7 +22,7 @@ pub async fn sweep(cfg: &Config, db: &PgPool, supervisor: &Arc<Supervisor>) -> R
     for r in runnable::runnable(&issues, |a| cfg.has_agent(a), &claims, &unhealthy) {
         // Before the Claim, so a Claim always has a Run behind it.
         let Some(ws) = supervisor.try_workspace() else { break };
-        if let Err(e) = start(&g, db, supervisor, ws, &r).await {
+        if let Err(e) = start(&g, db, supervisor, ws, &r, ui).await {
             eprintln!("starting a run for {}#{} failed: {e}", r.issue.repo, r.issue.number);
         }
     }
@@ -71,7 +72,7 @@ async fn pages(g: &Gitea, path: &str) -> Result<Vec<Value>> {
     unreachable!()
 }
 
-async fn start(g: &Gitea, db: &PgPool, supervisor: &Arc<Supervisor>, ws: Workspace, r: &Runnable<'_>) -> Result<()> {
+async fn start(g: &Gitea, db: &PgPool, supervisor: &Arc<Supervisor>, ws: Workspace, r: &Runnable<'_>, ui: &str) -> Result<()> {
     let Issue { repo, number, title, url, .. } = r.issue;
     // The key makes this atomic: when two sweeps race, exactly one inserts.
     let taken = sqlx::query("insert into claims (repo, issue) values ($1, $2) on conflict do nothing").bind(repo).bind(number).execute(db).await?;
@@ -85,7 +86,8 @@ async fn start(g: &Gitea, db: &PgPool, supervisor: &Arc<Supervisor>, ws: Workspa
     }
     let (id, token) = started?;
     // The Run is already under way: a missing comment is logged, not fatal.
-    let comment = format!("Run started: [run {id}](/runs/{id}) ({} for {title})", r.trigger);
+    // Absolute: Gitea resolves a relative link inside the repo page.
+    let comment = format!("Run started: [run {id}]({ui}/runs/{id}) ({} for {title})", r.trigger);
     let posted = g.http.post(format!("{}/repos/{repo}/issues/{number}/comments", g.base)).header("Authorization", format!("token {token}"))
         .json(&json!({ "body": comment })).send().await.and_then(|r| r.error_for_status());
     if let Err(e) = posted {
@@ -99,6 +101,6 @@ async fn begin(g: &Gitea, db: &PgPool, supervisor: &Arc<Supervisor>, ws: Workspa
     let Issue { repo, number, title, url, .. } = r.issue;
     let token: String = sqlx::query_scalar("select token from agent_tokens where agent = $1").bind(r.agent).fetch_one(db).await?;
     let prompt = format!("You were started by the {} trigger on {repo}#{number}: {title}\n{url}\nYour repository is cloned in the current directory.", r.trigger);
-    let task = Task { repo: repo.clone(), issue: *number, token: token.clone(), gitea: g.base.trim_end_matches("/api/v1").into() };
+    let task = Task { repo: repo.clone(), issue: *number, token: token.clone(), gitea: g.base.trim_end_matches("/api/v1").into(), trigger: r.trigger };
     Ok((supervisor.start_in(ws, r.agent, &prompt, Some(task)).await?, token))
 }

@@ -113,7 +113,7 @@ pkgs.testers.runNixOSTest {
     ferro.succeed("test $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1/) = 303")  # served, but behind the login
     count = "sudo -u ferromancer psql -d ferromancer -Atc 'select count(*), max(installed_on) from _sqlx_migrations'"
     before = ferro.succeed(count)
-    assert before.startswith("6|"), before  # 0001 to 0006
+    assert before.startswith("7|"), before  # 0001 to 0007
     ferro.systemctl("restart ferromancer")
     ferro.wait_for_open_port(8080)
     assert ferro.succeed(count) == before
@@ -475,7 +475,7 @@ pkgs.testers.runNixOSTest {
     assert ferro.succeed(f"{psql} \"select token from agent_tokens where agent = 'dev'\"").strip() not in session
     comments = json.loads(ferro.succeed(f"curl -sf -u op:hunter2hunter2 {gitea}/repos/ferro/r2/issues/2/comments"))
     by_dev = [c["body"] for c in comments if c["user"]["login"] == "dev"]
-    assert f"Run started: [run {rid}](/runs/{rid})" in by_dev[0], by_dev
+    assert f"Run started: [run {rid}]({ui}/runs/{rid})" in by_dev[0], by_dev  # absolute: Gitea would resolve a relative link inside the repo page
     assert "fake pi was here" in by_dev, by_dev
     ferro.succeed(f"test -z \"$(ls -A /home/{user})\"")
 
@@ -533,6 +533,55 @@ pkgs.testers.runNixOSTest {
     ferro.succeed(boss("/repos/ferro/r3/issues/1", '{"state":"closed"}', "PATCH") + " | grep -q 201")  # or it would start again
     ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from runs where ended_at is null') = 0")
     ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from claims') = 0")
+
+    # The Run list: the Operator's API, filtered and paged by the database. Every answer is compared with the table itself.
+    assert sign_in("/tmp/op2", "op", "hunter2hunter2") == f"303 {ui}/"
+    api_runs = lambda q="": json.loads(ferro.succeed(f"curl -sf -b /tmp/op2 '{ui}/api/runs{q}'"))
+    table_ids = lambda where="": [int(i) for i in ferro.succeed(f"{psql} \"select id from runs {where} order by id desc\"").split()]
+    assert code("/tmp/anon", ui + "/api/runs?agent=dev").startswith("401")
+    assert table_ids() and len(table_ids("where state = 'failed'")) >= 2 and len(table_ids("where trigger = 'issue'")) >= 2
+    for q, where in [
+        ("", ""),
+        ("?agent=dev", "where agent = 'dev'"),
+        ("?agent=rev", "where agent = 'rev'"),
+        ("?state=failed", "where state = 'failed'"),
+        ("?state=succeeded", "where state = 'succeeded'"),
+        ("?repo=ferro/r2", "where repo = 'ferro/r2'"),
+        ("?trigger=issue", "where trigger = 'issue'"),
+        ("?agent=dev&state=succeeded&repo=ferro/r3", "where agent = 'dev' and state = 'succeeded' and repo = 'ferro/r3'"),
+        ("?agent=nobody", "where false"),
+    ]:
+        page = api_runs(q)
+        assert [r["id"] for r in page["runs"]] == table_ids(where) and page["next"] is None, (q, page)
+    [r2] = api_runs("?repo=ferro/r2")["runs"]
+    assert (r2["id"], r2["agent"], r2["state"], r2["trigger"], r2["issue"], r2["exit_reason"]) == (int(rid), "dev", "succeeded", "issue", 2, "settled"), r2
+    assert r2["started_at"].endswith("Z") and r2["ended_at"].endswith("Z") and r2["started_at"] <= r2["ended_at"], r2
+    manual = api_runs("?state=failed")["runs"][-1]  # the first Run the test started by hand and killed
+    assert (manual["id"], manual["trigger"], manual["repo"], manual["issue"]) == (3, None, None, None), manual
+    # Keyset pages: each starts where the last ended, and together they are the whole list.
+    seen, before = [], ""
+    while True:
+        page = api_runs(f"?limit=3{before}")
+        assert 0 < len(page["runs"]) <= 3
+        seen += [r["id"] for r in page["runs"]]
+        if page["next"] is None:
+            break
+        assert page["next"] == seen[-1]
+        before = f"&before={page['next']}"
+    assert seen == table_ids(), seen
+    assert len(api_runs("?limit=0")["runs"]) == 1 and len(api_runs("?limit=100000")["runs"]) == len(seen)  # clamped, not an error
+    ferro.succeed(f"test $(curl -s -b /tmp/op2 -o /dev/null -w '%{{http_code}}' '{ui}/api/runs?before=x') = 400")
+    # Thousands of Runs: a filtered page, a rare filter and a deep page each answer well within a second.
+    ferro.succeed(f"""{psql} "insert into runs (agent, workspace_user, state, repo, issue, trigger, started_at, ended_at)
+        select 'bulk' || (i % 5), 'pool1', (array['succeeded', 'failed'])[1 + i % 2], 'ferro/bulk' || (i % 10), i, 'issue',
+               now() - i * interval '1 minute', now() - i * interval '1 minute' + interval '30 seconds'
+        from generate_series(1, 20000) i" """)
+    timed = lambda q: float(ferro.succeed(f"curl -sf -b /tmp/op2 -o /tmp/page.json -w '%{{time_total}}' '{ui}/api/runs{q}'"))
+    for q in ["?agent=bulk3&state=failed", "?repo=ferro/bulk7&limit=200", "?agent=bulk4&state=succeeded&repo=ferro/bulk4", "?before=100&limit=200", ""]:
+        assert timed(q) < 1, q
+    assert len(api_runs("?agent=bulk3&state=failed")["runs"]) == 50
+    assert all(r["agent"] == "bulk3" and r["state"] == "failed" for r in api_runs("?agent=bulk3&state=failed")["runs"])
+    ferro.succeed(f"{psql} \"delete from runs where agent like 'bulk%'\"")
 
     # The backend's user has no systemd rights of its own: not as root, another system user or no user, not under
     # another unit name, and it cannot touch gitea, postgresql or nginx. Its one way in is the ferro-run helper.

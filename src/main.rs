@@ -1,6 +1,7 @@
 mod auth;
 mod provision;
 mod runnable;
+mod runs;
 mod scheduler;
 mod supervisor;
 
@@ -34,6 +35,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     tokio::spawn(async move { axum::serve(ctl, ctl_app).await });
 
     let login = auth::Auth::from_env(pool.clone());
+    let api_pool = pool.clone();
     tokio::spawn(async move {
         let every = std::env::var("FERRO_SWEEP_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(60);
         let mut provisioned = false;
@@ -49,7 +51,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             if let Err(e) = provision::protect(&cfg).await {
                 eprintln!("protecting repositories failed: {e}");
             }
-            if let Err(e) = scheduler::sweep(&cfg, &pool, &supervisor).await {
+            if let Err(e) = scheduler::sweep(&cfg, &pool, &supervisor, &auth::ferro_url()).await {
                 eprintln!("sweeping for runnable items failed: {e}");
             }
             tokio::time::sleep(std::time::Duration::from_secs(every)).await;
@@ -61,7 +63,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // All of it needs a session from the Gitea login (Operator only); /auth/* is the way in.
     let app = Router::new()
         .route("/api/me", get(auth::me))
+        .route("/api/runs", get(runs::list))
         .fallback_service(ServeDir::new(&web).fallback(ServeFile::new(web.join("index.html"))))
+        .with_state(api_pool)
         .layer(from_fn_with_state(login.clone(), auth::require))
         .merge(auth::router(login));
     axum::serve(tokio::net::TcpListener::bind(listen).await?, app).await?;

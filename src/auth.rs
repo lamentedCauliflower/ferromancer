@@ -41,13 +41,18 @@ struct App {
 #[derive(Clone)]
 pub struct Login(pub String);
 
+/// Where browsers reach this Ferro, no trailing slash.
+pub fn ferro_url() -> String {
+    std::env::var("FERRO_URL").unwrap_or_else(|_| "http://localhost:8080".into()).trim_end_matches('/').into()
+}
+
 impl Auth {
     pub fn from_env(pool: PgPool) -> Auth {
         let var = |k: &str, default: &str| std::env::var(k).unwrap_or_else(|_| default.into());
         Auth {
             pool,
             http: reqwest::Client::new(),
-            url: var("FERRO_URL", "http://localhost:8080").trim_end_matches('/').into(),
+            url: ferro_url(),
             gitea: var("FERRO_GITEA", "http://127.0.0.1:3000"),
             app_file: var("FERRO_OAUTH_FILE", "/state/ferromancer-oauth/app.json"),
         }
