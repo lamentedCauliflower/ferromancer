@@ -175,8 +175,9 @@ async fn ensure_teams(g: &Gitea, org: &str) -> Result<Vec<(&'static str, i64)>> 
 }
 
 async fn provision(g: &Gitea, pool: &PgPool, teams: &[(&str, i64)], name: &str, agent: &Agent) -> Result<()> {
-    // Only an account we created is ours to reset: its email is the marker (an Operator can see every email).
-    // ponytail: anyone who can set an email can claim a name; the Bot type (ticket 62) is the sturdier marker.
+    // Only an account we made is ours to change: its `<name>@bots.invalid` email is the marker (an Operator can see every
+    // email), and it ends up a Bot. A non-Bot account carrying the marker is converted below; any other clash is refused.
+    // ponytail: anyone who can set an email can claim a name; there is no sturdier marker once the Bot conversion is done.
     let existing = g.as_operator(Method::GET, &format!("/users/{name}")).send().await?;
     let missing = existing.status() == StatusCode::NOT_FOUND;
     if !missing {
@@ -203,21 +204,18 @@ async fn provision(g: &Gitea, pool: &PgPool, teams: &[(&str, i64)], name: &str, 
     };
 
     if missing {
-        // The password is never used or kept: Gitea needs one, and tokens are minted below.
+        // Gitea cannot create a Bot directly and wants a password here; the account turns into a Bot just below, and a
+        // Bot cannot sign in by password. The password is never kept, and tokens are minted by the admin.
         g.as_operator(Method::POST, "/admin/users")
             .json(&json!({ "username": name, "email": format!("{name}@bots.invalid"), "password": random_secret()?, "must_change_password": false }))
             .send().await?.error_for_status()?;
     }
 
-    // Converge on every start. No Agent gets a personal repo quota (owners create in the org) or may create orgs.
-    let mut patch = json!({ "login_name": name, "source_id": 0, "restricted": true,
-        "max_repo_creation": 0, "allow_create_organization": false });
-    let bot_pw = random_secret()?;
-    if !token_ok {
-        patch["password"] = Value::String(bot_pw.clone());
-        patch["must_change_password"] = Value::Bool(false);
-    }
-    g.as_operator(Method::PATCH, &format!("/admin/users/{name}")).json(&patch).send().await?.error_for_status()?;
+    // Converge on every start. An Agent is a Bot (Gitea refuses a password or login name on one, so neither is sent). No
+    // Agent gets a personal repo quota (owners create in the org) or may create orgs.
+    g.as_operator(Method::PATCH, &format!("/admin/users/{name}"))
+        .json(&json!({ "type": "Bot", "restricted": true, "max_repo_creation": 0, "allow_create_organization": false }))
+        .send().await?.error_for_status()?;
     // In exactly one Role team: join its own, leave the others (a changed Role moves the Agent).
     for (role, id) in teams {
         let url = format!("/teams/{id}/members/{name}");
@@ -232,7 +230,6 @@ async fn provision(g: &Gitea, pool: &PgPool, teams: &[(&str, i64)], name: &str, 
     }
 
     // Every token the account holds goes first, ours included (names are unique), so a stale one stops working.
-    let tokens = format!("{}/users/{name}/tokens", g.base);
     loop {
         let held: Vec<Value> = g.as_operator(Method::GET, &format!("/users/{name}/tokens?limit=50")).send().await?.error_for_status()?.json().await?;
         if held.is_empty() {
@@ -242,7 +239,7 @@ async fn provision(g: &Gitea, pool: &PgPool, teams: &[(&str, i64)], name: &str, 
             g.as_operator(Method::DELETE, &format!("/users/{name}/tokens/{}", t["id"])).send().await?.error_for_status()?;
         }
     }
-    let made: Value = g.http.post(&tokens).basic_auth(name, Some(&bot_pw))
+    let made: Value = g.as_operator(Method::POST, &format!("/users/{name}/tokens"))
         .json(&json!({ "name": "ferromancer", "scopes": scopes(&agent.role) }))
         .send().await?.error_for_status()?.json().await?;
     let token = made["sha1"].as_str().ok_or("Gitea returned no token")?;

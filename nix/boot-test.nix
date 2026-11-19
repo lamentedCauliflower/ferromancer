@@ -104,6 +104,16 @@ pkgs.testers.runNixOSTest {
         ferro.wait_until_succeeds(tok.format(n) + " | grep -q .")
     tokens_before = ferro.succeed("; ".join(tok.format(n) for n in agents))
     gitea = "http://127.0.0.1/gitea/api/v1"
+    psql = "sudo -u ferromancer psql -d ferromancer -Atc"
+    health = lambda n: f"{psql} \"select healthy || ':' || coalesce(reason, 'none') from agents_state where agent = '{n}'\""
+    # Every Agent is a true Gitea Bot, whatever else it is: no password, no login. Gitea refuses to give a Bot one.
+    for n in agents + ["squat", "ghoul"]:
+        ferro.wait_until_succeeds(f"curl -sf -u op:hunter2hunter2 {gitea}/users/{n} | grep -q '\"type\":\"Bot\"'")
+    for n in agents:
+        ferro.fail(f"curl -sf -u op:hunter2hunter2 -H 'Content-Type: application/json' {gitea}/admin/users/{n} -X PATCH -d '{{\"password\":\"agent-pass-123\"}}'")
+    # Their tokens, by id: a restart must not make or replace any.
+    held = lambda: [(n, t["id"]) for n in agents for t in json.loads(ferro.succeed(f"curl -sf -u op:hunter2hunter2 {gitea}/users/{n}/tokens"))]
+    held_before = held()
     bot = lambda n, path, data=None: f"curl -s -o /dev/null -w '%{{http_code}}' -H \"Authorization: token $({tok.format(n)})\" -H 'Content-Type: application/json' {gitea}{path}" + (f" -d '{data}'" if data else "")
     for n in agents:
         ferro.succeed(bot(n, "/user/repos", '{"name":"nope"}') + " | grep -q 403")
@@ -176,11 +186,24 @@ pkgs.testers.runNixOSTest {
         assert status == "303" and callback.startswith(ui + "/auth/callback?code="), (status, callback)
         return code(jar, callback)
 
-    # An Agent is not an admin: refused, and no session comes of it.
-    ferro.succeed(f"curl -sf -u op:hunter2hunter2 -H 'Content-Type: application/json' {gitea}/admin/users/dev -X PATCH -d '{{\"login_name\":\"dev\",\"source_id\":0,\"password\":\"agent-pass-123\"}}'")
+    # Only admins get a session. Turn dev back into an ordinary user with a known password (the `bots.invalid` email still
+    # marks it as ours): it signs in to Gitea but is refused a session here.
+    patch = lambda n, body: f"curl -sf -u op:hunter2hunter2 -H 'Content-Type: application/json' {gitea}/admin/users/{n} -X PATCH -d '{body}'"
+    ferro.succeed(patch("dev", '{"type":"User"}'))
+    ferro.succeed(patch("dev", '{"login_name":"dev","source_id":0,"password":"agent-pass-123","must_change_password":false}'))
     assert sign_in("/tmp/agent", "dev", "agent-pass-123").startswith("403")
     assert code("/tmp/agent", ui + "/api/me").startswith("401")
     assert code("/tmp/agent", ui + "/").startswith("303 ")
+    ferro.succeed(f"test $(curl -s -o /dev/null -w '%{{http_code}}' -u dev:agent-pass-123 {gitea}/user) = 200")
+    # The next start converts it back to a Bot, with its token untouched. The password it once had is dead: a Bot cannot
+    # sign in with it, on the web or the API.
+    ferro.systemctl("restart ferromancer")
+    ferro.wait_until_succeeds(f"curl -sf -u op:hunter2hunter2 {gitea}/users/dev | grep -q '\"type\":\"Bot\"'")
+    ferro.wait_until_succeeds(health("dev") + " | grep -qx 'true:none'")
+    ferro.succeed(f"test $(curl -s -o /dev/null -w '%{{http_code}}' -u dev:agent-pass-123 {gitea}/user) = 401")
+    ferro.succeed("test $(curl -s -o /dev/null -w '%{http_code}' --data-urlencode user_name=dev --data-urlencode password=agent-pass-123 http://localhost/gitea/user/login) = 200")  # the form again, not a redirect
+    assert held() == held_before
+    assert ferro.succeed(tok.format("dev")) == tokens_before.splitlines()[0] + "\n"
     # A callback finished by another browser than the one that started it is refused.
     started = code("/tmp/starter", ui + "/auth/login").split(" ")[1]
     assert code("/tmp/other", ui + "/auth/callback?code=x&state=" + started.split("state=")[1].split("&")[0]).startswith("400")
@@ -202,14 +225,12 @@ pkgs.testers.runNixOSTest {
     # The ctl socket was never behind the login.
     ferro.succeed("sudo -u ferromancer curl -s --unix-socket /run/ferromancer/ctl.sock -o /dev/null http://x/runs -d '{}' -H 'Content-Type: application/json'")
 
-    # From here to the end one Agent is unhealthy (its login disabled, its token gone), so provisioning runs on every
-    # sweep, merges included.
+    # From here to the end one Agent is unhealthy (its email is no longer ours, its token gone), so provisioning runs on
+    # every sweep, merges included.
     op = f"curl -sf -u op:hunter2hunter2 -H 'Content-Type: application/json' {gitea}"
-    psql = "sudo -u ferromancer psql -d ferromancer -Atc"
-    health = lambda n: f"{psql} \"select healthy || ':' || coalesce(reason, 'none') from agents_state where agent = '{n}'\""
-    login = lambda n, off: op + f"/admin/users/{n} -X PATCH -d '{{\"login_name\":\"{n}\",\"source_id\":0,\"prohibit_login\":" + off + "}'"
+    email = lambda n, e: op + f"/admin/users/{n} -X PATCH -d '{{\"email\":\"{e}\"}}'"
     ferro.wait_until_succeeds(tok.format("ghoul") + " | grep -q .")
-    ferro.succeed(login("ghoul", "true"))
+    ferro.succeed(email("ghoul", "ghoul@example.com"))
     ferro.succeed(f"{psql} \"delete from agent_tokens where agent = 'ghoul'\"")
     ferro.systemctl("restart ferromancer")
     ferro.wait_until_succeeds(health("ghoul") + " | grep -q '^false:.'")
@@ -268,11 +289,12 @@ pkgs.testers.runNixOSTest {
     ferro.wait_until_succeeds(f"test $(curl -s -o /dev/null -w '%{{http_code}}' -u op:hunter2hunter2 {gitea}/teams/{member}) = 404")
     ferro.sleep(5)
     assert ferro.succeed("; ".join(tok.format(n) for n in agents)) == tokens_before
+    assert held() == held_before  # no token made or replaced
     ferro.succeed(bot("dev", "/user/repos", '{"name":"nope"}') + " | grep -q 403")
 
-    # One failing Agent does not stop the others. The Operator disables plan's login and both plan and rev lose
-    # their tokens, so each needs the Bot's own credentials to mint a new one: rev gets it, plan cannot log in.
-    ferro.succeed(login("plan", "true"))
+    # One failing Agent does not stop the others. The Operator changes plan's email and both plan and rev lose
+    # their tokens, so each needs a new one minted: rev gets it, plan is no longer ours to touch.
+    ferro.succeed(email("plan", "plan@example.com"))
     # rev also holds a second token, made behind Ferromancer's back; its re-mint must revoke that and the old stored one.
     old_rev = ferro.succeed(tok.format("rev")).strip()
     extra = json.loads(ferro.succeed(op + "/users/rev/tokens -d '{\"name\":\"extra\",\"scopes\":[\"read:user\"]}'"))["sha1"]
@@ -292,13 +314,15 @@ pkgs.testers.runNixOSTest {
     ferro.succeed(as_token(ferro.succeed(tok.format("rev")).strip()) + " | grep -qx 200")
     assert len(json.loads(ferro.succeed(op + "/users/rev/tokens"))) == 1
     # Cured without another restart: still retried, and healthy again with a working token.
-    ferro.succeed(login("plan", "false"))
+    ferro.succeed(email("plan", "plan@bots.invalid"))
     ferro.wait_until_succeeds(health("plan") + " | grep -qx 'true:none'")
     ferro.succeed(bot("plan", "/user", "") + " | grep -q 200")
 
     # A name taken by an account Ferromancer did not create is not adopted: squat's account becomes an ordinary user
-    # (own email and password, own token), and provisioning marks the Agent unhealthy and leaves the account alone.
+    # (own email and password, own token), and provisioning marks the Agent unhealthy and leaves the account alone,
+    # which includes not turning it back into a Bot.
     ferro.wait_until_succeeds(health("squat") + " | grep -qx 'true:none'")
+    ferro.succeed(op + "/admin/users/squat -X PATCH -d '{\"type\":\"User\"}'")
     ferro.succeed(op + "/admin/users/squat -X PATCH -d '{\"login_name\":\"squat\",\"source_id\":0,\"email\":\"squat@example.com\",\"password\":\"hunter2hunter2\",\"must_change_password\":false}'")
     mine = json.loads(ferro.succeed("curl -sf -u squat:hunter2hunter2 -H 'Content-Type: application/json' " + gitea + "/users/squat/tokens -d '{\"name\":\"mine\",\"scopes\":[\"read:user\"]}'"))["sha1"]
     ferro.succeed(f"{psql} \"delete from agent_tokens where agent = 'squat'\"")
@@ -307,6 +331,7 @@ pkgs.testers.runNixOSTest {
     ferro.sleep(5)  # and the retries leave it be
     assert ferro.succeed(tok.format("squat")).strip() == ""
     ferro.succeed("curl -sf -u squat:hunter2hunter2 " + gitea + "/user | grep -q '\"email\":\"squat@example.com\"'")  # password and email kept
+    ferro.succeed(f"curl -sf -u op:hunter2hunter2 {gitea}/users/squat | grep -q '\"type\":\"User\"'")  # and not converted
     ferro.succeed(as_token(mine) + " | grep -qx 200")  # token kept
     for n in ["dev", "boss", "rev", "plan"]:
         ferro.succeed(health(n) + " | grep -qx 'true:none'")
