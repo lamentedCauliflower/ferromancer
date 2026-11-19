@@ -1,6 +1,19 @@
 { self, pkgs }:
 let
   package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+  # A Task Run only (cwd is the seeded clone): act in it as the Agent, comment, and close the issue, since nothing else
+  # stops the next sweep from starting another Run.
+  taskRun = ''
+    [ -d .git ] || exit 0
+    echo "remote=$(git remote get-url origin)"
+    echo "branch=$(git rev-parse --abbrev-ref HEAD)"
+    echo hello > fake.txt && git checkout -q -b fake-work && git add fake.txt && git commit -qm fake && git push -q origin fake-work
+    tok=$(sed 's|^[^:]*://[^:]*:\([^@]*\)@.*|\1|' ~/.git-credentials)
+    api=http://127.0.0.1:3000/api/v1/repos/ferro/r2/issues/2
+    h="Authorization: token $tok"
+    curl -sf -H "$h" -H 'Content-Type: application/json' $api/comments -d '{"body":"fake pi was here"}'
+    curl -sf -H "$h" -H 'Content-Type: application/json' -X PATCH $api -d '{"state":"closed"}'
+  '';
   # Every Run of the fake Pi plays this: who am I, was my home empty, can I read the other Run's home.
   script = pkgs.writeText "fake-pi-script.json" (builtins.toJSON [ [
     { bash = "id -un"; }
@@ -8,6 +21,7 @@ let
     { bash = "echo mine > $HOME/mine; sleep 3"; }
     { bash = ''for d in /home/pool*; do [ "$d" = "$HOME" ] || cat $d/mine; done 2>&1''; }
     { bash = "echo $XDG_RUNTIME_DIR"; }
+    { bash = taskRun; }
   ] ]);
 in
 pkgs.testers.runNixOSTest {
@@ -55,7 +69,7 @@ pkgs.testers.runNixOSTest {
     ferro.succeed("curl -sf http://127.0.0.1/ | grep -q Ferromancer")
     count = "sudo -u ferromancer psql -d ferromancer -Atc 'select count(*), max(installed_on) from _sqlx_migrations'"
     before = ferro.succeed(count)
-    assert before.startswith("3|"), before  # 0001 to 0003
+    assert before.startswith("4|"), before  # 0001 to 0004
     ferro.systemctl("restart ferromancer")
     ferro.wait_for_open_port(8080)
     assert ferro.succeed(count) == before
@@ -211,6 +225,37 @@ pkgs.testers.runNixOSTest {
     ferro.wait_until_succeeds(f"{psql} \"select state || ': ' || exit_reason from runs where id = 3\" | grep -qx 'failed: pi exited before settling'")
     for u in ["pool1", "pool2"]:
         ferro.succeed(f"test -z \"$(ls -A /home/{u})\" && test ! -e /run/{u}")
+
+    # The sweep starts a Task Run for an issue assigned to an Agent, once nothing open blocks it. Blocked by an open
+    # issue it waits; the closed blocker is still in Gitea's dependency list and must not matter.
+    boss = lambda path, data, method="POST": bot("boss", path, data) + f" -X {method}"
+    ferro.succeed(boss("/orgs/ferro/repos", '{"name":"r2","auto_init":true,"default_branch":"main"}', "POST") + " | grep -q 201")
+    ferro.succeed(boss("/repos/ferro/r2/issues", '{"title":"blocker"}', "POST") + " | grep -q 201")
+    ferro.succeed(boss("/repos/ferro/r2/issues", '{"title":"build it"}', "POST") + " | grep -q 201")
+    ferro.succeed(boss("/repos/ferro/r2/issues/2/dependencies", '{"owner":"ferro","repo":"r2","index":1}', "POST") + " | grep -q 201")
+    ferro.succeed(boss("/repos/ferro/r2/issues/2", '{"assignees":["dev"]}', "PATCH") + " | grep -q 201")
+    ferro.sleep(7)  # several sweeps
+    task = "select count(*) from runs where repo = 'ferro/r2' and issue = 2"
+    assert ferro.succeed(f"{psql} \"{task}\"").strip() == "0"
+    ferro.succeed(boss("/repos/ferro/r2/issues/1", '{"state":"closed"}', "PATCH") + " | grep -q 201")
+    ferro.wait_until_succeeds(f"test $({psql} \"{task} and state = 'running'\") = 1")
+    assert ferro.succeed(f"{psql} 'select repo || issue from claims'").strip() == "ferro/r22"  # held while it runs
+    ferro.wait_until_succeeds(f"test $({psql} \"{task} and state = 'succeeded'\") = 1")
+    ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from claims') = 0")  # released
+    ferro.sleep(5)  # the issue is closed, and a second Run would have started during the first
+    assert ferro.succeed(f"{psql} \"{task}\"").strip() == "1"
+    rid, user = ferro.succeed(f"{psql} \"select id, workspace_user from runs where repo = 'ferro/r2'\"").strip().split("|")
+    session = ferro.succeed(f"cat /state/ferromancer/runs/{rid}.jsonl")
+    out = [e["result"]["content"][0]["text"] for e in map(json.loads, session.splitlines()) if e["type"] == "tool_execution_end"]
+    assert "remote=http://127.0.0.1:3000/ferro/r2.git" in out[5].splitlines(), out  # cloned, and no token in the URL
+    assert "branch=main" in out[5].splitlines(), out
+    ferro.succeed(f"curl -sf -u op:hunter2hunter2 {gitea}/repos/ferro/r2/branches/fake-work")  # pushed as the Agent
+    assert ferro.succeed(f"{psql} \"select token from agent_tokens where agent = 'dev'\"").strip() not in session
+    comments = json.loads(ferro.succeed(f"curl -sf -u op:hunter2hunter2 {gitea}/repos/ferro/r2/issues/2/comments"))
+    by_dev = [c["body"] for c in comments if c["user"]["login"] == "dev"]
+    assert f"Run started: [run {rid}](/runs/{rid})" in by_dev[0], by_dev
+    assert "fake pi was here" in by_dev, by_dev
+    ferro.succeed(f"test -z \"$(ls -A /home/{user})\"")
 
     # The backend's user has no systemd rights of its own: not as root, another system user or no user, not under
     # another unit name, and it cannot touch gitea, postgresql or nginx. Its one way in is the ferro-run helper.

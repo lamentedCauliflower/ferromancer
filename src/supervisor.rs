@@ -43,6 +43,33 @@ impl Drop for Workspace {
     }
 }
 
+/// The item a Task Run handles, which holds a Claim on it until the Run ends, and what its Workspace is seeded with.
+pub struct Task {
+    pub repo: String,
+    pub issue: i64,
+    /// The Agent's Gitea token.
+    pub token: String,
+    /// Gitea's address as the Run reaches it, e.g. `http://127.0.0.1:3000`.
+    pub gitea: String,
+}
+
+/// Runs as the pool user in front of Pi. It reads the token from the first line of stdin, so the token is never in
+/// argv or a world-readable file, stores it for git, and clones the repo (at its default branch) into $HOME/<dir>,
+/// where Pi then starts. $1 is the Agent, $2 the clone URL, $3 the directory, $4 and $5 Gitea's scheme and host;
+/// the rest is Pi's command. No `%` or `${}` in here: systemd expands those in the command line before sh sees it.
+/// ponytail: nixpkgs' `gt` is a USB gadget tool, not Gitea's, so only git is configured; add its login here once Gitea's `gt` is packaged.
+const SEED: &str = r#"set -e
+umask 077
+IFS= read -r token
+echo "$4://$1:$token@$5" > "$HOME/.git-credentials"
+git config --global credential.helper store
+git config --global user.name "$1"
+git config --global user.email "$1@bots.invalid"
+git clone -q "$2" "$3"
+cd "$3"
+shift 5
+exec "$@""#;
+
 pub struct Supervisor {
     cfg: Arc<Config>,
     db: PgPool,
@@ -58,14 +85,15 @@ impl Supervisor {
     }
 
     /// Waits for a free Workspace, records the Run and drives it in the background. Returns the Run id.
-    pub async fn start(self: &Arc<Self>, agent: &str, prompt: &str) -> Result<i64> {
+    /// A `task` seeds the Workspace and, once the Run has ended, releases the Claim on its item.
+    pub async fn start(self: &Arc<Self>, agent: &str, prompt: &str, task: Option<Task>) -> Result<i64> {
         let ws = self.pool.acquire().await;
         let session = self.runs_dir.join("pending");
-        let id: i64 = sqlx::query_scalar("insert into runs (agent, workspace_user, session_file) values ($1, $2, $3) returning id")
-            .bind(agent).bind(&ws.user).bind(session.to_str()).fetch_one(&self.db).await?;
-        let (this, prompt) = (self.clone(), prompt.to_string());
+        let id: i64 = sqlx::query_scalar("insert into runs (agent, workspace_user, session_file, repo, issue) values ($1, $2, $3, $4, $5) returning id")
+            .bind(agent).bind(&ws.user).bind(session.to_str()).bind(task.as_ref().map(|t| &t.repo)).bind(task.as_ref().map(|t| t.issue)).fetch_one(&self.db).await?;
+        let (this, agent, prompt) = (self.clone(), agent.to_string(), prompt.to_string());
         tokio::spawn(async move {
-            let (state, reason) = match this.drive(id, &ws.user, &prompt).await {
+            let (state, reason) = match this.drive(id, &ws.user, &agent, &prompt, task.as_ref()).await {
                 Ok(done) => done,
                 Err(e) => {
                     // Pi never settled or never started: make sure the unit is gone, which also wipes the home.
@@ -78,16 +106,25 @@ impl Supervisor {
             if let Err(e) = r {
                 eprintln!("recording the end of run {id} failed: {e}");
             }
+            if let Some(t) = task {
+                let r = sqlx::query("delete from claims where repo = $1 and issue = $2").bind(&t.repo).bind(t.issue).execute(&this.db).await;
+                if let Err(e) = r {
+                    eprintln!("releasing the claim of run {id} failed: {e}");
+                }
+            }
             drop(ws); // only now may another Run take this user
         });
         Ok(id)
     }
 
-    async fn drive(&self, id: i64, user: &str, prompt: &str) -> Result<(&'static str, String)> {
+    async fn drive(&self, id: i64, user: &str, agent: &str, prompt: &str, task: Option<&Task>) -> Result<(&'static str, String)> {
         let path = self.runs_dir.join(format!("{id}.jsonl"));
         sqlx::query("update runs set session_file = $2 where id = $1").bind(id).bind(path.to_str()).execute(&self.db).await?;
         let mut file = std::fs::File::create(&path)?;
-        let mut pi = pi::Client::spawn(self.command(id, user))?;
+        let mut pi = pi::Client::spawn(self.command(id, user, agent, task))?;
+        if let Some(t) = task {
+            pi.write_raw(&format!("{}\n", t.token)).await?;
+        }
         pi.prompt(prompt).await?;
         sqlx::query("update runs set state = 'running' where id = $1").bind(id).execute(&self.db).await?;
         let aborted = pi.settled(|line| drop(writeln!(file, "{line}"))).await?;
@@ -100,9 +137,16 @@ impl Supervisor {
     }
 
     /// Runs `ferro-run` (root, via sudo), which holds the launch recipe from spike 02 and refuses any user outside the pool.
-    fn command(&self, id: i64, user: &str) -> Command {
+    fn command(&self, id: i64, user: &str, agent: &str, task: Option<&Task>) -> Command {
         let mut c = Command::new("sudo");
-        c.args(["-n", "ferro-run", "start", &id.to_string(), user, "--"]).args(&self.cfg.pi_command);
+        c.args(["-n", "ferro-run", "start", &id.to_string(), user, "--"]);
+        if let Some(t) = task {
+            // Absolute: systemd-run resolves the command with the helper's own PATH, which holds only systemd.
+            let (scheme, host) = t.gitea.split_once("://").unwrap_or(("http", &t.gitea));
+            let clone_url = format!("{}/{}.git", t.gitea, t.repo);
+            c.args(["/run/current-system/sw/bin/sh", "-c", SEED, "sh", agent, &clone_url, t.repo.rsplit('/').next().unwrap_or(&t.repo), scheme, host]);
+        }
+        c.args(&self.cfg.pi_command);
         c
     }
 }

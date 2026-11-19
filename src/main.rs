@@ -1,4 +1,6 @@
 mod provision;
+mod runnable;
+mod scheduler;
 mod supervisor;
 
 use axum::{extract::State, http::StatusCode, response::Html, routing::{get, post}, Json, Router};
@@ -21,12 +23,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         pool.clone(),
         std::env::var("FERRO_RUNS_DIR").unwrap_or_else(|_| "/state/ferromancer/runs".into()).into(),
     )?;
-    // ponytail: no scheduler yet (ticket 14), so Runs are started over a socket only the backend's user can reach.
+    // Runs can also be started by hand over a socket only the backend's user can reach (the sweep is the normal way).
     // Never on the TCP listener: nginx publishes that.
     let ctl_path = std::env::var("FERRO_CTL").unwrap_or_else(|_| "/run/ferromancer/ctl.sock".into());
     let _ = std::fs::remove_file(&ctl_path);
     let ctl = tokio::net::UnixListener::bind(&ctl_path)?;
-    let ctl_app = Router::new().route("/runs", post(start_run)).with_state((supervisor, cfg.clone()));
+    let ctl_app = Router::new().route("/runs", post(start_run)).with_state((supervisor.clone(), cfg.clone()));
     tokio::spawn(async move { axum::serve(ctl, ctl_app).await });
 
     tokio::spawn(async move {
@@ -34,11 +36,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             eprintln!("provisioning agents failed, retrying: {e}");
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
         }
-        // ponytail: protection only; ticket 14 turns this into the real sweep.
         let every = std::env::var("FERRO_SWEEP_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(60);
         loop {
             if let Err(e) = provision::protect(&cfg).await {
                 eprintln!("protecting repositories failed: {e}");
+            }
+            if let Err(e) = scheduler::sweep(&cfg, &pool, &supervisor).await {
+                eprintln!("sweeping for runnable items failed: {e}");
             }
             tokio::time::sleep(std::time::Duration::from_secs(every)).await;
         }
@@ -63,5 +67,5 @@ async fn start_run(
     if !cfg.has_agent(&req.agent) {
         return Err((StatusCode::NOT_FOUND, format!("no Agent named {}", req.agent)));
     }
-    supervisor.start(&req.agent, &req.prompt).await.map(Json).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+    supervisor.start(&req.agent, &req.prompt, None).await.map(Json).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }

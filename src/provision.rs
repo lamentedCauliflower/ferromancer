@@ -13,7 +13,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 #[serde(rename_all = "camelCase")]
 pub struct Config {
     operator: String,
-    org: String,
+    pub org: String,
     agents: BTreeMap<String, Agent>,
     /// Size of the Workspace pool, which is the global cap on concurrent Runs.
     pub max_concurrent_runs: usize,
@@ -36,20 +36,20 @@ impl Config {
     }
 }
 
-struct Gitea {
-    http: Client,
-    base: String,
+pub struct Gitea {
+    pub http: Client,
+    pub base: String,
     operator: String,
     password: String,
 }
 
 impl Gitea {
-    fn as_operator(&self, method: Method, path: &str) -> RequestBuilder {
+    pub fn as_operator(&self, method: Method, path: &str) -> RequestBuilder {
         self.http.request(method, format!("{}{path}", self.base)).basic_auth(&self.operator, Some(&self.password))
     }
 }
 
-fn gitea(cfg: &Config) -> Result<Gitea> {
+pub fn gitea(cfg: &Config) -> Result<Gitea> {
     let creds = std::env::var("CREDENTIALS_DIRECTORY")?;
     Ok(Gitea {
         http: Client::new(),

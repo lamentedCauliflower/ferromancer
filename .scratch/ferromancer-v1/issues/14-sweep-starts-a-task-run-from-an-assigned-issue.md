@@ -4,10 +4,10 @@
 
 **Blocked by:** 08 (Declare agents and create their Bot accounts), 13 (Run supervisor with Workspace pool)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] The Runnable evaluator is a pure function with unit tests for the issue rule: open, single Agent assignee, zero open blockers (closed blockers ignored), no Claim
-- [ ] At most one Run holds a Claim on an item, and the Claim is released when the Run ends
-- [ ] The Workspace contains the repo cloned and `gt` and git authenticated as the Agent, with no token in clone URLs
-- [ ] A start comment linking to the Run appears on the issue
-- [ ] A VM test: assign an issue to an implementer, the fake Pi comments, and the Run is recorded and the Claim released
+- [x] The Runnable evaluator is a pure function with unit tests for the issue rule: open, single Agent assignee, zero open blockers (closed blockers ignored), no Claim
+- [x] At most one Run holds a Claim on an item, and the Claim is released when the Run ends
+- [ ] The Workspace contains the repo cloned and `gt` and git authenticated as the Agent, with no token in clone URLs (git only: nixpkgs' `gt` is a USB tool, not Gitea's; `gt` login is a follow-up once it is packaged)
+- [x] A start comment linking to the Run appears on the issue
+- [x] A VM test: assign an issue to an implementer, the fake Pi comments, and the Run is recorded and the Claim released

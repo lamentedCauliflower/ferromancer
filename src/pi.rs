@@ -105,6 +105,12 @@ impl Client {
         self.stdin.flush().await
     }
 
+    /// Text for a wrapper around Pi to read before Pi starts (the Workspace seed's token). Not a command.
+    pub async fn write_raw(&mut self, text: &str) -> std::io::Result<()> {
+        self.stdin.write_all(text.as_bytes()).await?;
+        self.stdin.flush().await
+    }
+
     pub async fn prompt(&mut self, message: &str) -> std::io::Result<()> {
         self.send(Command::Prompt { message: message.into() }).await
     }

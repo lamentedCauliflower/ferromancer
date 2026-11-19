@@ -115,6 +115,8 @@ in
       ensureUsers = [{ name = "ferromancer"; ensureDBOwnership = true; }];
     };
 
+    programs.git.enable = true; # Task Runs clone their repo (seeded by the supervisor) and Agents use git
+
     # Nothing else depends on this unit: Gitea and Postgres stay up if it stops or crashes.
     users.groups.ferromancer = { };
     # Workspace pool: one user per concurrent Run, each with a subuid/subgid range for rootless Podman (ticket 20).
