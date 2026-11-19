@@ -3,6 +3,11 @@ pkgs.testers.runNixOSTest {
   name = "ferro-boot";
   nodes.ferro = {
     imports = [ self.nixosModules.guest ];
+    ferromancer.operator = {
+      username = "op";
+      email = "op@example.com";
+      passwordFile = toString (pkgs.writeText "op-password" "hunter2hunter2"); # test only: real ones stay out of the store
+    };
     ferromancer.package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
     # Mimic the microVM: tmpfs root, one persistent state disk (vda, as there is no root disk).
     virtualisation.diskImage = null;
@@ -49,10 +54,15 @@ pkgs.testers.runNixOSTest {
     ferro.fail("ss -ltn | grep -q ':5432'")
     ferro.succeed("sudo -u gitea psql -d gitea -c 'select count(*) from repository'")
 
-    ferro.succeed(
-        "su -l gitea -c 'GITEA_WORK_DIR=/state/gitea ${nodes.ferro.services.gitea.package}/bin/gitea admin user create "
-        "--username op --email op@example.com --password hunter2hunter2 --must-change-password=false'"
-    )
+    # Bootstrap made the Operator an admin who can log in, plus the org; only admins may make more.
+    ferro.wait_for_unit("ferromancer-bootstrap.service")
+    ferro.succeed("curl -sf -u op:hunter2hunter2 http://127.0.0.1/gitea/api/v1/user | grep -q '\"is_admin\":true'")
+    org = "curl -sf http://127.0.0.1/gitea/api/v1/orgs/ferro"
+    org_before = ferro.succeed(org)
+    ferro.systemctl("restart ferromancer-bootstrap")  # second run: no error, nothing changes
+    assert ferro.succeed(org) == org_before
+    ferro.succeed("curl -sf -u op:hunter2hunter2 -H 'Content-Type: application/json' http://127.0.0.1/gitea/api/v1/admin/users -d '{\"username\":\"u\",\"email\":\"u@example.com\",\"password\":\"hunter2hunter2\",\"must_change_password\":false}'")
+    ferro.succeed("test $(curl -s -o /dev/null -w '%{http_code}' -u u:hunter2hunter2 -H 'Content-Type: application/json' http://127.0.0.1/gitea/api/v1/orgs -d '{\"username\":\"x\"}') = 403")
 
     # Clone, push and fetch through the sub-path, including an escaped branch name.
     api = "curl -sf -u op:hunter2hunter2 -H 'Content-Type: application/json' http://127.0.0.1/gitea/api/v1"
@@ -75,6 +85,8 @@ pkgs.testers.runNixOSTest {
     ferro.wait_for_open_port(80)
     ferro.succeed("test -e /state/marker")
     ferro.fail("test -e /root-marker")
-    ferro.succeed("curl -sf http://127.0.0.1/gitea/api/v1/users/op")
+    ferro.wait_for_unit("ferromancer-bootstrap.service")  # second boot
+    ferro.succeed("curl -sf -u op:hunter2hunter2 http://127.0.0.1/gitea/api/v1/user")
+    assert ferro.succeed(org) == org_before
   '';
 }

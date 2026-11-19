@@ -31,7 +31,10 @@
             modules = [
               self.nixosModules.default
               {
-                services.ferromancer.enable = true;
+                services.ferromancer = {
+                  enable = true;
+                  operator = { username = "op"; email = "op@example.com"; passwordFile = "/run/secrets/op"; };
+                };
                 boot.loader.grub.enable = false;
                 fileSystems."/" = { device = "none"; fsType = "tmpfs"; };
                 system.stateVersion = "26.05";

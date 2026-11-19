@@ -1,11 +1,48 @@
 # Inside the Ferro: Gitea and the Ferromancer backend on Postgres behind nginx. Everything persistent lives under
 # /state, which the host mounts from the state volume; the rest of the guest is wiped on restart.
-{ lib, config, ... }:
+{ lib, config, pkgs, ... }:
+let
+  cfg = config.ferromancer;
+  gitea = config.services.gitea.package;
+  api = "http://127.0.0.1:3000/api"; # what nginx forwards, minus the /gitea prefix
+  # Idempotent: converges the Operator admin (and its password) and the org. Runs as the gitea user.
+  # ponytail: the password is briefly in the gitea CLI argv (no file option); email/admin-flag drift is not repaired.
+  bootstrap = pkgs.writeShellApplication {
+    name = "ferromancer-bootstrap";
+    runtimeInputs = [ pkgs.curl gitea ];
+    text = ''
+      until curl -sf ${api}/healthz >/dev/null; do sleep 1; done
+      pw=$(cat ${lib.escapeShellArg cfg.operator.passwordFile})
+      gitea admin user create --admin --must-change-password=false \
+        --username ${lib.escapeShellArg cfg.operator.username} --email ${lib.escapeShellArg cfg.operator.email} --password "$pw" \
+        || gitea admin user change-password --must-change-password=false \
+        --username ${lib.escapeShellArg cfg.operator.username} --password "$pw"
+      # curl -K - keeps the credentials out of argv.
+      call() { printf 'user = "%s:%s"\n' ${lib.escapeShellArg cfg.operator.username} "$pw" | curl -sS -K - -H 'Content-Type: application/json' "$@"; }
+      if [ "$(call -o /dev/null -w '%{http_code}' ${api}/v1/orgs/${lib.escapeShellArg cfg.org})" = 404 ]; then
+        call -f -o /dev/null -d ${lib.escapeShellArg (builtins.toJSON { username = cfg.org; })} ${api}/v1/orgs
+      fi
+    '';
+  };
+in
 {
   options.ferromancer.rootUrl = lib.mkOption {
     type = lib.types.str;
     default = "http://localhost/gitea/";
     description = "Public URL of Gitea, sub-path included. Set by the host module.";
+  };
+  options.ferromancer.org = lib.mkOption {
+    type = lib.types.str;
+    default = "ferro";
+    description = "Gitea organisation that holds the Ferro's repositories.";
+  };
+  options.ferromancer.operator = {
+    username = lib.mkOption { type = lib.types.str; };
+    email = lib.mkOption { type = lib.types.str; };
+    passwordFile = lib.mkOption {
+      type = lib.types.str; # a string, never a path: it must not be copied into the Nix store
+      description = "Guest path of a file holding the Operator's Gitea password.";
+    };
   };
   options.ferromancer.package = lib.mkOption {
     type = lib.types.package;
@@ -55,6 +92,21 @@
         HTTP_PORT = 3000;
         ROOT_URL = config.ferromancer.rootUrl;
         PUBLIC_URL_DETECTION = "never"; # never trust the Host header
+      };
+      settings.admin.DISABLE_REGULAR_ORG_CREATION = true;
+    };
+
+    # Not wanted by or ordered before Gitea: a failed bootstrap never takes Gitea down.
+    systemd.services.ferromancer-bootstrap = {
+      wantedBy = [ "multi-user.target" ];
+      wants = [ "gitea.service" ];
+      after = [ "gitea.service" ];
+      environment = { inherit (config.systemd.services.gitea.environment) GITEA_WORK_DIR GITEA_CUSTOM; };
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        User = "gitea";
+        ExecStart = lib.getExe bootstrap;
       };
     };
 

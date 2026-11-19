@@ -4,10 +4,10 @@
 
 **Blocked by:** 03 (Boot a microVM with Postgres and Gitea)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] The Operator can log in to Gitea with the password from the configured file
-- [ ] The org exists with the configured name
-- [ ] Running the bootstrap twice changes nothing and does not error
-- [ ] Regular org creation is disabled for non-admins
-- [ ] A VM test asserts the account and org after two boots
+- [x] The Operator can log in to Gitea with the password from the configured file
+- [x] The org exists with the configured name
+- [x] Running the bootstrap twice changes nothing and does not error
+- [x] Regular org creation is disabled for non-admins
+- [x] A VM test asserts the account and org after two boots

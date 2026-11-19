@@ -13,6 +13,19 @@ in
       default = "localhost";
       description = "Host name or IP the Ferro is reached at. Pinned into Gitea's ROOT_URL, so it appears in clone URLs.";
     };
+    org = lib.mkOption {
+      type = lib.types.str;
+      default = "ferro";
+      description = "Gitea organisation that holds the Ferro's repositories.";
+    };
+    operator = {
+      username = lib.mkOption { type = lib.types.str; description = "Operator's Gitea admin username."; };
+      email = lib.mkOption { type = lib.types.str; description = "Operator's email address."; };
+      passwordFile = lib.mkOption {
+        type = lib.types.str; # a string, never a path: it must not be copied into the Nix store
+        description = "Path of a file holding the Operator's Gitea password, as the guest sees it.";
+      };
+    };
     port = lib.mkOption {
       type = lib.types.port;
       default = 80;
@@ -24,6 +37,7 @@ in
     microvm.vms.ferro.config = {
       imports = [ self.nixosModules.guest ];
       ferromancer.package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+      ferromancer = { inherit (cfg) org operator; };
       ferromancer.rootUrl = "http://${cfg.address}${lib.optionalString (cfg.port != 80) ":${toString cfg.port}"}/gitea/";
       microvm = {
         hypervisor = "qemu";
