@@ -1,0 +1,74 @@
+use ferromancer::pi::{Client, Record};
+use std::{io::Write, time::Duration};
+use tokio::time::timeout;
+
+/// Spawns the fake Pi with `script`, returning the client.
+fn fake(name: &str, script: &str) -> Client {
+    let path = std::env::temp_dir().join(format!("fake-pi-{}-{name}.json", std::process::id()));
+    std::fs::write(&path, script).unwrap();
+    let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_fake-pi"));
+    cmd.args(["--mode", "rpc", "--no-session"]).env("FAKE_PI_SCRIPT", path);
+    Client::spawn(cmd).unwrap()
+}
+
+#[tokio::test]
+async fn scripted_run_and_follow_up_land_in_a_session_file() {
+    let mut pi = fake("run", r#"[
+        [{"bash":"sleep 0.2; echo hello"}, {"bash":"echo oops >&2; exit 3"}, {"say":"done"}],
+        [{"bash":"echo again"}]
+    ]"#);
+    let session = std::env::temp_dir().join(format!("fake-pi-{}-session.jsonl", std::process::id()));
+    let mut file = std::fs::File::create(&session).unwrap();
+
+    pi.prompt("do it").await.unwrap();
+    pi.follow_up("and again").await.unwrap();
+    let aborted = timeout(Duration::from_secs(20), pi.settled(|line| writeln!(file, "{line}").unwrap()))
+        .await
+        .expect("settled in time")
+        .unwrap();
+    assert!(!aborted);
+
+    // Read the session file back through the client's own types.
+    let records: Vec<Record> = std::fs::read_to_string(&session)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let tool_results: Vec<(String, bool)> = records
+        .iter()
+        .filter_map(|r| match r {
+            Record::ToolExecutionEnd { result, is_error, .. } => Some((result["content"][0]["text"].as_str().unwrap().into(), *is_error)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tool_results, [("hello\n".into(), false), ("oops\n".into(), true), ("again\n".into(), false)]);
+    assert_eq!(records.iter().filter(|r| matches!(r, Record::ToolExecutionStart { tool_name, .. } if tool_name == "bash")).count(), 3);
+    assert_eq!(records.iter().filter(|r| matches!(r, Record::AgentStart)).count(), 2, "follow-up is a second run");
+    let cost: f64 = records.iter().map(|r| if let Record::MessageUpdate { usage, .. } = r { usage.cost.total } else { 0.0 }).sum();
+    assert!((cost - 0.004).abs() < 1e-9, "four assistant messages at 0.001, got {cost}");
+    assert!(matches!(records.last(), Some(Record::AgentSettled { aborted: false })), "settled is last");
+    assert_eq!(records.iter().filter(|r| matches!(r, Record::AgentSettled { .. })).count(), 1);
+}
+
+#[tokio::test]
+async fn abort_settles_as_aborted() {
+    let mut pi = fake("abort", r#"[[{"bash":"exec sleep 30"}]]"#);
+    pi.prompt("hang").await.unwrap();
+    timeout(Duration::from_secs(20), async {
+        while !matches!(pi.next().await.unwrap().1, Record::ToolExecutionStart { .. }) {}
+    })
+    .await
+    .expect("tool started");
+    pi.abort().await.unwrap();
+    let aborted = timeout(Duration::from_secs(20), pi.settled(|_| {})).await.expect("settled in time").unwrap();
+    assert!(aborted);
+}
+
+#[tokio::test]
+async fn rejected_command_is_an_error() {
+    let mut pi = fake("reject", "[[{\"bash\":\"sleep 1\"}]]");
+    pi.prompt("one").await.unwrap();
+    pi.prompt("two while running").await.unwrap(); // no streamingBehavior: Pi refuses
+    let err = timeout(Duration::from_secs(20), pi.settled(|_| {})).await.expect("in time").unwrap_err();
+    assert!(err.to_string().contains("pi rejected prompt"), "{err}");
+}

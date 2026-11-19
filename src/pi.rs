@@ -1,0 +1,144 @@
+//! Client for the subset of Pi's JSONL RPC protocol Ferromancer uses (`pi --mode rpc`).
+//!
+//! Pi's RPC has no stability guarantee, so the types are hand-written, narrow, and pinned to
+//! `PI_VERSION`; the `pi-pin` flake check fails when nixpkgs' Pi moves away from it.
+//! Reference: docs/rpc-commands.md and docs/json.md shipped with Pi.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::process::Stdio;
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    process::{Child, ChildStdin},
+    sync::mpsc,
+};
+
+pub const PI_VERSION: &str = "1.5.2";
+
+type Error = Box<dyn std::error::Error + Send + Sync>;
+
+/// Commands written to Pi's stdin.
+#[derive(Debug, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Command {
+    Prompt { message: String },
+    FollowUp { message: String },
+    Abort,
+}
+
+#[derive(Serialize)]
+struct Frame<'a> {
+    id: &'a str,
+    #[serde(flatten)]
+    command: &'a Command,
+}
+
+/// Cumulative provider-reported usage of one assistant response.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Usage {
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub total_tokens: u64,
+    pub cost: Cost,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Cost {
+    pub total: f64,
+}
+
+/// Everything Pi writes to stdout: command responses and session events.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", rename_all_fields = "camelCase")]
+pub enum Record {
+    Response { id: Option<String>, command: String, success: bool, #[serde(default)] data: Value, error: Option<String> },
+    AgentStart,
+    AgentEnd,
+    /// Pi has no automatic work left; this, not `AgentEnd`, is completion.
+    AgentSettled { aborted: bool },
+    TurnStart,
+    TurnEnd,
+    MessageStart { message: Value },
+    MessageUpdate { usage: Usage, assistant_message_event: Value },
+    MessageEnd { message: Value },
+    ToolExecutionStart { tool_call_id: String, tool_name: String, args: Value },
+    ToolExecutionEnd { tool_call_id: String, tool_name: String, result: Value, is_error: bool },
+    #[serde(other)]
+    Other,
+}
+
+pub struct Client {
+    _child: Child, // kill_on_drop
+    stdin: ChildStdin,
+    rx: mpsc::UnboundedReceiver<(String, Record)>,
+    next_id: u64,
+}
+
+impl Client {
+    /// Spawns `cmd` (Pi, or the fake) and starts reading its stdout. Splits on LF only, as Pi requires.
+    pub fn spawn(mut cmd: tokio::process::Command) -> std::io::Result<Self> {
+        let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true).spawn()?;
+        let stdin = child.stdin.take().unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Ok(Some(line)) = lines.next_line().await {
+                match serde_json::from_str(&line) {
+                    Ok(record) => drop(tx.send((line, record))),
+                    Err(e) => eprintln!("unparseable pi record ({e}): {line}"),
+                }
+            }
+        });
+        Ok(Self { _child: child, stdin, rx, next_id: 0 })
+    }
+
+    pub async fn send(&mut self, command: Command) -> std::io::Result<()> {
+        self.next_id += 1;
+        let id = format!("ferro-{}", self.next_id);
+        let mut line = serde_json::to_vec(&Frame { id: &id, command: &command })?;
+        line.push(b'\n');
+        self.stdin.write_all(&line).await?;
+        self.stdin.flush().await
+    }
+
+    pub async fn prompt(&mut self, message: &str) -> std::io::Result<()> {
+        self.send(Command::Prompt { message: message.into() }).await
+    }
+
+    pub async fn follow_up(&mut self, message: &str) -> std::io::Result<()> {
+        self.send(Command::FollowUp { message: message.into() }).await
+    }
+
+    pub async fn abort(&mut self) -> std::io::Result<()> {
+        self.send(Command::Abort).await
+    }
+
+    /// The next record with its raw line (for the session file); `None` once Pi has exited.
+    pub async fn next(&mut self) -> Option<(String, Record)> {
+        self.rx.recv().await
+    }
+
+    /// Feeds every raw line to `sink` until the run is over; returns whether it was aborted.
+    /// A rejected command or an early exit is an error.
+    pub async fn settled(&mut self, mut sink: impl FnMut(&str)) -> Result<bool, Error> {
+        while let Some((raw, record)) = self.next().await {
+            sink(&raw);
+            match record {
+                Record::AgentSettled { aborted } => return Ok(aborted),
+                Record::Response { success: false, command, error, .. } => {
+                    return Err(format!("pi rejected {command}: {}", error.unwrap_or_default()).into())
+                }
+                // An extension consumed the prompt: no run starts, so no settle will follow.
+                Record::Response { command, data, .. } if command == "prompt" && data["disposition"] == "handled" => {
+                    return Ok(false)
+                }
+                _ => {}
+            }
+        }
+        Err("pi exited before settling".into())
+    }
+}

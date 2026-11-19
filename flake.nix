@@ -67,6 +67,15 @@
           # An unknown Role is rejected by the option type.
           assert !(builtins.tryEval (hostWith (agents { x = agent // { role = "boss"; }; })).config.services.ferromancer.agents.x.role).success;
           pkgs.runCommand "agent-assertions" { } "touch $out";
+        # src/pi.rs's types are written against one Pi version; fail when nixpkgs' Pi moves off it.
+        pi-pin =
+          let
+            line = lib.findFirst (lib.hasPrefix "pub const PI_VERSION") "" (lib.splitString "\n" (builtins.readFile ./src/pi.rs));
+            pinned = builtins.head (builtins.match ''.*"([^"]+)".*'' line);
+          in
+          assert lib.assertMsg (pinned == pkgs.pi-coding-agent.version)
+            "src/pi.rs targets Pi ${pinned} but the flake has ${pkgs.pi-coding-agent.version}: re-check the RPC types, then bump PI_VERSION";
+          pkgs.runCommand "pi-pin" { } "touch $out";
         # Secrets reach the guest through a read-only share and systemd credentials, never the store.
         secrets-share =
           let

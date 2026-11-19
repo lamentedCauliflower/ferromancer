@@ -4,10 +4,10 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] The client sends a prompt, follow-up and abort, and receives message, tool-execution, usage and settled events
-- [ ] The client treats `agent_settled` as completion
-- [ ] The fake Pi runs a script of shell commands and emits matching tool and usage events
-- [ ] A Rust test drives the fake Pi end to end and writes the event stream to a session file
-- [ ] The client's types are pinned to the Pi version in the flake
+- [x] The client sends a prompt, follow-up and abort, and receives message, tool-execution, usage and settled events
+- [x] The client treats `agent_settled` as completion
+- [x] The fake Pi runs a script of shell commands and emits matching tool and usage events
+- [x] A Rust test drives the fake Pi end to end and writes the event stream to a session file
+- [x] The client's types are pinned to the Pi version in the flake
