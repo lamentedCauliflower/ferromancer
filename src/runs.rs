@@ -1,11 +1,13 @@
 //! `GET /api/runs`: the Run list for the UI, newest first, filtered and paged by the database.
 //! `GET /api/runs/{id}`: one Run with its transcript, parsed from the session file the row records.
-use axum::{extract::{Path, Query, State}, http::StatusCode, Json};
+//! `GET /api/runs/{id}/events`: the same transcript as SSE while the Run is live.
+use axum::{extract::{Path, Query, State}, http::{HeaderMap, StatusCode}, response::{sse::{Event, KeepAlive, Sse}, IntoResponse}, Json};
 use ferromancer::pi::{Record, Usage};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::PgPool;
-use std::collections::HashMap;
+use std::{collections::HashMap, convert::Infallible, time::Duration};
+use tokio_stream::wrappers::ReceiverStream;
 
 const DEFAULT_LIMIT: i64 = 50;
 const MAX_LIMIT: i64 = 200;
@@ -69,7 +71,7 @@ pub async fn list(State(db): State<PgPool>, Query(f): Query<Filters>) -> Result<
 }
 
 /// One step of a transcript, in session-file order.
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Item {
     Message { role: String, text: String },
@@ -94,8 +96,15 @@ pub struct Detail {
 /// Messages and tool calls of a session file, plus its summed usage. Lines that are not a known event are skipped.
 /// ponytail: reads the whole file; stream it or page the transcript once Runs get long enough to matter.
 fn parse(session: &str) -> (Vec<Item>, Option<(u64, f64)>) {
+    parse_with(session, |_, _, _| {})
+}
+
+/// `parse`, also telling `changed(line, index, item)` which 1-based line created or completed the item at `index`.
+fn parse_with(session: &str, mut changed: impl FnMut(usize, usize, &Item)) -> (Vec<Item>, Option<(u64, f64)>) {
     let (mut items, mut calls, mut usage) = (Vec::new(), HashMap::new(), None);
-    for record in session.lines().filter_map(|l| serde_json::from_str::<Record>(l).ok()) {
+    for (line, record) in session.lines().enumerate().filter_map(|(n, l)| Some((n + 1, serde_json::from_str::<Record>(l).ok()?))) {
+        let before = items.len();
+        let mut touched = None;
         match record {
             Record::MessageEnd { message } => {
                 if let Some(u) = message.get("usage").and_then(|u| serde_json::from_value::<Usage>(u.clone()).ok()) {
@@ -112,20 +121,27 @@ fn parse(session: &str) -> (Vec<Item>, Option<(u64, f64)>) {
                 };
                 if (role == "user" || role == "assistant") && !text.is_empty() {
                     items.push(Item::Message { role: role.into(), text });
+                    touched = Some(before);
                 }
             }
             Record::ToolExecutionStart { tool_call_id, tool_name, args } => {
                 calls.insert(tool_call_id.clone(), items.len());
                 items.push(Item::ToolCall { id: tool_call_id, name: tool_name, args, result: None, is_error: false });
+                touched = Some(before);
             }
             Record::ToolExecutionEnd { tool_call_id, result: out, is_error: failed, .. } => {
-                if let Some(Item::ToolCall { result, is_error, .. }) = calls.get(&tool_call_id).and_then(|&i| items.get_mut(i)) {
+                let at = calls.get(&tool_call_id).copied();
+                if let Some(Item::ToolCall { result, is_error, .. }) = at.and_then(|i| items.get_mut(i)) {
+                    touched = at;
                     let text: Vec<_> = out["content"].as_array().into_iter().flatten().filter_map(|b| b["text"].as_str()).collect();
                     *result = Some(if text.is_empty() { out.to_string() } else { text.join("\n") });
                     *is_error = failed;
                 }
             }
             _ => {}
+        }
+        if let Some(i) = touched {
+            changed(line, i, &items[i]);
         }
     }
     (items, usage)
@@ -156,6 +172,58 @@ pub async fn detail(State(db): State<PgPool>, Path(id): Path<i64>) -> Result<Jso
     }))
 }
 
+/// The changes made by the complete lines of `session` after line `after`, as (line, index, item). A line still
+/// being written has no newline yet and waits for the next call.
+fn since(session: &str, after: usize) -> Vec<(usize, usize, Item)> {
+    let complete = session.rfind('\n').map_or("", |i| &session[..=i]);
+    let mut out = Vec::new();
+    parse_with(complete, |line, i, item| {
+        if line > after {
+            out.push((line, i, Item::clone(item)));
+        }
+    });
+    out
+}
+
+/// SSE: one `item` event per change to the transcript (`{index, item}`, id = the session file's line number, so a
+/// client upserts by index and a reconnect with `Last-Event-ID` repeats nothing), then `end` once the Run is over.
+/// ponytail: polls the file every 250ms and reparses it when it grew; tail from an offset or broadcast from the supervisor when Runs get long.
+pub async fn events(State(db): State<PgPool>, Path(id): Path<i64>, headers: HeaderMap) -> Result<impl IntoResponse, (StatusCode, String)> {
+    let mut after: usize = headers.get("last-event-id").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).unwrap_or(0);
+    let row = "select state, session_file from runs where id = $1";
+    let fail = |e: sqlx::Error| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    sqlx::query_as::<_, (String, Option<String>)>(row).bind(id).fetch_optional(&db).await.map_err(fail)?.ok_or((StatusCode::NOT_FOUND, format!("no Run {id}")))?;
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(64);
+    tokio::spawn(async move {
+        let mut size = 0;
+        loop {
+            // The state first: a Run that is over by now has written everything the read below sees.
+            let Ok((state, file)) = sqlx::query_as::<_, (String, Option<String>)>(row).bind(id).fetch_one(&db).await else { return };
+            let text = match file {
+                Some(f) => tokio::fs::read(f).await.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default(),
+                None => String::new(),
+            };
+            if text.len() != size {
+                size = text.len();
+                for (line, index, item) in since(&text, after) {
+                    after = line;
+                    let event = Event::default().event("item").id(line.to_string()).json_data(serde_json::json!({ "index": index, "item": item })).unwrap();
+                    if tx.send(Ok(event)).await.is_err() {
+                        return; // the client went away
+                    }
+                }
+            }
+            if state != "starting" && state != "running" {
+                let _ = tx.send(Ok(Event::default().event("end").data(state))).await;
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    });
+    // Nginx would otherwise buffer the stream until it ends.
+    Ok(([("x-accel-buffering", "no")], Sse::new(ReceiverStream::new(rx)).keep_alive(KeepAlive::default())))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,5 +252,18 @@ mod tests {
         let (tokens, cost) = usage.unwrap();
         assert_eq!((tokens, (cost * 1000.0).round()), (30, 2.0));
         assert_eq!(parse("{\"type\":\"agent_end\"}").1, None);
+    }
+
+    #[test]
+    fn since_resumes_after_a_line_and_waits_for_a_whole_one() {
+        let start = r#"{"type":"tool_execution_start","toolCallId":"c0","toolName":"bash","args":{}}"#;
+        let end = r#"{"type":"tool_execution_end","toolCallId":"c0","toolName":"bash","result":{"content":[{"type":"text","text":"ok"}]},"isError":false}"#;
+        let msg = r#"{"type":"message_end","message":{"role":"user","content":"go"}}"#;
+        let session = format!("{{\"type\":\"agent_start\"}}\n{start}\n{end}\n{msg}\n{msg}");
+        let lines: Vec<_> = since(&session, 0).iter().map(|(l, i, _)| (*l, *i)).collect();
+        assert_eq!(lines, vec![(2, 0), (3, 0), (4, 1)], "the unfinished last line is not there yet");
+        assert_eq!(since(&session, 2).len(), 2);
+        assert!(since(&session, 4).is_empty());
+        assert_eq!(since(&format!("{session}\n"), 4).len(), 1);
     }
 }

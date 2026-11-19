@@ -122,11 +122,26 @@ function Step({ item }) {
 function RunDetail({ id }) {
   const [run, setRun] = useState(null);
   const [error, setError] = useState(null);
-  useEffect(() => {
+  const [live, setLive] = useState([]);
+  const load = () =>
     fetch(`/api/runs/${id}`)
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(r.status === 404 ? "no such Run" : `${r.status}`))))
       .then(setRun, (e) => setError(e.message));
-  }, [id]);
+  useEffect(() => { load(); }, [id]);
+  // While the Run is live its transcript comes over SSE: each event upserts one entry by index, so a reconnect
+  // (the browser resumes with Last-Event-ID) cannot duplicate any. At the end the finished view replaces it.
+  const running = run?.state === "starting" || run?.state === "running";
+  useEffect(() => {
+    if (!running) return;
+    setLive([]);
+    const es = new EventSource(`/api/runs/${id}/events`);
+    es.addEventListener("item", (e) => {
+      const { index, item } = JSON.parse(e.data);
+      setLive((xs) => Object.assign([...xs], { [index]: item }));
+    });
+    es.addEventListener("end", () => (es.close(), load()));
+    return () => es.close();
+  }, [id, running]);
   return (
     <VStack gap={4} padding={4}>
       <Heading level={1}>Run #{id}</Heading>
@@ -147,7 +162,7 @@ function RunDetail({ id }) {
             <Text>Cost: {run.cost == null ? "-" : `$${run.cost.toFixed(4)}`}</Text>
           </VStack>
           {run.transcript_expired && <Banner status="warning" title="The transcript has expired: its session file is no longer available. The summary above is kept." />}
-          {run.transcript?.map((item, i) => <Step key={i} item={item} />)}
+          {(running ? live : run.transcript)?.map((item, i) => <Step key={i} item={item} />)}
         </>
       )}
     </VStack>

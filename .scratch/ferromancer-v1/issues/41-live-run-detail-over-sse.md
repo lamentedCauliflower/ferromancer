@@ -4,8 +4,8 @@
 
 **Blocked by:** 40 (Run detail for finished Runs)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] New messages and tool calls appear without reload
-- [ ] Reconnecting mid-Run resumes without duplicating events
-- [ ] The view finalises when the Run ends
+- [x] New messages and tool calls appear without reload
+- [x] Reconnecting mid-Run resumes without duplicating events
+- [x] The view finalises when the Run ends

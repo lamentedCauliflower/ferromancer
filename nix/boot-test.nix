@@ -643,10 +643,42 @@ pkgs.testers.runNixOSTest {
     assert run_json(1)["transcript"] and run_json(1)["tokens"]
     ferro.succeed("rm /state/ferromancer/runs/1.jsonl")
     d = run_json(1)
-    assert (d["transcript"], d["transcript_expired"], d["tokens"], d["cost"], d["state"], d["agent"]) == (None, True, None, None, "succeeded", "dev"), d
+    assert (d["transcript"], d["transcript_expired"], d["tokens"], d["cost"], d["state"]) == (None, True, None, None, "succeeded"), d  # dev and rev start in parallel: either may be Run 1
     for bad, want in [("abc", "400"), ("1.5", "400"), ("99999999", "404"), ("-1", "404")]:
         ferro.succeed(f"test $(curl -s -b /tmp/op2 -o /dev/null -w '%{{http_code}}' '{ui}/api/runs/{bad}') = {want}")
     assert code("/tmp/anon", ui + f"/api/runs/{rid}").startswith("401")
+
+    # Live Run detail: SSE through nginx. A held Run streams while it runs, a reconnect with Last-Event-ID gets only
+    # later events, and releasing the hold ends the stream with `end` (the one curl below ends by itself at 120s).
+    def sse(text):
+        evs = [dict(l.split(": ", 1) for l in b.splitlines() if ": " in l) for b in text.strip().split("\n\n")]
+        return [e for e in evs if "event" in e]
+    stream = f"curl -sN -b /tmp/op2 '{ui}/api/runs/%s/events'"
+    ferro.succeed("touch /run/hold")
+    live = int(ferro.succeed(start("dev")))
+    ferro.succeed(f"({stream % live} --max-time 120 > /tmp/sse.out 2>&1 &)")
+    ferro.wait_until_succeeds("grep -q 'run/hold' /tmp/sse.out")  # the fake Pi has reached the hold
+    assert ferro.succeed(f"{psql} \"select state from runs where id = {live}\"").strip() == "running"
+    got = sse(ferro.succeed("cat /tmp/sse.out"))
+    assert got and all(e["event"] == "item" for e in got), got  # events arrived while running; no end yet
+    ids = [int(e["id"]) for e in got]
+    assert ids == sorted(set(ids)), ids
+    mid = ids[len(ids) // 2]
+    again = sse(ferro.succeed(f"{stream % live} --max-time 2 -H 'Last-Event-ID: {mid}' || true"))
+    assert [int(e["id"]) for e in again] == [i for i in ids if i > mid] and again, (mid, again)
+    ferro.succeed("rm /run/hold")
+    ferro.wait_until_succeeds("grep -q '^event: end' /tmp/sse.out")
+    got = sse(ferro.succeed("cat /tmp/sse.out"))
+    assert got[-1] == {"event": "end", "data": "succeeded"} and all(e["event"] == "item" for e in got[:-1]), got[-1]
+    items = []  # what the SPA builds: upsert by index
+    for e in got[:-1]:
+        d = json.loads(e["data"])
+        items[d["index"]:d["index"] + 1] = [d["item"]]
+    assert items == run_json(live)["transcript"]  # the same entries as the finished view
+    last = got[-2]["id"]
+    assert sse(ferro.succeed(f"{stream % live} -H 'Last-Event-ID: {last}'")) == [{"event": "end", "data": "succeeded"}]
+    assert code("/tmp/anon", ui + f"/api/runs/{live}/events").startswith("401")
+    ferro.succeed(f"test $(curl -s -b /tmp/op2 -o /dev/null -w '%{{http_code}}' '{ui}/api/runs/99999999/events') = 404")
 
     # The backend's user has no systemd rights of its own: not as root, another system user or no user, not under
     # another unit name, and it cannot touch gitea, postgresql or nginx. Its one way in is the ferro-run helper.
