@@ -116,6 +116,7 @@ in
         PUBLIC_URL_DETECTION = "never"; # never trust the Host header
       };
       settings.admin.DISABLE_REGULAR_ORG_CREATION = true;
+      settings.repository.ALLOW_FORK_WITHOUT_MAXIMUM_LIMIT = false; # forks then count against max_repo_creation (0)
     };
 
     # Not wanted by or ordered before Gitea: a failed bootstrap never takes Gitea down.

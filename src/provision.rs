@@ -1,4 +1,5 @@
-//! Converges Gitea to the Agents declared in Nix: one restricted Bot account each, with a token
+//! Converges Gitea to the Agents declared in Nix: the four Role teams (which is what enforces each
+//! Role, ADR 0002), then one restricted Bot account per Agent in its Role's team, with a token
 //! kept in our database. Safe to run on every start: it reads before it writes.
 use reqwest::{Client, Method, RequestBuilder, StatusCode};
 use serde::Deserialize;
@@ -11,6 +12,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 #[derive(Deserialize)]
 pub struct Config {
     operator: String,
+    org: String,
     agents: BTreeMap<String, Agent>,
 }
 
@@ -46,19 +48,76 @@ pub async fn run(cfg: &Config, pool: &PgPool) -> Result<()> {
         operator: cfg.operator.clone(),
         password: std::fs::read_to_string(format!("{creds}/operator-password"))?.trim_end().to_string(),
     };
+    let teams = ensure_teams(&gitea, &cfg.org).await?;
     for (name, agent) in &cfg.agents {
-        provision(&gitea, pool, name, agent).await?;
+        provision(&gitea, pool, &teams, name, agent).await?;
     }
     Ok(())
 }
 
-async fn provision(g: &Gitea, pool: &PgPool, name: &str, agent: &Agent) -> Result<()> {
-    // Reuse the stored token while Gitea still accepts it.
+const ROLES: [&str; 4] = ["owner", "planner", "implementer", "reviewer"];
+
+// Not "owners": Gitea's built-in Owners team is the org's admins and names are unique case-insensitively.
+fn team_name(role: &str) -> String {
+    format!("role-{role}")
+}
+
+/// Fixed per-Role unit permissions over every repo; only owners may create repos in the org.
+fn team_body(role: &str) -> Value {
+    let (pulls, code) = if role == "planner" { ("none", "read") } else { ("write", "write") };
+    json!({ "name": team_name(role), "description": format!("Agents with the {role} Role"), "includes_all_repositories": true,
+        "can_create_org_repo": role == "owner",
+        "units_map": { "repo.issues": "write", "repo.pulls": pulls, "repo.code": code } })
+}
+
+/// Least scopes the Role's token needs. Owners also need `write:organization`: Gitea checks it on POST /orgs/{org}/repos.
+fn scopes(role: &str) -> Vec<&'static str> {
+    let mut s = match role {
+        "planner" => vec!["write:issue", "read:repository", "read:user"],
+        _ => vec!["write:repository", "write:issue", "read:user"],
+    };
+    if role == "owner" {
+        s.push("write:organization");
+    }
+    s.sort();
+    s
+}
+
+/// Creates or corrects the four Role teams; returns their ids by Role.
+async fn ensure_teams(g: &Gitea, org: &str) -> Result<Vec<(&'static str, i64)>> {
+    let existing: Vec<Value> = g.as_operator(Method::GET, &format!("/orgs/{org}/teams?limit=50")).send().await?.error_for_status()?.json().await?;
+    let mut ids = vec![];
+    for role in ROLES {
+        let body = team_body(role);
+        let id = match existing.iter().find(|t| t["name"] == body["name"]) {
+            Some(t) => {
+                let id = t["id"].as_i64().ok_or("Gitea returned no team id")?;
+                g.as_operator(Method::PATCH, &format!("/teams/{id}")).json(&body).send().await?.error_for_status()?;
+                id
+            }
+            None => g.as_operator(Method::POST, &format!("/orgs/{org}/teams")).json(&body).send().await?.error_for_status()?
+                .json::<Value>().await?["id"].as_i64().ok_or("Gitea returned no team id")?,
+        };
+        ids.push((role, id));
+    }
+    Ok(ids)
+}
+
+async fn provision(g: &Gitea, pool: &PgPool, teams: &[(&str, i64)], name: &str, agent: &Agent) -> Result<()> {
+    // Reuse the stored token while Gitea still accepts it and it carries exactly its Role's scopes.
     let stored: Option<String> =
         sqlx::query_scalar("select token from agent_tokens where agent = $1").bind(name).fetch_optional(pool).await?;
-    let token_ok = match stored {
+    let works = match stored {
         Some(t) => g.http.get(format!("{}/user", g.base)).header("Authorization", format!("token {t}")).send().await?.status() == StatusCode::OK,
         None => false,
+    };
+    let token_ok = works && {
+        let list: Vec<Value> = g.as_operator(Method::GET, &format!("/users/{name}/tokens")).send().await?.error_for_status()?.json().await?;
+        list.iter().any(|t| t["name"] == "ferromancer" && {
+            let mut have: Vec<&str> = t["scopes"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            have.sort();
+            have == scopes(&agent.role)
+        })
     };
 
     if g.as_operator(Method::GET, &format!("/users/{name}")).send().await?.status() == StatusCode::NOT_FOUND {
@@ -68,15 +127,22 @@ async fn provision(g: &Gitea, pool: &PgPool, name: &str, agent: &Agent) -> Resul
             .send().await?.error_for_status()?;
     }
 
-    // Converge on every start. Owners keep the default repo quota (-1); everyone else gets none.
+    // Converge on every start. No Agent gets a personal repo quota (owners create in the org) or may create orgs.
     let mut patch = json!({ "login_name": name, "source_id": 0, "restricted": true,
-        "max_repo_creation": if agent.role == "owner" { -1 } else { 0 } });
+        "max_repo_creation": 0, "allow_create_organization": false });
     let bot_pw = random_secret()?;
     if !token_ok {
         patch["password"] = Value::String(bot_pw.clone());
         patch["must_change_password"] = Value::Bool(false);
     }
     g.as_operator(Method::PATCH, &format!("/admin/users/{name}")).json(&patch).send().await?.error_for_status()?;
+    // In exactly one Role team: join its own, leave the others (a changed Role moves the Agent).
+    for (role, id) in teams {
+        let member = g.as_operator(if *role == agent.role { Method::PUT } else { Method::DELETE }, &format!("/teams/{id}/members/{name}")).send().await?;
+        if *role == agent.role {
+            member.error_for_status()?;
+        }
+    }
     if token_ok {
         return Ok(());
     }
@@ -85,7 +151,7 @@ async fn provision(g: &Gitea, pool: &PgPool, name: &str, agent: &Agent) -> Resul
     let tokens = format!("{}/users/{name}/tokens", g.base);
     g.http.delete(format!("{tokens}/ferromancer")).basic_auth(name, Some(&bot_pw)).send().await?;
     let made: Value = g.http.post(&tokens).basic_auth(name, Some(&bot_pw))
-        .json(&json!({ "name": "ferromancer", "scopes": ["all"] }))
+        .json(&json!({ "name": "ferromancer", "scopes": scopes(&agent.role) }))
         .send().await?.error_for_status()?.json().await?;
     let token = made["sha1"].as_str().ok_or("Gitea returned no token")?;
     sqlx::query("insert into agent_tokens (agent, token) values ($1, $2) on conflict (agent) do update set token = excluded.token")

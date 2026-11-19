@@ -14,6 +14,7 @@ pkgs.testers.runNixOSTest {
     ferromancer.agents = {
       boss = { role = "owner"; description = "owns"; model = "anthropic/m"; };
       dev = { role = "implementer"; description = "builds"; model = "anthropic/m"; reportsTo = "boss"; };
+      plan = { role = "planner"; description = "plans"; model = "anthropic/m"; reportsTo = "boss"; };
     };
     ferromancer.providers.anthropic.apiKeyFile = "/run/host-secrets/anthropic";
     ferromancer.package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
@@ -62,19 +63,46 @@ pkgs.testers.runNixOSTest {
     ferro.fail("ss -ltn | grep -q ':5432'")
     ferro.succeed("sudo -u gitea psql -d gitea -c 'select count(*) from repository'")
 
-    # Each Agent is a restricted Bot account whose stored token works; only the owner may create repos.
+    # Each Agent is a restricted Bot account whose stored token works; none has a personal repo quota.
     tok = "sudo -u ferromancer psql -d ferromancer -Atc \"select token from agent_tokens where agent='{}'\""
-    ferro.wait_until_succeeds(tok.format("dev") + " | grep -q .")
-    ferro.wait_until_succeeds(tok.format("boss") + " | grep -q .")
-    tokens_before = ferro.succeed(tok.format("dev") + "; " + tok.format("boss"))
-    bot = lambda n, path, data: f"curl -s -o /dev/null -w '%{{http_code}}' -H \"Authorization: token $({tok.format(n)})\" -H 'Content-Type: application/json' http://127.0.0.1/gitea/api/v1{path} -d '{data}'"
-    ferro.succeed(bot("dev", "/user/repos", '{"name":"nope"}') + " | grep -q 403")
-    ferro.succeed(bot("boss", "/user/repos", '{"name":"mine"}') + " | grep -q 201")
+    agents = ["dev", "boss", "plan"]
+    for n in agents:
+        ferro.wait_until_succeeds(tok.format(n) + " | grep -q .")
+    tokens_before = ferro.succeed("; ".join(tok.format(n) for n in agents))
+    gitea = "http://127.0.0.1/gitea/api/v1"
+    bot = lambda n, path, data=None: f"curl -s -o /dev/null -w '%{{http_code}}' -H \"Authorization: token $({tok.format(n)})\" -H 'Content-Type: application/json' {gitea}{path}" + (f" -d '{data}'" if data else "")
+    for n in agents:
+        ferro.succeed(bot(n, "/user/repos", '{"name":"nope"}') + " | grep -q 403")
+
+    # Roles are Gitea teams: only the owner creates repos (in the org), planners cannot open pull requests
+    # (API or AGit), and every Agent already sees the new repo.
+    ferro.succeed(bot("dev", "/orgs/ferro/repos", '{"name":"nope"}') + " | grep -q 403")
+    ferro.succeed(bot("plan", "/orgs/ferro/repos", '{"name":"nope"}') + " | grep -q 403")
+    ferro.succeed(bot("boss", "/orgs/ferro/repos", '{"name":"r1","auto_init":true,"default_branch":"main"}') + " | grep -q 201")
+    for n in agents:
+        ferro.succeed(bot(n, "/repos/ferro/r1") + " | grep -q 200")
+    ferro.succeed(bot("boss", "/repos/ferro/r1/branches", '{"new_branch_name":"b"}') + " | grep -q 201")
+    ferro.succeed(bot("boss", "/repos/ferro/r1/contents/f", '{"branch":"b","content":"aGk="}') + " | grep -q 201")
+    pr = '{"head":"b","base":"main","title":"t"}'
+    ferro.succeed(bot("plan", "/repos/ferro/r1/pulls", pr) + " | grep -q 403")
+    ferro.succeed(bot("dev", "/repos/ferro/r1/pulls", pr) + " | grep -q 201")
+    agit = lambda n: f"cd /tmp && rm -rf agit-{n} && git clone -q http://{n}:$({tok.format(n)})@127.0.0.1/gitea/ferro/r1.git agit-{n} && cd agit-{n} && echo {n} > {n} && git add {n} && git -c user.name=t -c user.email=t@example.com commit -qm {n} && git push origin HEAD:refs/for/main -o topic={n}"
+    ferro.fail(agit("plan"))
+    ferro.succeed(agit("dev"))  # control: the same push works for an implementer
+
+    ferro.succeed(bot("boss", "/orgs", '{"username":"x"}') + " | grep -q 403")
+    ferro.succeed(bot("dev", "/repos/ferro/r1/forks", '{}') + " | grep -q 403")
+    # Tokens carry only their Role's scopes.
+    import json
+    scopes = lambda n: sorted(json.loads(ferro.succeed(f"curl -sf -u op:hunter2hunter2 {gitea}/users/{n}/tokens"))[0]["scopes"])
+    assert scopes("plan") == ["read:repository", "read:user", "write:issue"], scopes("plan")
+    assert scopes("dev") == ["read:user", "write:issue", "write:repository"], scopes("dev")
+    assert scopes("boss") == ["read:user", "write:issue", "write:organization", "write:repository"], scopes("boss")
     ferro.succeed("curl -sf -u op:hunter2hunter2 http://127.0.0.1/gitea/api/v1/admin/users | grep -o '\"login\":\"dev\"[^}]*' | grep -q '\"restricted\":true'")
     ferro.systemctl("restart ferromancer")  # idempotent: nothing new, tokens reused
     ferro.wait_for_open_port(8080)
     ferro.sleep(5)
-    assert ferro.succeed(tok.format("dev") + "; " + tok.format("boss")) == tokens_before
+    assert ferro.succeed("; ".join(tok.format(n) for n in agents)) == tokens_before
     ferro.succeed(bot("dev", "/user/repos", '{"name":"nope"}') + " | grep -q 403")
 
     # Secrets: the service reads its credentials; a pool user can read neither the files nor the service's copies.
