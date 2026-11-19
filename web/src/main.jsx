@@ -8,6 +8,9 @@ import { Link } from "@astryxdesign/core/Link";
 import { Selector } from "@astryxdesign/core/Selector";
 import { Table } from "@astryxdesign/core/Table";
 import { Banner } from "@astryxdesign/core/Banner";
+import { CodeBlock } from "@astryxdesign/core/CodeBlock";
+import { Collapsible } from "@astryxdesign/core/Collapsible";
+import { Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { Timestamp } from "@astryxdesign/core/Timestamp";
 import { HStack } from "@astryxdesign/core/HStack";
@@ -97,13 +100,59 @@ function RunList() {
   );
 }
 
-// Ticket 40 fills this in.
-const RunDetail = ({ id }) => (
-  <VStack gap={4} padding={4}>
-    <Heading level={1}>Run #{id}</Heading>
-    <Nav to="/">All Runs</Nav>
-  </VStack>
-);
+function Step({ item }) {
+  if (item.type === "message") {
+    return (
+      <VStack gap={1}>
+        <Text weight="bold">{item.role}</Text>
+        <Text as="div" style={{ whiteSpace: "pre-wrap" }}>{item.text}</Text>
+      </VStack>
+    );
+  }
+  return (
+    <Collapsible defaultIsOpen={false} trigger={<HStack gap={2}><Text weight="bold">{item.name}</Text>{item.is_error && <Badge variant="error" label="error" />}</HStack>}>
+      <VStack gap={2}>
+        <CodeBlock code={JSON.stringify(item.args, null, 2)} language="json" title="Arguments" />
+        {item.result != null && <CodeBlock code={item.result} title="Result" />}
+      </VStack>
+    </Collapsible>
+  );
+}
+
+function RunDetail({ id }) {
+  const [run, setRun] = useState(null);
+  const [error, setError] = useState(null);
+  useEffect(() => {
+    fetch(`/api/runs/${id}`)
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(r.status === 404 ? "no such Run" : `${r.status}`))))
+      .then(setRun, (e) => setError(e.message));
+  }, [id]);
+  return (
+    <VStack gap={4} padding={4}>
+      <Heading level={1}>Run #{id}</Heading>
+      <Nav to="/">All Runs</Nav>
+      {error && <Banner status="error" title={`Could not load Run: ${error}`} />}
+      {run && (
+        <>
+          <VStack gap={1}>
+            <Text>Agent: {run.agent}</Text>
+            <HStack gap={2}><Text>State:</Text><Badge variant={VARIANT[run.state]} label={run.state} /></HStack>
+            <Text>Trigger: {run.trigger ?? "manual"}</Text>
+            <Text>Item: {run.item_url ? <Link href={run.item_url}>{run.repo}#{run.issue}</Link> : "-"}</Text>
+            <Text>Started: <Timestamp value={run.started_at} format="date_time" /></Text>
+            <Text>Ended: {run.ended_at ? <Timestamp value={run.ended_at} format="date_time" /> : "-"}</Text>
+            <Text>Duration: {duration(run)}</Text>
+            <Text>Exit reason: {run.exit_reason ?? "-"}</Text>
+            <Text>Tokens: {run.tokens ?? "-"}</Text>
+            <Text>Cost: {run.cost == null ? "-" : `$${run.cost.toFixed(4)}`}</Text>
+          </VStack>
+          {run.transcript_expired && <Banner status="warning" title="The transcript has expired: its session file is no longer available. The summary above is kept." />}
+          {run.transcript?.map((item, i) => <Step key={i} item={item} />)}
+        </>
+      )}
+    </VStack>
+  );
+}
 
 // Ends this Ferro's session only; Gitea has its own, so its sign-out is offered after.
 function SignedOut() {

@@ -624,6 +624,30 @@ pkgs.testers.runNixOSTest {
     assert all(r["agent"] == "bulk3" and r["state"] == "failed" for r in api_runs("?agent=bulk3&state=failed")["runs"])
     ferro.succeed(f"{psql} \"delete from runs where agent like 'bulk%'\"")
 
+    # Run detail: metadata, the Gitea item, and the transcript parsed from the session file the row records.
+    run_json = lambda i: json.loads(ferro.succeed(f"curl -sf -b /tmp/op2 '{ui}/api/runs/{i}'"))
+    d = run_json(rid)
+    assert (d["id"], d["agent"], d["state"], d["trigger"], d["repo"], d["issue"], d["exit_reason"]) == (int(rid), "dev", "succeeded", "issue", "ferro/r2", 2, "settled"), d
+    assert d["item_url"] == f"{ui}/gitea/ferro/r2/issues/2" and d["started_at"] <= d["ended_at"], d
+    events = [json.loads(l) for l in session.splitlines()]
+    assistant = [e for e in events if e["type"] == "message_end" and e["message"]["role"] == "assistant"]
+    assert d["tokens"] == 15 * len(assistant) and abs(d["cost"] - 0.001 * len(assistant)) < 1e-9, d  # the fake Pi's fixed usage, summed
+    assert d["transcript_expired"] is False
+    calls = [t for t in d["transcript"] if t["type"] == "tool_call"]
+    assert len(calls) == len([e for e in events if e["type"] == "tool_execution_end"]) and any(t["type"] == "message" and t["role"] == "user" for t in d["transcript"]), d
+    assert (calls[0]["name"], calls[0]["is_error"]) == ("bash", False) and "command" in calls[0]["args"] and calls[0]["result"].strip() == "root", calls[0]
+    assert [c["result"] for c in calls] == [e["result"]["content"][0]["text"] for e in events if e["type"] == "tool_execution_end"]
+    manual = run_json(3)  # killed mid-Run: no usage was reported, the transcript is whatever was written
+    assert (manual["trigger"], manual["item_url"], manual["state"]) == (None, None, "failed"), manual
+    # An expired transcript (its session file is gone) is a notice, not an error; the metadata stays.
+    assert run_json(1)["transcript"] and run_json(1)["tokens"]
+    ferro.succeed("rm /state/ferromancer/runs/1.jsonl")
+    d = run_json(1)
+    assert (d["transcript"], d["transcript_expired"], d["tokens"], d["cost"], d["state"], d["agent"]) == (None, True, None, None, "succeeded", "dev"), d
+    for bad, want in [("abc", "400"), ("1.5", "400"), ("99999999", "404"), ("-1", "404")]:
+        ferro.succeed(f"test $(curl -s -b /tmp/op2 -o /dev/null -w '%{{http_code}}' '{ui}/api/runs/{bad}') = {want}")
+    assert code("/tmp/anon", ui + f"/api/runs/{rid}").startswith("401")
+
     # The backend's user has no systemd rights of its own: not as root, another system user or no user, not under
     # another unit name, and it cannot touch gitea, postgresql or nginx. Its one way in is the ferro-run helper.
     be = "sudo -u ferromancer "

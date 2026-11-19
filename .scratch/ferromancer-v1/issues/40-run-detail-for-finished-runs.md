@@ -4,8 +4,8 @@
 
 **Blocked by:** 39 (Run list with filters)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] The detail view shows all metadata, with a link to the Gitea item
-- [ ] The transcript renders messages and tool calls from the session file
-- [ ] An expired transcript shows a clear notice
+- [x] The detail view shows all metadata, with a link to the Gitea item
+- [x] The transcript renders messages and tool calls from the session file
+- [x] An expired transcript shows a clear notice

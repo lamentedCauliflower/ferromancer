@@ -64,6 +64,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let app = Router::new()
         .route("/api/me", get(auth::me))
         .route("/api/runs", get(runs::list))
+        .route("/api/runs/{id}", get(runs::detail))
         .fallback_service(ServeDir::new(&web).fallback(ServeFile::new(web.join("index.html"))))
         .with_state(api_pool)
         .layer(from_fn_with_state(login.clone(), auth::require))
