@@ -4,10 +4,10 @@
 
 **Blocked by:** 13 (Run supervisor with Workspace pool)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] The backend's user can start, stop and query only `ferro-run-*` units
-- [ ] A unit it starts must run as a pool user: an attempt with `User=root`, another system user or no user is refused
-- [ ] It cannot stop, restart or modify any other unit (e.g. gitea, postgresql, nginx)
-- [ ] A VM test asserts each refusal as the backend's user, and that ticket 13's Run test still passes
-- [ ] If polkit can't express the user check, a small root-owned helper that validates the request and calls `systemd-run` is acceptable instead
+- [x] The backend's user can start, stop and query only `ferro-run-*` units
+- [x] A unit it starts must run as a pool user: an attempt with `User=root`, another system user or no user is refused
+- [x] It cannot stop, restart or modify any other unit (e.g. gitea, postgresql, nginx)
+- [x] A VM test asserts each refusal as the backend's user, and that ticket 13's Run test still passes
+- [x] If polkit can't express the user check, a small root-owned helper that validates the request and calls `systemd-run` is acceptable instead

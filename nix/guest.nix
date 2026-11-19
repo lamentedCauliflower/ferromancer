@@ -30,6 +30,33 @@ let
       fi
     '';
   };
+  poolUsers = lib.genList (i: "pool${toString (i + 1)}") cfg.maxConcurrentRuns;
+  # Root-owned; the backend's only way to start or stop a Run unit (ticket 69).
+  # The unit wipes the home, as root, before and after Pi, so it is empty at start and gone at the end whatever
+  # happens. Recipe proven in spike 02, minus the namespaces (tickets 19 and 20).
+  runHelper = pkgs.writeShellApplication {
+    name = "ferro-run";
+    runtimeInputs = [ pkgs.systemd ];
+    text = ''
+      verb=$1 id=$2
+      [[ $id =~ ^[0-9]+$ ]] || exit 64
+      case $verb in
+        stop) exec systemctl stop "ferro-run-$id.service" ;;
+        start)
+          user=$3
+          case $user in ${lib.concatStringsSep "|" poolUsers}) ;; *) exit 64 ;; esac
+          [ "$4" = -- ] || exit 64
+          shift 4
+          wipe="+${pkgs.findutils}/bin/find /home/$user -mindepth 1 -delete"
+          exec systemd-run --system --quiet --pipe --wait --collect --unit="ferro-run-$id.service" \
+            -p "User=$user" -p Delegate=yes -p "RuntimeDirectory=$user" -p "WorkingDirectory=/home/$user" \
+            -p "ExecStartPre=$wipe" -p "ExecStopPost=$wipe" \
+            -E "HOME=/home/$user" -E "XDG_RUNTIME_DIR=/run/$user" -E PATH=/run/wrappers/bin:/run/current-system/sw/bin \
+            -- "$@" ;;
+        *) exit 64 ;;
+      esac
+    '';
+  };
 in
 {
   options.ferromancer.rootUrl = lib.mkOption {
@@ -99,18 +126,17 @@ in
       autoSubUidGidRange = true;
     }) cfg.maxConcurrentRuns);
 
-    # The backend starts each Run as a transient unit under a pool user. polkit lets it manage units; that
-    # includes `User=root`, which is fine for trusted backend code but is the line to narrow if that changes.
-    security.polkit.enable = true;
-    security.polkit.extraConfig = ''
-      polkit.addRule(function (action, subject) {
-        if (subject.user == "ferromancer" && action.id.indexOf("org.freedesktop.systemd1.") == 0) return polkit.Result.YES;
-      });
-    '';
+    # The backend holds no systemd rights: polkit sees neither a transient unit's properties nor its User=, and
+    # one `ExecStartPre=+...` is root. It may instead sudo this one helper, which fixes everything except the
+    # pool user (checked against the declared pool) and the command, which runs as that user.
+    security.sudo.extraRules = [{
+      users = [ "ferromancer" ];
+      commands = [{ command = lib.getExe runHelper; options = [ "NOPASSWD" ]; }];
+    }];
 
     systemd.services.ferromancer = {
       wantedBy = [ "multi-user.target" ];
-      path = [ pkgs.systemd ]; # systemd-run, systemctl
+      path = [ runHelper "/run/wrappers" ]; # ferro-run, sudo
       environment.FERRO_RUNS_DIR = "/state/ferromancer/runs"; # session files; the backend's user only
       wants = [ "postgresql.target" ];
       after = [ "postgresql.target" ];

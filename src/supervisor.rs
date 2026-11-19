@@ -69,7 +69,7 @@ impl Supervisor {
                 Ok(done) => done,
                 Err(e) => {
                     // Pi never settled or never started: make sure the unit is gone, which also wipes the home.
-                    let _ = Command::new("systemctl").args(["stop", &unit(id)]).status().await;
+                    let _ = Command::new("sudo").args(["-n", "ferro-run", "stop", &id.to_string()]).status().await;
                     ("failed", e.to_string())
                 }
             };
@@ -99,26 +99,12 @@ impl Supervisor {
         })
     }
 
-    /// The launch recipe proven in spike 02, minus the namespaces (tickets 19 and 20). The unit wipes the
-    /// home, as root, before and after Pi, so it is empty at start and gone at the end whatever happens.
+    /// Runs `ferro-run` (root, via sudo), which holds the launch recipe from spike 02 and refuses any user outside the pool.
     fn command(&self, id: i64, user: &str) -> Command {
-        let wipe = format!("+{FIND} /home/{user} -mindepth 1 -delete");
-        let mut c = Command::new("systemd-run");
-        c.args(["--system", "--quiet", "--pipe", "--wait", "--collect", &format!("--unit={}", unit(id))])
-            .args(["-p", &format!("User={user}"), "-p", "Delegate=yes", "-p", &format!("RuntimeDirectory={user}")])
-            .args(["-p", &format!("WorkingDirectory=/home/{user}")])
-            .args(["-p", &format!("ExecStartPre={wipe}"), "-p", &format!("ExecStopPost={wipe}")])
-            .args(["-E", &format!("HOME=/home/{user}"), "-E", &format!("XDG_RUNTIME_DIR=/run/{user}")])
-            .args(["-E", "PATH=/run/wrappers/bin:/run/current-system/sw/bin", "--"])
-            .args(&self.cfg.pi_command);
+        let mut c = Command::new("sudo");
+        c.args(["-n", "ferro-run", "start", &id.to_string(), user, "--"]).args(&self.cfg.pi_command);
         c
     }
-}
-
-const FIND: &str = "/run/current-system/sw/bin/find";
-
-fn unit(id: i64) -> String {
-    format!("ferro-run-{id}.service")
 }
 
 #[cfg(test)]

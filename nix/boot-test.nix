@@ -187,7 +187,7 @@ pkgs.testers.runNixOSTest {
     ferro.succeed("touch /home/pool1/stale /home/pool2/stale")  # left over: must be gone when the Run starts
     ferro.succeed(f"({start('dev')} & {start('rev')} & wait)")
     ferro.wait_until_succeeds(f"test $({psql} \"select count(*) from runs where state='running'\") = 2")
-    ferro.succeed("pgrep -u pool1 fake-pi && pgrep -u pool2 fake-pi")  # two Runs, two users, same time
+    ferro.wait_until_succeeds("pgrep -u pool1 fake-pi && pgrep -u pool2 fake-pi")  # two Runs, two users, same time (the row says running once the prompt is queued, slightly before the unit is up)
     ferro.wait_until_succeeds(f"test $({psql} \"select count(*) from runs where state='succeeded'\") = 2")
     users = set()
     for row in ferro.succeed(f"{psql} 'select id, workspace_user, exit_reason, ended_at >= started_at from runs order by id'").splitlines():
@@ -207,10 +207,33 @@ pkgs.testers.runNixOSTest {
     # A Pi that dies mid-Run fails the Run and still releases and wipes its Workspace.
     ferro.succeed(start("dev"))
     ferro.wait_until_succeeds(f"test $({psql} \"select count(*) from runs where state='running'\") = 1")
-    ferro.succeed("pkill -KILL fake-pi")
+    ferro.wait_until_succeeds("pkill -KILL fake-pi")
     ferro.wait_until_succeeds(f"{psql} \"select state || ': ' || exit_reason from runs where id = 3\" | grep -qx 'failed: pi exited before settling'")
     for u in ["pool1", "pool2"]:
         ferro.succeed(f"test -z \"$(ls -A /home/{u})\" && test ! -e /run/{u}")
+
+    # The backend's user has no systemd rights of its own: not as root, another system user or no user, not under
+    # another unit name, and it cannot touch gitea, postgresql or nginx. Its one way in is the ferro-run helper.
+    be = "sudo -u ferromancer "
+    ferro.fail(be + "systemd-run --system --unit=ferro-run-98 -p User=root true")
+    ferro.fail(be + "systemd-run --system --unit=ferro-run-98 -p User=gitea true")
+    ferro.fail(be + "systemd-run --system --unit=ferro-run-98 true")
+    ferro.fail(be + "systemd-run --system --unit=evil -p User=pool1 true")
+    for u in ["gitea", "postgresql", "nginx"]:
+        for verb in ["stop", "restart", "reload"]:
+            ferro.fail(be + f"systemctl {verb} {u}")
+        ferro.fail(be + f"systemctl set-property {u} CPUWeight=1")
+        ferro.succeed(f"systemctl is-active {u}")
+    ferro.fail(be + "systemctl start ferro-run-98.service")
+    ferro.fail(be + "systemctl kill ferromancer")
+    helper = ferro.succeed(be + "sudo -n -l | grep -o '/nix/store/[^ ]*ferro-run$'").strip()
+    sudo = be + "sudo -n " + helper
+    ferro.succeed(sudo + " start 98 pool1 -- true")  # control: the helper does start a pool user's Run
+    for refused in ["start 98 root -- id", "start 98 gitea -- id", "start 98 \"\" -- id", "start 98 pool9 -- id", "start 98 pool1 id",
+                    "start evil pool1 -- id", "stop gitea", "stop 1.service", "restart 98"]:
+        ferro.fail(sudo + " " + refused)
+    ferro.fail(be + "sudo -n /run/current-system/sw/bin/id")  # no other root command
+    ferro.fail("sudo -u pool1 sudo -n " + helper + " start 98 pool1 -- true")  # nor may a Workspace use it
 
     # State survives a restart, everything else does not.
     ferro.succeed("touch /state/marker /root-marker")
