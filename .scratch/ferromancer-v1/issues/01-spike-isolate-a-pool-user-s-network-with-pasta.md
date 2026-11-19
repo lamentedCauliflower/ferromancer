@@ -6,7 +6,7 @@
 
 **Status:** ready-for-agent
 
-- [ ] Two pool users, each in its own pasta namespace, both bind the same port (e.g. 5432) at the same time without conflict
-- [ ] Both namespaces reach the public internet (HTTP fetch succeeds)
-- [ ] Neither namespace can reach the other's bound port
-- [ ] Finding recorded in the spec's Further Notes (works / doesn't, and the exact invocation)
+- [x] Two pool users, each in its own pasta namespace, both bind the same port (e.g. 5432) at the same time without conflict
+- [x] Both namespaces reach the public internet (HTTP fetch succeeds)
+- [x] Neither namespace can reach the other's bound port
+- [x] Finding recorded in the spec's Further Notes (works / doesn't, and the exact invocation)

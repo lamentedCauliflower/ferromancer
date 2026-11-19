@@ -364,6 +364,35 @@ The vocabulary used here is defined in GLOSSARY.md. The architectural decisions 
 
 ## Further Notes
 
+- **Spike 01 (pasta isolation): works.** Proven in a two-node NixOS VM test (guest with pool users `pool1`/`pool2`, plus an outside HTTP server), passt 2026_07_16.
+  - Invocation, run as the pool user: `pasta --config-net -t none -u none -T none -U none -- <cmd>`.
+  - Both users bound `:5432` at once in separate namespaces. Each namespace's `127.0.0.1:5432` answered with its own listener.
+  - Both reached the outside HTTP server (`curl` succeeds).
+  - A port bound in one namespace was unreachable from the other namespace, the guest's host namespace, and the outside node, on loopback, the gateway and every guest address.
+  - **Pasta's default auto-forwards ports bound in the namespace to the host's loopback.** Without `-t none -u none`, the second user's bind collides on the host side, and the host's `127.0.0.1:5432` reaches the first user's service. The Run supervisor must always pass those flags.
+  - `--config-net` copies the host's address into the namespace, so the namespace's own address equals the guest's. It is not a route to the host.
+  - Target namespaces by the child pid, not the pasta pid: `pgrep -f` also matches the pasta process, which lives in the host netns.
+- **Spike 02 (rootless Podman + compose in pasta): works, with a changed launch recipe and one open flake.** Proven in a two-node NixOS VM test (podman 6.1.4, passt 2026_07_16, `docker-compose`, a plain-HTTP registry on the second node).
+  - **Spike 01's `pasta -- <cmd>` cannot host Podman.** Pasta's own userns maps the pool user to uid 0 with a single id, so Podman thinks it is rootful (`/var/lib/containers` denied) and containers cannot `setuid` (no postgres).
+  - **Working recipe, run as the pool user:** create the userns and netns ourselves, then attach pasta with `--netns`:
+    ```
+    export _CONTAINERS_USERNS_CONFIGURED=done _CONTAINERS_ROOTLESS_UID=$(id -u) _CONTAINERS_ROOTLESS_GID=$(id -g)
+    unshare --user --map-root-user --map-auto --mount -- sh -c '
+      mount -t tmpfs none /run/systemd            # hides systemd from aardvark-dns, see below
+      NS=$XDG_RUNTIME_DIR/pasta-ns; touch $NS; unshare --net=$NS true
+      pasta --config-net -t none -u none -T none -U none --netns $NS
+      exec nsenter --net=$NS -- <run command>'
+    ```
+  - Inside, uid 0 maps to the pool user and uids 1..65536 map to its subuid range, so Podman sees a normal rootless setup. The `_CONTAINERS_*` variables are what `podman unshare` sets. Pasta quits when the netns bind mount disappears with the mount namespace.
+  - **NixOS settings required:** `virtualisation.podman.enable` with `dockerCompat`, `users.users.<pool>.autoSubUidGidRange = true`, `pkgs.docker-compose` and `pkgs.passt` in the system packages. The setuid `newuidmap` wrappers come from `/run/wrappers/bin`, which must be on the unit's `PATH`.
+  - **Unit settings:** transient system unit with `User=<pool>`, `Delegate=yes`, `RuntimeDirectory=<pool>`, `XDG_RUNTIME_DIR=/run/<pool>` and `PATH=/run/wrappers/bin:/run/current-system/sw/bin`.
+  - **Podman settings:** `containers.conf` with `cgroup_manager = "cgroupfs"` and `events_logger = "file"`, since there is no user systemd session. Storage is the default overlay under `$HOME`; native overlay works on kernel 6.18 and needs no `ignore_chown_errors`. `vfs` also works but is slow.
+  - **Compose:** start `podman system service --time=0 unix://$XDG_RUNTIME_DIR/podman.sock` and set `DOCKER_HOST` to it. `docker compose` is `podman compose`, which delegates to `docker-compose`.
+  - **aardvark-dns needs the `/run/systemd` mask.** Without it, bridge networks fail with "Failed to connect to user scope bus". Compose-defined networks and service-name DNS then work.
+  - **Results:** a two-service project (`web` with a published port, `probe` curling `web:8080`) came up for both pool users at the same time, each on `:8080`. The published port answered from its own namespace, and service DNS worked. It was unreachable from the other namespace, via the gateway and via the guest address. Image pulls from the outside registry worked inside the namespace.
+  - **Open flake:** the second service (`probe`, started after `web`) often fails on the first `up -d` with "crun: executable file `sh` not found in $PATH", after a ~60 s stall. The config matches the working container's. `podman start <ctr>` or a second `up -d` usually recovers it, but not always. Reproduced on overlay and `vfs`, so it is not the storage driver. The debug log shows "Netns ... still busy" and failed overlay unmounts only during cleanup after the failure. The root cause is not found. A VM-test run of `docker compose up` needs a retry wrapper until it is, and this must be chased before ticket 20.
+  - **Pasta's gateway is a route to the guest's loopback.** By default `10.0.2.2` inside the namespace reaches services bound to the guest's `127.0.0.1` (Gitea, Postgres). Agents need that for Gitea. If it is not wanted, pasta's `--no-map-gw` closes it.
+  - The test image must set `PATH` and have `/tmp`. The first test image lacked both and failed in confusing ways.
 - **Risks to retire early:**
   - Rootless Podman and compose inside pasta (the spike).
   - Pi's RPC protocol has no stability guarantee. Pin Pi and keep the serde types narrow.

@@ -6,7 +6,7 @@
 
 **Status:** ready-for-agent
 
-- [ ] A two-service compose project comes up as a pool user inside a pasta namespace
-- [ ] A published port is reachable from the same namespace and not from another pool user's namespace
-- [ ] Image pulls work from inside the namespace
-- [ ] Finding recorded in the spec's Further Notes, including any required subuid/subgid or storage settings
+- [x] A two-service compose project comes up as a pool user inside a pasta namespace
+- [x] A published port is reachable from the same namespace and not from another pool user's namespace
+- [x] Image pulls work from inside the namespace
+- [x] Finding recorded in the spec's Further Notes, including any required subuid/subgid or storage settings
