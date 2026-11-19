@@ -2,7 +2,7 @@
 
 **What to build:** A test that boots the real microVM from a host config built with the `services.ferromancer` module, and reaches it from the host. The existing boot test runs the guest config in an ordinary test VM. That leaves qemu port forwarding, the virtiofs secrets share and the host module untested at runtime: tickets 04 and 05 claim reachability from the host, but nothing exercises it. Found while reviewing tickets 03–07.
 
-**Blocked by:** 04 (Serve Gitea at /gitea/ and reach it from the host), 05 (Backend serves / with database migrations), 07 (Secrets share into the guest)
+**Blocked by:** 04 (Serve Gitea at /gitea/ and reach it from the host), 05 (Backend serves / with database migrations), 07 (Secrets share into the guest), 73 (Runs cannot reach the host or the guest from inside)
 
 **Status:** ready-for-agent
 
