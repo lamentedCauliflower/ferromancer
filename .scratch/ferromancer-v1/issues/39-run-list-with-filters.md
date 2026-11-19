@@ -9,3 +9,4 @@
 - [ ] The API returns paginated Runs with filters
 - [ ] The UI table shows Runs and filters by Agent, state and repository
 - [ ] Lists with thousands of Runs stay responsive
+- [ ] The 'Run started' comment on Gitea items links to the Run's absolute UI URL. Today it is a relative `/runs/{id}`, which Gitea resolves inside the repo page (found reviewing ticket 14)

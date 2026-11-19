@@ -2,9 +2,9 @@
 
 Generated from each ticket's `Blocked by` and `Status` lines. Arrows point from blocker to blocked ticket. Green is done, blue is ready to start, red edges are the critical path.
 
-- **Done (15/69):** 01 Spike: isolate a pool user's network with pasta, 02 Spike: rootless Podman compose inside a pasta namespace, 03 Boot a microVM with Postgres and Gitea, 04 Serve Gitea at /gitea/ and reach it from the host, 05 Backend serves / with database migrations, 06 Create the Operator account and org at bootstrap, 07 Secrets share into the guest, 08 Declare agents and create their Bot accounts, 09 Role teams enforce permissions, 10 Protect main on new repos, 12 Fake Pi and Rust Pi RPC client, 13 Run supervisor with Workspace pool, 61 Share only declared secrets into the Ferro, 68 Agents never hold repo admin, 69 Narrow the backend's systemd rights
-- **Ready now:** 11 Config Mirror, 14 Sweep starts a Task Run from an assigned issue, 15 Pi bundle builder, 19 Each Run gets its own pasta namespace, 21 Shared Nix store, substituters and devenv for Runs, 32 Run timeout kills the cgroup, 36 Session file retention, 37 astryx SPA built by Nix and served by the binary, 60 Diagnose intermittent container start failure under pasta, 62 Agents are true Gitea Bot accounts, 63 Provisioning isolates failing Agents, 64 Host-to-Ferro end-to-end test, 65 Ferromancer uses its own Gitea admin token, 66 Ferro VM options: size, run cap and address, 67 Deprovision removed Agents
-- **Critical path (7 tickets left):** 37 → 38 → 39 → 40 → 41 → 52 → 54
+- **Done (18/72):** 01 Spike: isolate a pool user's network with pasta, 02 Spike: rootless Podman compose inside a pasta namespace, 03 Boot a microVM with Postgres and Gitea, 04 Serve Gitea at /gitea/ and reach it from the host, 05 Backend serves / with database migrations, 06 Create the Operator account and org at bootstrap, 07 Secrets share into the guest, 08 Declare agents and create their Bot accounts, 09 Role teams enforce permissions, 10 Protect main on new repos, 12 Fake Pi and Rust Pi RPC client, 13 Run supervisor with Workspace pool, 14 Sweep starts a Task Run from an assigned issue, 37 astryx SPA built by Nix and served by the binary, 61 Share only declared secrets into the Ferro, 63 Provisioning isolates failing Agents, 68 Agents never hold repo admin, 69 Narrow the backend's systemd rights
+- **Ready now:** 11 Config Mirror, 15 Pi bundle builder, 19 Each Run gets its own pasta namespace, 21 Shared Nix store, substituters and devenv for Runs, 22 Park issues with an open closing PR, 23 Review trigger and reviewer merge (single reviewer), 27 No-progress rule, 28 Multiple-assignee Escalation, 29 Every Run leaves a comment, 31 Webhook wake-up, 32 Run timeout kills the cgroup, 33 Global and per-Agent concurrency caps, 34 Daily cost cap pauses the Agent, 35 Interrupted-Run recovery after restart, 36 Session file retention, 38 Gitea OIDC login, admins only, 60 Diagnose intermittent container start failure under pasta, 62 Agents are true Gitea Bot accounts, 64 Host-to-Ferro end-to-end test, 65 Ferromancer uses its own Gitea admin token, 66 Ferro VM options: size, run cap and address, 67 Deprovision removed Agents, 70 Sweep never blocks on a full Workspace pool, 71 Converge Role teams only on drift, 72 Gitea requires sign-in, and Agents are never adopted
+- **Critical path (6 tickets left):** 38 → 39 → 40 → 41 → 52 → 54
 
 ```mermaid
 flowchart LR
@@ -102,6 +102,9 @@ flowchart LR
     T67["67 Deprovision removed Agents"]
     T68["68 Agents never hold repo admin"]
     T69["69 Narrow the backend's systemd rights"]
+    T70["70 Sweep never blocks on a full Workspace pool"]
+    T71["71 Converge Role teams only on drift"]
+    T72["72 Gitea requires sign-in, and Agents are never adopted"]
   end
   T01 --> T02
   T03 --> T04
@@ -200,9 +203,13 @@ flowchart LR
   T08 --> T67
   T10 --> T68
   T13 --> T69
+  T14 --> T70
+  T63 --> T70
+  T63 --> T71
+  T63 --> T72
   classDef done fill:#d4edda,stroke:#2e7d32,color:#1b5e20
   classDef ready fill:#dbeafe,stroke:#1d4ed8,color:#1e3a8a,stroke-width:2px
-  class T01,T02,T03,T04,T05,T06,T07,T08,T09,T10,T12,T13,T61,T68,T69 done
-  class T11,T14,T15,T19,T21,T32,T36,T37,T60,T62,T63,T64,T65,T66,T67 ready
-  linkStyle 47,49,50,51,66,69 stroke:#dc2626,stroke-width:3px
+  class T01,T02,T03,T04,T05,T06,T07,T08,T09,T10,T12,T13,T14,T37,T61,T63,T68,T69 done
+  class T11,T15,T19,T21,T22,T23,T27,T28,T29,T31,T32,T33,T34,T35,T36,T38,T60,T62,T64,T65,T66,T67,T70,T71,T72 ready
+  linkStyle 49,50,51,66,69 stroke:#dc2626,stroke-width:3px
 ```
