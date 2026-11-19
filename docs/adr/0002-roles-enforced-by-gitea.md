@@ -1,0 +1,3 @@
+# Roles are enforced by Gitea, not by prompts
+
+The four Roles map to Gitea org teams with fixed per-unit permissions (`units_map`), plus branch protection applied by Ferromancer to every repo: no direct push to `main`, merge whitelist set to the reviewer team, and `block_admin_merge_override`. The planner team gets `repo.pulls: none`, which Gitea checks on the API, web and AGit paths. Only the Owners team can create repos. Prompt-only rules were rejected because a model that ignores its system prompt could then merge its own work. This ties Ferromancer to Gitea's permission model; swapping forges means re-mapping every Role.
