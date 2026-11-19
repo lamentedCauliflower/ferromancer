@@ -4,9 +4,9 @@
 
 **Blocked by:** 14 (Sweep starts a Task Run from an assigned issue), 63 (Provisioning isolates failing Agents)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] When no Workspace is free, the sweep takes no Claim and starts nothing, and doesn't wait. The item is picked up by a later sweep
-- [ ] Protection and provisioning retries run on schedule while every Workspace is busy
-- [ ] A VM test fills the pool with long-running fake-Pi Runs, then shows a newly created repo is protected and stripped of creator admin within one sweep
-- [ ] No Claim is ever held by an item that has no Run
+- [x] When no Workspace is free, the sweep takes no Claim and starts nothing, and doesn't wait. The item is picked up by a later sweep
+- [x] Protection and provisioning retries run on schedule while every Workspace is busy
+- [x] A VM test fills the pool with long-running fake-Pi Runs, then shows a newly created repo is protected and stripped of creator admin within one sweep
+- [x] No Claim is ever held by an item that has no Run

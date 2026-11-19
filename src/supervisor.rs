@@ -19,7 +19,7 @@ struct Pool {
 }
 
 /// A Workspace user held by one Run; goes back to the pool on drop.
-struct Workspace {
+pub struct Workspace {
     user: String,
     pool: Arc<Pool>,
     _permit: OwnedSemaphorePermit, // released after Drop::drop has returned the user
@@ -32,6 +32,15 @@ impl Pool {
 
     async fn acquire(self: &Arc<Self>) -> Workspace {
         let permit = self.slots.clone().acquire_owned().await.expect("semaphore is never closed");
+        self.take(permit)
+    }
+
+    /// `None` when every Workspace is in use.
+    fn try_acquire(self: &Arc<Self>) -> Option<Workspace> {
+        self.slots.clone().try_acquire_owned().ok().map(|permit| self.take(permit))
+    }
+
+    fn take(self: &Arc<Self>, permit: OwnedSemaphorePermit) -> Workspace {
         let user = self.free.lock().unwrap().pop().expect("a permit means a free user");
         Workspace { user, pool: self.clone(), _permit: permit }
     }
@@ -84,10 +93,19 @@ impl Supervisor {
         Ok(Arc::new(Self { cfg, db, pool, runs_dir }))
     }
 
-    /// Waits for a free Workspace, records the Run and drives it in the background. Returns the Run id.
-    /// A `task` seeds the Workspace and, once the Run has ended, releases the Claim on its item.
+    /// Waits for a free Workspace, then starts the Run. Only for callers nothing else waits on (the ctl socket).
     pub async fn start(self: &Arc<Self>, agent: &str, prompt: &str, task: Option<Task>) -> Result<i64> {
-        let ws = self.pool.acquire().await;
+        self.start_in(self.pool.acquire().await, agent, prompt, task).await
+    }
+
+    /// A free Workspace, or `None` at once: the sweep must never wait for one.
+    pub fn try_workspace(&self) -> Option<Workspace> {
+        self.pool.try_acquire()
+    }
+
+    /// Records the Run and drives it in the background. Returns the Run id.
+    /// A `task` seeds the Workspace and, once the Run has ended, releases the Claim on its item.
+    pub async fn start_in(self: &Arc<Self>, ws: Workspace, agent: &str, prompt: &str, task: Option<Task>) -> Result<i64> {
         let session = self.runs_dir.join("pending");
         let id: i64 = sqlx::query_scalar("insert into runs (agent, workspace_user, session_file, repo, issue) values ($1, $2, $3, $4, $5) returning id")
             .bind(agent).bind(&ws.user).bind(session.to_str()).bind(task.as_ref().map(|t| &t.repo)).bind(task.as_ref().map(|t| t.issue)).fetch_one(&self.db).await?;
@@ -160,6 +178,7 @@ mod tests {
         let pool = Pool::new(2);
         let (a, b) = (pool.acquire().await, pool.acquire().await);
         assert_ne!(a.user, b.user);
+        assert!(pool.try_acquire().is_none(), "full pool refuses at once");
         let mut third = Box::pin(pool.acquire());
         assert!(tokio::time::timeout(std::time::Duration::from_millis(50), &mut third).await.is_err(), "cap reached");
         let freed = a.user.clone();

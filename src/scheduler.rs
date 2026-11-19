@@ -2,7 +2,7 @@
 use crate::{
     provision::{gitea, Config, Gitea},
     runnable::{self, Issue, Runnable},
-    supervisor::{Supervisor, Task},
+    supervisor::{Supervisor, Task, Workspace},
 };
 use reqwest::Method;
 use serde_json::{json, Value};
@@ -11,14 +11,17 @@ use std::{collections::HashSet, sync::Arc};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-/// ponytail: sequential, and `Supervisor::start` waits for a free Workspace, so a full pool delays the rest of the sweep.
+/// Never waits: with every Workspace in use it starts nothing and takes no Claim, and a later sweep tries again.
+/// ponytail: sequential, one item at a time.
 pub async fn sweep(cfg: &Config, db: &PgPool, supervisor: &Arc<Supervisor>) -> Result<()> {
     let g = gitea(cfg)?;
     let issues = snapshot(&g, cfg).await?;
     let claims: HashSet<(String, i64)> = sqlx::query_as("select repo, issue from claims").fetch_all(db).await?.into_iter().collect();
     let unhealthy: HashSet<String> = sqlx::query_scalar("select agent from agents_state where not healthy").fetch_all(db).await?.into_iter().collect();
     for r in runnable::runnable(&issues, |a| cfg.has_agent(a), &claims, &unhealthy) {
-        if let Err(e) = start(&g, db, supervisor, &r).await {
+        // Before the Claim, so a Claim always has a Run behind it.
+        let Some(ws) = supervisor.try_workspace() else { break };
+        if let Err(e) = start(&g, db, supervisor, ws, &r).await {
             eprintln!("starting a run for {}#{} failed: {e}", r.issue.repo, r.issue.number);
         }
     }
@@ -68,14 +71,14 @@ async fn pages(g: &Gitea, path: &str) -> Result<Vec<Value>> {
     unreachable!()
 }
 
-async fn start(g: &Gitea, db: &PgPool, supervisor: &Arc<Supervisor>, r: &Runnable<'_>) -> Result<()> {
+async fn start(g: &Gitea, db: &PgPool, supervisor: &Arc<Supervisor>, ws: Workspace, r: &Runnable<'_>) -> Result<()> {
     let Issue { repo, number, title, url, .. } = r.issue;
     // The key makes this atomic: when two sweeps race, exactly one inserts.
     let taken = sqlx::query("insert into claims (repo, issue) values ($1, $2) on conflict do nothing").bind(repo).bind(number).execute(db).await?;
     if taken.rows_affected() == 0 {
         return Ok(());
     }
-    let started = begin(g, db, supervisor, r).await;
+    let started = begin(g, db, supervisor, ws, r).await;
     if started.is_err() {
         // No Run holds the Claim, so nothing else would release it.
         sqlx::query("delete from claims where repo = $1 and issue = $2").bind(repo).bind(number).execute(db).await?;
@@ -92,10 +95,10 @@ async fn start(g: &Gitea, db: &PgPool, supervisor: &Arc<Supervisor>, r: &Runnabl
 }
 
 /// Starts the Run; returns its id and the Agent's token.
-async fn begin(g: &Gitea, db: &PgPool, supervisor: &Arc<Supervisor>, r: &Runnable<'_>) -> Result<(i64, String)> {
+async fn begin(g: &Gitea, db: &PgPool, supervisor: &Arc<Supervisor>, ws: Workspace, r: &Runnable<'_>) -> Result<(i64, String)> {
     let Issue { repo, number, title, url, .. } = r.issue;
     let token: String = sqlx::query_scalar("select token from agent_tokens where agent = $1").bind(r.agent).fetch_one(db).await?;
     let prompt = format!("You were started by the {} trigger on {repo}#{number}: {title}\n{url}\nYour repository is cloned in the current directory.", r.trigger);
     let task = Task { repo: repo.clone(), issue: *number, token: token.clone(), gitea: g.base.trim_end_matches("/api/v1").into() };
-    Ok((supervisor.start(r.agent, &prompt, Some(task)).await?, token))
+    Ok((supervisor.start_in(ws, r.agent, &prompt, Some(task)).await?, token))
 }

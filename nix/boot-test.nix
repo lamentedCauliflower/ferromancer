@@ -15,6 +15,7 @@ let
     curl -sf -H "$h" -H 'Content-Type: application/json' -X PATCH $api -d '{"state":"closed"}'
   '';
   # Every Run of the fake Pi plays this: who am I, was my home empty, can I read the other Run's home.
+  # It ends by waiting while /tmp/hold exists, which is how the test keeps Runs (and so Workspaces) busy.
   script = pkgs.writeText "fake-pi-script.json" (builtins.toJSON [ [
     { bash = "id -un"; }
     { bash = "ls -A $HOME | wc -l"; }
@@ -22,6 +23,7 @@ let
     { bash = ''for d in /home/pool*; do [ "$d" = "$HOME" ] || cat $d/mine; done 2>&1''; }
     { bash = "echo $XDG_RUNTIME_DIR"; }
     { bash = taskRun; }
+    { bash = "while [ -e /tmp/hold ]; do sleep 1; done"; }
   ] ]);
 in
 pkgs.testers.runNixOSTest {
@@ -278,6 +280,30 @@ pkgs.testers.runNixOSTest {
     assert f"Run started: [run {rid}](/runs/{rid})" in by_dev[0], by_dev
     assert "fake pi was here" in by_dev, by_dev
     ferro.succeed(f"test -z \"$(ls -A /home/{user})\"")
+
+    # With every Workspace busy the loop still protects and provisions, and the sweep takes no Claim for an item it
+    # cannot start. Two held Runs fill the pool; r3's issue is Runnable (and would stall the sweep), then a repo
+    # created afterwards is protected and stripped of its creator's admin within a few sweeps.
+    ferro.succeed("touch /tmp/hold")
+    ferro.succeed(f"({start('dev')} & {start('rev')} & wait)")
+    ferro.wait_until_succeeds(f"test $({psql} \"select count(*) from runs where state='running'\") = 2")
+    ferro.succeed(boss("/orgs/ferro/repos", '{"name":"r3","auto_init":true,"default_branch":"main"}', "POST") + " | grep -q 201")
+    ferro.succeed(boss("/repos/ferro/r3/issues", '{"title":"waits"}', "POST") + " | grep -q 201")
+    ferro.succeed(boss("/repos/ferro/r3/issues/1", '{"assignees":["dev"]}', "PATCH") + " | grep -q 201")
+    ferro.sleep(5)  # a couple of sweeps see it
+    ferro.succeed(boss("/orgs/ferro/repos", '{"name":"r4","auto_init":true,"default_branch":"main"}', "POST") + " | grep -q 201")
+    ferro.succeed(op + "/repos/ferro/r4/collaborators/boss -X PUT -d '{\"permission\":\"admin\"}'")
+    ferro.wait_until_succeeds(op + "/repos/ferro/r4/branch_protections/main | grep -q '\"required_approvals\":1'")
+    ferro.wait_until_succeeds(f"test $(curl -s -o /dev/null -w '%{{http_code}}' -u op:hunter2hunter2 {gitea}/repos/ferro/r4/collaborators/boss) = 404")
+    ferro.succeed("pgrep -u pool1 fake-pi && pgrep -u pool2 fake-pi")  # the pool was full throughout
+    assert ferro.succeed(f"{psql} 'select count(*) from claims'").strip() == "0"  # no Run, no Claim
+    assert ferro.succeed(f"{psql} \"select count(*) from runs where repo = 'ferro/r3'\"").strip() == "0"
+    # Once a Workspace is free a later sweep starts it.
+    ferro.succeed("rm /tmp/hold")
+    ferro.wait_until_succeeds(f"test $({psql} \"select count(*) from runs where repo = 'ferro/r3'\") -ge 1")
+    ferro.succeed(boss("/repos/ferro/r3/issues/1", '{"state":"closed"}', "PATCH") + " | grep -q 201")  # or it would start again
+    ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from runs where ended_at is null') = 0")
+    ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from claims') = 0")
 
     # The backend's user has no systemd rights of its own: not as root, another system user or no user, not under
     # another unit name, and it cannot touch gitea, postgresql or nginx. Its one way in is the ferro-run helper.
