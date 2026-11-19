@@ -91,11 +91,22 @@ pub async fn protect(cfg: &Config) -> Result<()> {
     unreachable!()
 }
 
-pub async fn run(cfg: &Config, pool: &PgPool) -> Result<()> {
+/// `retry_only` skips the healthy Agents: after the first full pass, only an unhealthy one needs another go.
+pub async fn run(cfg: &Config, pool: &PgPool, retry_only: bool) -> Result<()> {
+    let unhealthy: Vec<String> = sqlx::query_scalar("select agent from agents_state where not healthy").fetch_all(pool).await?;
+    if retry_only && unhealthy.is_empty() {
+        return Ok(());
+    }
     let gitea = gitea(cfg)?;
     let teams = ensure_teams(&gitea, &cfg.org).await?;
-    for (name, agent) in &cfg.agents {
-        provision(&gitea, pool, &teams, name, agent).await?;
+    // One Agent failing must not stop the others: record why, and the next sweep retries it.
+    for (name, agent) in cfg.agents.iter().filter(|(n, _)| !retry_only || unhealthy.contains(n)) {
+        let failure = provision(&gitea, pool, &teams, name, agent).await.err().map(|e| e.to_string());
+        if let Some(reason) = &failure {
+            eprintln!("Agent {name} is unhealthy: {reason}");
+        }
+        sqlx::query("insert into agents_state (agent, healthy, reason) values ($1, $2, $3) on conflict (agent) do update set healthy = excluded.healthy, reason = excluded.reason")
+            .bind(name).bind(failure.is_none()).bind(failure).execute(pool).await?;
     }
     Ok(())
 }

@@ -73,7 +73,7 @@ pkgs.testers.runNixOSTest {
     ferro.succeed("test $(curl -s -o /tmp/route.html -w '%{http_code}' http://127.0.0.1/runs/123) = 200 && cmp /tmp/shell.html /tmp/route.html")
     count = "sudo -u ferromancer psql -d ferromancer -Atc 'select count(*), max(installed_on) from _sqlx_migrations'"
     before = ferro.succeed(count)
-    assert before.startswith("4|"), before  # 0001 to 0004
+    assert before.startswith("5|"), before  # 0001 to 0005
     ferro.systemctl("restart ferromancer")
     ferro.wait_for_open_port(8080)
     assert ferro.succeed(count) == before
@@ -166,6 +166,25 @@ pkgs.testers.runNixOSTest {
     assert ferro.succeed("; ".join(tok.format(n) for n in agents)) == tokens_before
     ferro.succeed(bot("dev", "/user/repos", '{"name":"nope"}') + " | grep -q 403")
 
+    # One failing Agent does not stop the others. The Operator disables plan's login and both plan and rev lose
+    # their tokens, so each needs the Bot's own credentials to mint a new one: rev gets it, plan cannot log in.
+    psql = "sudo -u ferromancer psql -d ferromancer -Atc"
+    health = lambda n: f"{psql} \"select healthy || ':' || coalesce(reason, 'none') from agents_state where agent = '{n}'\""
+    login = lambda off: op + "/admin/users/plan -X PATCH -d '{\"login_name\":\"plan\",\"source_id\":0,\"prohibit_login\":" + off + "}'"
+    ferro.succeed(login("true"))
+    ferro.succeed(f"{psql} \"delete from agent_tokens where agent in ('plan', 'rev')\"")
+    ferro.systemctl("restart ferromancer")  # provisions every Agent again, in name order: plan fails before rev
+    ferro.wait_until_succeeds(health("plan") + " | grep -q '^false:.'")
+    ferro.wait_until_succeeds(tok.format("rev") + " | grep -q .")  # provisioned after plan failed
+    assert ferro.succeed(tok.format("plan")).strip() == ""
+    assert ferro.succeed(tok.format("rev")).strip() != tokens_before.split()[3]
+    for n in ["dev", "boss", "rev"]:
+        ferro.succeed(health(n) + " | grep -qx 'true:none'")
+    # Cured without another restart: still retried, and healthy again with a working token.
+    ferro.succeed(login("false"))
+    ferro.wait_until_succeeds(health("plan") + " | grep -qx 'true:none'")
+    ferro.succeed(bot("plan", "/user", "") + " | grep -q 200")
+
     # Secrets: the service reads its credentials; a pool user can read neither the files nor the service's copies.
     ferro.succeed("sudo -u ferromancer grep -q sk-test /run/credentials/ferromancer.service/provider-anthropic")
     ferro.fail("sudo -u pool1 cat /run/host-secrets/op /run/host-secrets/anthropic")
@@ -197,7 +216,6 @@ pkgs.testers.runNixOSTest {
 
     # Runs: the backend starts the fake Pi as a transient unit under a pool user, in a home that is empty at start
     # and wiped at the end; the Run row records the lifecycle and the events land in a session file.
-    psql = "sudo -u ferromancer psql -d ferromancer -Atc"
     sock = "--unix-socket /run/ferromancer/ctl.sock -H 'Content-Type: application/json' http://x/runs"
     start = lambda agent: f"sudo -u ferromancer curl -sf {sock} -d '{{\"agent\":\"{agent}\",\"prompt\":\"go\"}}'"
     ferro.succeed("test $(" + start("ghost").replace("curl -sf", "curl -s -o /dev/null -w '%{http_code}'") + ") = 404")

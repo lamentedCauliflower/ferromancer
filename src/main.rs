@@ -33,12 +33,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     tokio::spawn(async move { axum::serve(ctl, ctl_app).await });
 
     tokio::spawn(async move {
-        while let Err(e) = provision::run(&cfg, &pool).await {
-            eprintln!("provisioning agents failed, retrying: {e}");
-            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-        }
         let every = std::env::var("FERRO_SWEEP_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(60);
+        let mut provisioned = false;
         loop {
+            // Only the shared setup (Gitea down, teams) fails here; a failing Agent is recorded as unhealthy instead,
+            // and each sweep retries just the unhealthy ones, which is how they recover without a restart.
+            if let Err(e) = provision::run(&cfg, &pool, provisioned).await {
+                eprintln!("provisioning failed, retrying: {e}");
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                continue;
+            }
+            provisioned = true;
             if let Err(e) = provision::protect(&cfg).await {
                 eprintln!("protecting repositories failed: {e}");
             }

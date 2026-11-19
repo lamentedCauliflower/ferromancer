@@ -16,7 +16,8 @@ pub async fn sweep(cfg: &Config, db: &PgPool, supervisor: &Arc<Supervisor>) -> R
     let g = gitea(cfg)?;
     let issues = snapshot(&g, cfg).await?;
     let claims: HashSet<(String, i64)> = sqlx::query_as("select repo, issue from claims").fetch_all(db).await?.into_iter().collect();
-    for r in runnable::runnable(&issues, |a| cfg.has_agent(a), &claims) {
+    let unhealthy: HashSet<String> = sqlx::query_scalar("select agent from agents_state where not healthy").fetch_all(db).await?.into_iter().collect();
+    for r in runnable::runnable(&issues, |a| cfg.has_agent(a), &claims, &unhealthy) {
         if let Err(e) = start(&g, db, supervisor, &r).await {
             eprintln!("starting a run for {}#{} failed: {e}", r.issue.repo, r.issue.number);
         }

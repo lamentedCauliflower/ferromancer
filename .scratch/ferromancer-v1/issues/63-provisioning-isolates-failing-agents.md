@@ -4,9 +4,9 @@
 
 **Blocked by:** 08 (Declare agents and create their Bot accounts)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] One Agent whose provisioning fails doesn't stop the others being provisioned
-- [ ] The failing Agent is recorded as unhealthy with a readable reason, and retried periodically
-- [ ] When the cause is fixed, the Agent becomes healthy without a restart
-- [ ] A VM test forces one Agent to fail, e.g. a username already taken by a non-Agent user, and asserts the rest are fine
+- [x] One Agent whose provisioning fails doesn't stop the others being provisioned
+- [x] The failing Agent is recorded as unhealthy with a readable reason, and retried periodically
+- [x] When the cause is fixed, the Agent becomes healthy without a restart
+- [x] A VM test forces one Agent to fail, e.g. a username already taken by a non-Agent user, and asserts the rest are fine

@@ -23,13 +23,13 @@ pub struct Runnable<'a> {
     pub trigger: &'static str,
 }
 
-/// An open issue with exactly one assignee who is an Agent, no open blockers and no Claim. Oldest first.
-pub fn runnable<'a>(issues: &'a [Issue], is_agent: impl Fn(&str) -> bool, claims: &HashSet<(String, i64)>) -> Vec<Runnable<'a>> {
+/// An open issue with exactly one assignee who is a healthy Agent, no open blockers and no Claim. Oldest first.
+pub fn runnable<'a>(issues: &'a [Issue], is_agent: impl Fn(&str) -> bool, claims: &HashSet<(String, i64)>, unhealthy: &HashSet<String>) -> Vec<Runnable<'a>> {
     let mut out: Vec<_> = issues
         .iter()
         .filter(|i| i.open && i.open_blockers == 0 && !claims.contains(&(i.repo.clone(), i.number)))
         .filter_map(|issue| match issue.assignees.as_slice() {
-            [agent] if is_agent(agent) => Some(Runnable { issue, agent, trigger: "issue" }),
+            [agent] if is_agent(agent) && !unhealthy.contains(agent) => Some(Runnable { issue, agent, trigger: "issue" }),
             _ => None,
         })
         .collect();
@@ -46,8 +46,13 @@ mod tests {
     }
 
     fn numbers(issues: &[Issue], claims: &[(&str, i64)]) -> Vec<i64> {
+        numbers_unhealthy(issues, claims, &[])
+    }
+
+    fn numbers_unhealthy(issues: &[Issue], claims: &[(&str, i64)], unhealthy: &[&str]) -> Vec<i64> {
         let claims = claims.iter().map(|(r, n)| (r.to_string(), *n)).collect();
-        runnable(issues, |a| a == "dev", &claims).iter().map(|r| r.issue.number).collect()
+        let unhealthy = unhealthy.iter().map(|a| a.to_string()).collect();
+        runnable(issues, |a| a == "dev", &claims, &unhealthy).iter().map(|r| r.issue.number).collect()
     }
 
     #[test]
@@ -62,6 +67,12 @@ mod tests {
         assert!(numbers(&with(|i| i.open_blockers = 1), &[]).is_empty(), "open blocker");
         assert!(numbers(&[issue(1)], &[("o/r", 1)]).is_empty(), "Claimed");
         assert_eq!(numbers(&[issue(1)], &[("o/r", 2), ("x/r", 1)]), [1], "other items' Claims do not count");
+    }
+
+    #[test]
+    fn unhealthy_agent_is_skipped() {
+        assert!(numbers_unhealthy(&[issue(1)], &[], &["dev"]).is_empty());
+        assert_eq!(numbers_unhealthy(&[issue(1)], &[], &["other"]), [1]);
     }
 
     #[test]
