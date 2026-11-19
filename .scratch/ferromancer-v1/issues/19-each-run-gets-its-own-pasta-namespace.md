@@ -13,5 +13,6 @@ Use spike 02's launch recipe, not spike 01's plain `pasta -- <cmd>`, because the
 - [ ] A Run cannot reach ports bound by another Run
 - [ ] A Run cannot reach Postgres, the Ferromancer backend's port, or any other guest-loopback service, whether by the gateway, the guest address or loopback
 - [ ] Nothing a Run binds becomes reachable from the guest
+- [ ] Each Run gets its own `/tmp`, `/var/tmp` and `/dev/shm`, plus private IPC (e.g. `PrivateTmp=yes` and `PrivateIPC=yes` on the unit), so no file or shared memory a Run leaves behind is visible to a later or concurrent Run
 - [ ] Pasta exits when the Run's unit stops, with no leftover processes
 - [ ] A VM test covers the above

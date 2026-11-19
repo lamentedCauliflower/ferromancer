@@ -6,7 +6,8 @@
 
 **Status:** ready-for-agent
 
-- [ ] `vm.vcpu`, `vm.memory` and `vm.maxConcurrentRuns` exist with the spec defaults and reach the microVM and the backend
+- [x] `vm.maxConcurrentRuns` exists with default 4 and sizes the Workspace pool (landed with ticket 13)
+- [ ] `vm.vcpu` and `vm.memory` exist with the spec defaults (4 and 8 GiB) and reach the microVM
 - [ ] Memory values that hit the known qemu hang at exactly 2 GiB are avoided or rejected with a message
 - [ ] `address` has no default, so building without it fails with a clear message
 - [ ] The runner check builds with non-default values
