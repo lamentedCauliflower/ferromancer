@@ -105,10 +105,34 @@ const RunDetail = ({ id }) => (
   </VStack>
 );
 
+// Ends this Ferro's session only; Gitea has its own, so its sign-out is offered after.
+function SignedOut() {
+  return (
+    <VStack gap={3} padding={4}>
+      <Heading level={1}>Signed out</Heading>
+      <Link href="/gitea/user/logout">Sign out of Gitea too</Link>
+      <Link href="/auth/login">Sign in again</Link>
+    </VStack>
+  );
+}
+
 function App() {
   const path = useRoute();
+  const [out, setOut] = useState(false);
   const run = path.match(/^\/runs\/(\d+)\/?$/);
-  return <Theme theme={neutralTheme}>{run ? <RunDetail id={run[1]} /> : <RunList />}</Theme>;
+  const signOut = () => fetch("/auth/logout", { method: "POST" }).then((r) => r.ok && setOut(true));
+  return (
+    <Theme theme={neutralTheme}>
+      {out ? (
+        <SignedOut />
+      ) : (
+        <>
+          <HStack padding={4} justify="end"><Button label="Sign out" onClick={signOut} /></HStack>
+          {run ? <RunDetail id={run[1]} /> : <RunList />}
+        </>
+      )}
+    </Theme>
+  );
 }
 
 createRoot(document.getElementById("root")).render(<App />);

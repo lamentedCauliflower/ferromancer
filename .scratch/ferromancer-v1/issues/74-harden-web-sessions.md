@@ -4,10 +4,10 @@
 
 **Blocked by:** 38 (Gitea OIDC login, admins only)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Pending sign-ins expire after 10 minutes and are purged; repeated anonymous `/auth/login` calls can't grow the table without bound (e.g. cap pending rows, or keep the verifier in a signed cookie instead of the database)
-- [ ] Every API endpoint that changes state rejects GET and requires a same-origin `Origin` (or `Sec-Fetch-Site`) header; a unit test covers the check
-- [ ] A session is refused once its user is no longer a Gitea admin, checked at least hourly
-- [ ] Logout also offers a link to sign out of Gitea
-- [ ] A VM test covers pending-row expiry, a cross-origin POST refused, and a demoted admin losing access
+- [x] Pending sign-ins expire after 10 minutes and are purged; repeated anonymous `/auth/login` calls can't grow the table without bound (e.g. cap pending rows, or keep the verifier in a signed cookie instead of the database)
+- [x] Every API endpoint that changes state rejects GET and requires a same-origin `Origin` (or `Sec-Fetch-Site`) header; a unit test covers the check
+- [x] A session is refused once its user is no longer a Gitea admin, checked at least hourly
+- [x] Logout also offers a link to sign out of Gitea
+- [x] A VM test covers pending-row expiry, a cross-origin POST refused, and a demoted admin losing access

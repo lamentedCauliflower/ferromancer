@@ -34,7 +34,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let ctl_app = Router::new().route("/runs", post(start_run)).with_state((supervisor.clone(), cfg.clone()));
     tokio::spawn(async move { axum::serve(ctl, ctl_app).await });
 
-    let login = auth::Auth::from_env(pool.clone());
+    let login = auth::Auth::from_env(pool.clone(), provision::gitea(&cfg)?);
     let api_pool = pool.clone();
     tokio::spawn(async move {
         let every = std::env::var("FERRO_SWEEP_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(60);
@@ -67,7 +67,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .fallback_service(ServeDir::new(&web).fallback(ServeFile::new(web.join("index.html"))))
         .with_state(api_pool)
         .layer(from_fn_with_state(login.clone(), auth::require))
-        .merge(auth::router(login));
+        .merge(auth::router(login))
+        // Outermost, so the logout is covered too.
+        .layer(from_fn_with_state(auth::ferro_url(), auth::csrf));
     axum::serve(tokio::net::TcpListener::bind(listen).await?, app).await?;
     Ok(())
 }

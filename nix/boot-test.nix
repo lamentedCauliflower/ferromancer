@@ -113,7 +113,7 @@ pkgs.testers.runNixOSTest {
     ferro.succeed("test $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1/) = 303")  # served, but behind the login
     count = "sudo -u ferromancer psql -d ferromancer -Atc 'select count(*), max(installed_on) from _sqlx_migrations'"
     before = ferro.succeed(count)
-    assert before.startswith("7|"), before  # 0001 to 0007
+    assert before.startswith("8|"), before  # 0001 to 0008
     ferro.systemctl("restart ferromancer")
     ferro.wait_for_open_port(8080)
     assert ferro.succeed(count) == before
@@ -255,11 +255,52 @@ pkgs.testers.runNixOSTest {
     ferro.succeed("curl -sf -b /tmp/op -o /dev/null -w '%{content_type}' http://localhost$(grep -o '/assets/index-[^\"]*\\.js' /tmp/shell.html) | grep -q javascript")
     ferro.succeed("test $(curl -s -b /tmp/op -o /tmp/route.html -w '%{http_code}' http://localhost/runs/123) = 200 && cmp /tmp/shell.html /tmp/route.html")
     assert ferro.succeed("sudo -u ferromancer psql -d ferromancer -Atc \"select string_agg(login, ',') from sessions where login is not null\"").strip() == "op"
-    # The Operator signs out: the cookie is cleared and the old one no longer works.
+    # State changes must come from this origin. A cross-origin POST (or one saying nothing) is refused and the session survives it.
+    post = lambda hdr: ferro.succeed(f"curl -s -b /tmp/op -X POST -o /dev/null -w '%{{http_code}}' {hdr} {ui}/auth/logout").strip()
+    assert post("-H 'Origin: http://evil.example'") == "403"
+    assert post("-H 'Origin: null'") == "403"
+    assert post("-H 'Sec-Fetch-Site: cross-site'") == "403"
+    assert post("") == "403"
+    assert code("/tmp/op", ui + "/api/me").startswith("200")
+    # The Operator signs out from the UI (same origin): the cookie is cleared and the old one no longer works.
     cookie = ferro.succeed("awk '$6 == \"ferro_session\" {print $7}' /tmp/op").strip()
-    ferro.succeed(f"test $(curl -s -b /tmp/op -c /tmp/op -X POST -o /dev/null -w '%{{http_code}}' {ui}/auth/logout) = 204")
+    assert post(f"-c /tmp/op -H 'Origin: {ui}'") == "204"
     assert code("/tmp/op", ui + "/api/me").startswith("401")
     assert ferro.succeed(f"curl -s -H 'Cookie: ferro_session={cookie}' -o /dev/null -w '%{{http_code}}' {ui}/api/me").strip() == "401"
+
+    # Pending sign-ins last 10 minutes, and only so many exist at once.
+    sql = lambda q: ferro.succeed(f"{psql} \"{q}\"").strip()
+    sql("delete from sessions where login is null")
+    state = code("/tmp/slow", ui + "/auth/login").split("state=")[1].split("&")[0]
+    sql(f"update sessions set created_at = now() - interval '11 minutes' where id = '{state}'")
+    assert code("/tmp/slow", ui + f"/auth/callback?code=x&state={state}").startswith("400")  # expired, though the cookie still matches
+    assert sql(f"select count(*) from sessions where id = '{state}'") == "1"
+    code("/tmp/slow", ui + "/auth/login")  # the next sign-in purges it
+    assert sql(f"select count(*) from sessions where id = '{state}'") == "0"
+    state = code("/tmp/slow", ui + "/auth/login").split("state=")[1].split("&")[0]
+    assert code("/tmp/slow", ui + f"/auth/callback?code=x&state={state}").startswith("500")  # control: a fresh one gets as far as Gitea, which refuses the code
+    sql("insert into sessions (id, verifier) select 'fill' || g, 'v' from generate_series(1, 1000) g")
+    assert code("/tmp/full", ui + "/auth/login").startswith("503")
+    sql("delete from sessions where id like 'fill%'")
+    assert code("/tmp/full", ui + "/auth/login").startswith("303")
+    sql("delete from sessions where login is null")
+
+    # Admin status is asked of Gitea again once the last check is over an hour old. A fresh session is not asked.
+    assert sign_in("/tmp/op", "op", "hunter2hunter2") == f"303 {ui}/"
+    sql("update sessions set checked_at = now() - interval '2 hours' where login = 'op'")
+    assert code("/tmp/op", ui + "/api/me").startswith("200")  # still an admin: let through, and the check is recorded
+    assert sql("select count(*) from sessions where login = 'op' and checked_at > now() - interval '1 minute'") == "1"
+    ferro.succeed(f"curl -sf -u op:hunter2hunter2 -H 'Content-Type: application/json' {gitea}/admin/users -d '{{\"username\":\"second\",\"email\":\"second@example.com\",\"password\":\"hunter2hunter2\",\"must_change_password\":false}}'")
+    ferro.succeed(patch("second", '{"login_name":"second","source_id":0,"admin":true}'))
+    assert sign_in("/tmp/second", "second", "hunter2hunter2") == f"303 {ui}/"
+    assert json.loads(ferro.succeed("curl -sf -b /tmp/second http://localhost/api/me")) == {"login": "second"}
+    ferro.succeed(patch("second", '{"login_name":"second","source_id":0,"admin":false}'))
+    assert code("/tmp/second", ui + "/api/me").startswith("200")  # not asked yet
+    sql("update sessions set checked_at = now() - interval '2 hours' where login = 'second'")
+    assert code("/tmp/second", ui + "/api/me").startswith("401")  # demoted: refused, and the session is gone
+    assert sql("select count(*) from sessions where login = 'second'") == "0"
+    assert sign_in("/tmp/second", "second", "hunter2hunter2").startswith("403")
+    assert post("-c /tmp/op -H 'Sec-Fetch-Site: same-origin'") == "204"  # a browser that sends no Origin
     # The ctl socket was never behind the login.
     ferro.succeed("sudo -u ferromancer curl -s --unix-socket /run/ferromancer/ctl.sock -o /dev/null http://x/runs -d '{}' -H 'Content-Type: application/json'")
 
