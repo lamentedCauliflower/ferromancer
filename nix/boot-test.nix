@@ -51,8 +51,18 @@ pkgs.testers.runNixOSTest {
     };
     environment.systemPackages = [ pkgs.curl ];
   };
-  nodes.ferro = {
+  # Stands in for the hypervisor's host, which a user-mode gateway forwards to: a Run must not reach it.
+  nodes.fakehost = { pkgs, ... }: {
+    networking.firewall.allowedTCPPorts = [ 8000 ];
+    systemd.services.http = {
+      wantedBy = [ "multi-user.target" ];
+      script = "${pkgs.python3}/bin/python3 -m http.server 8000 -d ${pkgs.writeTextDir "index.html" "hello-host"}";
+    };
+    environment.systemPackages = [ pkgs.curl ];
+  };
+  nodes.ferro = { nodes, ... }: {
     imports = [ self.nixosModules.guest ];
+    ferromancer.runBlockedAddresses = [ nodes.fakehost.networking.primaryIPAddress ];
     # What the virtiofs share looks like in the guest: sops-style root-owned 0400 files.
     systemd.tmpfiles.rules = [
       "d /run/host-secrets 0751 root root -"
@@ -82,7 +92,11 @@ pkgs.testers.runNixOSTest {
   testScript = { nodes, ... }: ''
     import json
 
+    fakehost_ip = "${nodes.fakehost.networking.primaryIPAddress}"
+    outside_ip = "${nodes.outside.networking.primaryIPAddress}"
+
     outside.wait_for_unit("http.service")
+    fakehost.wait_for_unit("http.service")
     ferro.wait_for_unit("gitea.service")
     ferro.wait_for_unit("nginx.service")
     ferro.wait_for_open_port(80)
@@ -483,15 +497,15 @@ pkgs.testers.runNixOSTest {
     # the backend, Postgres, Gitea) and every Run's ports. Only its own listeners, and Gitea on the loopback forward, answer.
     for u in ["pool1", "pool2"]:
         own = ferro.succeed(in_ns(u, "ip -4 -o addr show scope global")).split()[3].split("/")[0]  # pasta copies a guest address in
-        reached = {(h, p) for h in ["127.0.0.1", gw] + addrs for p in [80, 8080, 5432, 3000, 4000, 4001, 4002]
+        reached = {(h, p) for h in ["127.0.0.1", gw, fakehost_ip, outside_ip] + addrs for p in [80, 8000, 8080, 5432, 3000, 4000, 4001, 4002]
                    if ferro.execute(probe(u, h, p))[0] == 0}
         mine = 4000 + int(u[-1])
-        # The test VM has a second interface, for the `outside` node; pasta connects to a guest's other addresses from the
-        # host side, so nginx's 0.0.0.0:80 answers there. The microVM has the one user-mode interface, which is `own`.
-        extra = {(h, 80) for h in addrs if h not in ["127.0.0.1", own]}
-        assert reached == {("127.0.0.1", 3000), ("127.0.0.1", 4000), ("127.0.0.1", mine), (own, 4000), (own, mine)} | extra, (u, reached)
+        # Only the outside node's 8000 answers beyond the Run's own ports: the guest's other addresses (where pasta would
+        # connect from the host side) and the stand-in for the hypervisor's host (fakehost) are dropped by uid.
+        assert reached == {("127.0.0.1", 3000), ("127.0.0.1", 4000), ("127.0.0.1", mine), (own, 4000), (own, mine), (outside_ip, 8000)}, (u, reached)
     for port in [80, 8080, 3000]:
         ferro.succeed(f"curl -s -m 3 -o /dev/null http://127.0.0.1:{port}/")  # control: the same services answer outside the Runs
+    ferro.succeed(f"curl -sf -m 3 http://{fakehost_ip}:8000/ | grep -q hello-host")  # control: the guest itself reaches fakehost
     # Nothing a Run binds is reachable from the guest or from another machine.
     for host in addrs:
         for port in [4000, 4001, 4002]:

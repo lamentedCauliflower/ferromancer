@@ -76,6 +76,14 @@
           assert lib.assertMsg (pinned == pkgs.pi-coding-agent.version)
             "src/pi.rs targets Pi ${pinned} but the flake has ${pkgs.pi-coding-agent.version}: re-check the RPC types, then bump PI_VERSION";
           pkgs.runCommand "pi-pin" { } "touch $out";
+        # The qemu user-mode gateway (which it forwards to the host's loopback) is dropped for the pool users, by uid.
+        run-firewall =
+          let
+            guest = host.config.microvm.vms.ferro.config.config;
+            rules = guest.networking.nftables.tables.ferro-runs.content;
+          in
+          assert lib.hasInfix "meta skuid { pool1, pool2, pool3, pool4 } ip daddr { 10.0.2.2 } drop" rules;
+          pkgs.runCommand "run-firewall" { } "touch $out";
         # Secrets reach the guest through a read-only share of a root-only copy of the declared files
         # and systemd credentials, never the store, and never the rest of the host's secrets directory.
         secrets-share =

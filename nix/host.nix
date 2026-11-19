@@ -91,6 +91,8 @@ in
         operator = cfg.operator // { passwordFile = toGuest cfg.operator.passwordFile; };
         providers = lib.mapAttrs (_: p: { apiKeyFile = toGuest p.apiKeyFile; }) cfg.providers;
       };
+      # qemu user-mode gateway (IPv4 and IPv6), which it forwards to the host's loopback.
+      ferromancer.runBlockedAddresses = [ "10.0.2.2" "fec0::2" ];
       ferromancer.rootUrl = "http://${cfg.address}${lib.optionalString (cfg.port != 80) ":${toString cfg.port}"}/gitea/";
       microvm = {
         hypervisor = "qemu";

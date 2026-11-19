@@ -127,6 +127,11 @@ in
     default = 4;
     description = "Global cap on concurrent Runs; also the number of Workspace pool users (pool1..poolN).";
   };
+  options.ferromancer.runBlockedAddresses = lib.mkOption {
+    type = lib.types.listOf lib.types.str;
+    default = [ ];
+    description = "Addresses outside the guest that Runs must not reach: the hypervisor's gateway, which can forward to the host's loopback. Set by the host module.";
+  };
   options.ferromancer.pi.command = lib.mkOption {
     type = lib.types.listOf lib.types.str;
     default = [ "pi" "--mode" "rpc" ];
@@ -256,6 +261,27 @@ in
       };
     };
     networking.firewall.allowedTCPPorts = [ 80 ];
+    # Pasta runs as the pool user, so its sockets carry the uid. A Run may reach loopback (Gitea, by pasta's -T) and the
+    # outside world, but not the hypervisor's gateway (user-mode networking maps it to the host's loopback) and not the
+    # guest's own non-loopback addresses, where pasta would connect from the host side of the namespace.
+    networking.nftables.enable = true;
+    networking.nftables.checkRuleset = false; # the build sandbox has no pool users to resolve `meta skuid` names against
+    networking.nftables.tables.ferro-runs = {
+      family = "inet";
+      content = let
+        pool = "meta skuid { ${lib.concatStringsSep ", " poolUsers} }";
+        v6 = lib.partition (lib.hasInfix ":") cfg.runBlockedAddresses;
+        drop = family: addrs: lib.optionalString (addrs != [ ]) "${pool} ${family} daddr { ${lib.concatStringsSep ", " addrs} } drop";
+      in ''
+        chain output {
+          type filter hook output priority 0; policy accept;
+          ${pool} fib daddr type local ip daddr != 127.0.0.0/8 drop
+          ${pool} fib daddr type local ip6 daddr != ::1 drop
+          ${drop "ip" v6.wrong}
+          ${drop "ip6" v6.right}
+        }
+      '';
+    };
 
     system.stateVersion = "26.05";
   };
