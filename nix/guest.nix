@@ -143,6 +143,7 @@ in
       wants = [ "postgresql.target" ];
       after = [ "postgresql.target" ];
       environment.FERRO_CONFIG = configFile;
+      environment.FERRO_WEB = "${cfg.package.web}";
       environment.DATABASE_URL = "postgres://ferromancer@localhost/ferromancer?host=/run/postgresql"; # socket wins over host; peer auth
       serviceConfig = {
         ExecStart = lib.getExe config.ferromancer.package;

@@ -3,9 +3,10 @@ mod runnable;
 mod scheduler;
 mod supervisor;
 
-use axum::{extract::State, http::StatusCode, response::Html, routing::{get, post}, Json, Router};
+use axum::{extract::State, http::StatusCode, routing::post, Json, Router};
 use sqlx::postgres::PgPoolOptions;
 use std::sync::Arc;
+use tower_http::services::{ServeDir, ServeFile};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -48,7 +49,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         }
     });
 
-    let app = Router::new().route("/", get(|| async { Html("<h1>Ferromancer</h1>") }));
+    // The web UI: static assets built by Nix (FERRO_WEB), index.html for any other path so client-side routes reload.
+    let web = std::path::PathBuf::from(std::env::var("FERRO_WEB").unwrap_or_else(|_| "web/dist".into()));
+    let app = Router::new().fallback_service(ServeDir::new(&web).fallback(ServeFile::new(web.join("index.html"))));
     axum::serve(tokio::net::TcpListener::bind(listen).await?, app).await?;
     Ok(())
 }

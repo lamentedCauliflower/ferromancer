@@ -67,6 +67,10 @@ pkgs.testers.runNixOSTest {
     # Ferromancer serves / and has applied its migrations; a restart re-runs them as a no-op.
     ferro.wait_for_unit("ferromancer.service")
     ferro.succeed("curl -sf http://127.0.0.1/ | grep -q Ferromancer")
+    # The SPA shell: its hashed JS loads, and an unknown client route gets the shell too, with a 200.
+    ferro.succeed("curl -sf -o /tmp/shell.html http://127.0.0.1/ && grep -q '<div id=\"root\">' /tmp/shell.html")
+    ferro.succeed("curl -sf -o /dev/null -w '%{content_type}' http://127.0.0.1$(grep -o '/assets/index-[^\"]*\\.js' /tmp/shell.html) | grep -q javascript")
+    ferro.succeed("test $(curl -s -o /tmp/route.html -w '%{http_code}' http://127.0.0.1/runs/123) = 200 && cmp /tmp/shell.html /tmp/route.html")
     count = "sudo -u ferromancer psql -d ferromancer -Atc 'select count(*), max(installed_on) from _sqlx_migrations'"
     before = ferro.succeed(count)
     assert before.startswith("4|"), before  # 0001 to 0004

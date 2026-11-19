@@ -4,9 +4,9 @@
 
 **Blocked by:** 05 (Backend serves / with database migrations)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Visiting `/` from the host loads the SPA shell
-- [ ] The frontend builds reproducibly in Nix with no network access at build time
-- [ ] astryx packages are pinned to one exact version
-- [ ] Client-side routes reload correctly
+- [x] Visiting `/` from the host loads the SPA shell
+- [x] The frontend builds reproducibly in Nix with no network access at build time
+- [x] astryx packages are pinned to one exact version
+- [x] Client-side routes reload correctly
