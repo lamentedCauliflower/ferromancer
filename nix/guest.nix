@@ -11,11 +11,14 @@ let
     piCommand = cfg.pi.command;
   });
   api = "http://127.0.0.1:3000/api"; # what nginx forwards, minus the /gitea prefix
-  # Idempotent: converges the Operator admin (and its password) and the (private) org. Runs as the gitea user.
+  ferroUrl = lib.removeSuffix "/gitea/" cfg.rootUrl; # where browsers reach the backend
+  # Where bootstrap leaves the OAuth2 application's id and secret for the backend (the login, ticket 38).
+  oauthFile = "/state/ferromancer-oauth/app.json";
+  # Idempotent: converges the Operator admin (and its password), the (private) org and the UI's OAuth2 application. Runs as the gitea user.
   # ponytail: the password is briefly in the gitea CLI argv (no file option); email/admin-flag drift is not repaired.
   bootstrap = pkgs.writeShellApplication {
     name = "ferromancer-bootstrap";
-    runtimeInputs = [ pkgs.curl gitea ];
+    runtimeInputs = [ pkgs.curl pkgs.jq gitea ];
     text = ''
       until curl -sf ${api}/healthz >/dev/null; do sleep 1; done
       pw=$(cat "$CREDENTIALS_DIRECTORY/operator-password")
@@ -33,6 +36,18 @@ let
         *'"visibility":"private"'*) ;;
         *) call -f -o /dev/null -X PATCH -d '{"visibility":"private"}' ${api}/v1/orgs/${lib.escapeShellArg cfg.org} ;;
       esac
+      # The UI's login. Gitea shows an application's secret once, so one that is missing from the file (or has a stale
+      # redirect URI) is replaced, and an intact one is left alone.
+      uri=${lib.escapeShellArg "${ferroUrl}/auth/callback"}
+      apps=$(call -f ${api}/v1/user/applications/oauth2)
+      if [ "$(jq --arg u "$uri" '[.[] | select(.name == "ferromancer" and .redirect_uris == [$u])] | length' <<<"$apps")" != 1 ] || [ ! -s ${oauthFile} ]; then
+        for id in $(jq '.[] | select(.name == "ferromancer") | .id' <<<"$apps"); do
+          call -f -o /dev/null -X DELETE ${api}/v1/user/applications/oauth2/"$id"
+        done
+        # Group ferromancer (the directory is setgid) reads it, nobody else.
+        (umask 037; call -f -d "$(jq -n --arg u "$uri" '{name: "ferromancer", confidential_client: true, redirect_uris: [$u]}')" ${api}/v1/user/applications/oauth2 >${oauthFile}.new)
+        mv ${oauthFile}.new ${oauthFile}
+      fi
     '';
   };
   poolUsers = lib.genList (i: "pool${toString (i + 1)}") cfg.maxConcurrentRuns;
@@ -148,6 +163,8 @@ in
       wants = [ "postgresql.target" ];
       after = [ "postgresql.target" ];
       environment.FERRO_CONFIG = configFile;
+      environment.FERRO_URL = ferroUrl;
+      environment.FERRO_OAUTH_FILE = oauthFile;
       environment.FERRO_WEB = "${cfg.package.web}";
       environment.DATABASE_URL = "postgres://ferromancer@localhost/ferromancer?host=/run/postgresql"; # socket wins over host; peer auth
       serviceConfig = {
@@ -169,6 +186,7 @@ in
     systemd.tmpfiles.rules = [
       "d /state/postgres 0700 postgres postgres -"
       "d /state/ferromancer 0700 ferromancer ferromancer -"
+      "d /state/ferromancer-oauth 2750 gitea ferromancer -" # written by bootstrap, read by the backend
     ];
 
     services.gitea = {

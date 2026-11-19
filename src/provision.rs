@@ -251,7 +251,7 @@ async fn provision(g: &Gitea, pool: &PgPool, teams: &[(&str, i64)], name: &str, 
     Ok(())
 }
 
-fn random_secret() -> Result<String> {
+pub fn random_secret() -> Result<String> {
     use std::io::Read;
     let mut b = [0u8; 24];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut b)?;

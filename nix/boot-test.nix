@@ -57,6 +57,8 @@ pkgs.testers.runNixOSTest {
     virtualisation.fileSystems."/state" = { device = "/dev/vda"; fsType = "ext4"; autoFormat = true; };
   };
   testScript = { nodes, ... }: ''
+    import json
+
     ferro.wait_for_unit("gitea.service")
     ferro.wait_for_unit("nginx.service")
     ferro.wait_for_open_port(80)
@@ -70,14 +72,10 @@ pkgs.testers.runNixOSTest {
 
     # Ferromancer serves / and has applied its migrations; a restart re-runs them as a no-op.
     ferro.wait_for_unit("ferromancer.service")
-    ferro.succeed("curl -sf http://127.0.0.1/ | grep -q Ferromancer")
-    # The SPA shell: its hashed JS loads, and an unknown client route gets the shell too, with a 200.
-    ferro.succeed("curl -sf -o /tmp/shell.html http://127.0.0.1/ && grep -q '<div id=\"root\">' /tmp/shell.html")
-    ferro.succeed("curl -sf -o /dev/null -w '%{content_type}' http://127.0.0.1$(grep -o '/assets/index-[^\"]*\\.js' /tmp/shell.html) | grep -q javascript")
-    ferro.succeed("test $(curl -s -o /tmp/route.html -w '%{http_code}' http://127.0.0.1/runs/123) = 200 && cmp /tmp/shell.html /tmp/route.html")
+    ferro.succeed("test $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1/) = 303")  # served, but behind the login
     count = "sudo -u ferromancer psql -d ferromancer -Atc 'select count(*), max(installed_on) from _sqlx_migrations'"
     before = ferro.succeed(count)
-    assert before.startswith("5|"), before  # 0001 to 0005
+    assert before.startswith("6|"), before  # 0001 to 0006
     ferro.systemctl("restart ferromancer")
     ferro.wait_for_open_port(8080)
     assert ferro.succeed(count) == before
@@ -90,7 +88,7 @@ pkgs.testers.runNixOSTest {
     ferro.wait_for_open_port(8080)
     ferro.succeed("systemctl kill -s KILL ferromancer")
     ferro.succeed("curl -sf http://127.0.0.1/gitea/api/healthz")
-    ferro.wait_until_succeeds("curl -sf http://127.0.0.1/ | grep -q Ferromancer")  # Restart=on-failure
+    ferro.wait_until_succeeds("test $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1/) = 303")  # Restart=on-failure
 
     ferro.succeed("curl -sI http://127.0.0.1/gitea | grep -qi '^location: /gitea/'")
 
@@ -137,6 +135,73 @@ pkgs.testers.runNixOSTest {
     ferro.fail("curl -sf 'http://127.0.0.1/gitea/ferro/r1.git/info/refs?service=git-upload-pack'")  # no anonymous clone
     ferro.succeed("curl -sf -u op:hunter2hunter2 http://127.0.0.1/gitea/api/v1/orgs/ferro | grep -q '\"visibility\":\"private\"'")
 
+    # The UI needs a session from the Gitea login, and only Gitea admins get one. Browsers (curl here) use the pinned URL's host.
+    ui = "http://localhost"
+    app_file = "/state/ferromancer-oauth/app.json"
+    oauth_apps = "sudo -u gitea psql -d gitea -Atc \"select count(*) from oauth2_application where name = 'ferromancer'\""
+    ferro.wait_for_unit("ferromancer-bootstrap.service")
+    # Bootstrap registered one application; its secret is readable by the backend and nobody else; a re-run keeps it.
+    assert ferro.succeed(oauth_apps).strip() == "1"
+    assert ferro.succeed(f"stat -c '%a %U:%G' {app_file}").strip() == "640 gitea:ferromancer"
+    ferro.succeed(f"sudo -u ferromancer cat {app_file}")
+    ferro.fail(f"sudo -u pool1 cat {app_file}")
+    app_before = ferro.succeed(f"cat {app_file}")
+    ferro.systemctl("restart ferromancer-bootstrap")
+    assert ferro.succeed(oauth_apps).strip() == "1"
+    assert ferro.succeed(f"cat {app_file}") == app_before
+    # Gitea shows the secret once: with the file lost the application is replaced, not duplicated.
+    ferro.succeed(f"rm {app_file}")
+    ferro.systemctl("restart ferromancer-bootstrap")
+    assert ferro.succeed(oauth_apps).strip() == "1"
+    assert ferro.succeed(f"cat {app_file}") != app_before
+
+    # Signed out: the UI redirects to the login and the API says 401.
+    code = lambda jar, url, more="": ferro.succeed(f"curl -s -b {jar} -c {jar} {more} -o /dev/null -w '%{{http_code}} %{{redirect_url}}' '{url}'").strip()
+    for path in ["/", "/runs/123", "/assets/x.js"]:
+        assert code("/tmp/anon", ui + path) == f"303 {ui}/auth/login", path
+    for path in ["/api/me", "/api/runs"]:
+        assert code("/tmp/anon", ui + path).startswith("401"), path
+
+    def sign_in(jar, user, password):
+        """The browser's side of the flow; returns what the backend's callback answered. This Gitea has no CSRF token to fetch: it refuses cross-origin browsers instead, and curl is not one."""
+        authorize = code(jar, ui + "/auth/login").split(" ")[1]
+        assert authorize.startswith(ui + "/gitea/login/oauth/authorize?"), authorize
+        form = f"--data-urlencode user_name={user} --data-urlencode password={password}"
+        assert code(jar, ui + "/gitea/user/login", form).startswith("303 ")
+        status, _, callback = code(jar, authorize).partition(" ")
+        if status == "200":  # the first time, Gitea asks the user to authorize the application
+            state = authorize.split("state=")[1].split("&")[0]
+            form = f"--data-urlencode client_id={json.loads(ferro.succeed('cat ' + app_file))['client_id']} --data-urlencode redirect_uri={ui}/auth/callback --data-urlencode state={state} -d granted=true -d scope= -d nonce="
+            status, _, callback = code(jar, ui + "/gitea/login/oauth/grant", form).partition(" ")
+        assert status == "303" and callback.startswith(ui + "/auth/callback?code="), (status, callback)
+        return code(jar, callback)
+
+    # An Agent is not an admin: refused, and no session comes of it.
+    ferro.succeed(f"curl -sf -u op:hunter2hunter2 -H 'Content-Type: application/json' {gitea}/admin/users/dev -X PATCH -d '{{\"login_name\":\"dev\",\"source_id\":0,\"password\":\"agent-pass-123\"}}'")
+    assert sign_in("/tmp/agent", "dev", "agent-pass-123").startswith("403")
+    assert code("/tmp/agent", ui + "/api/me").startswith("401")
+    assert code("/tmp/agent", ui + "/").startswith("303 ")
+    # A callback finished by another browser than the one that started it is refused.
+    started = code("/tmp/starter", ui + "/auth/login").split(" ")[1]
+    assert code("/tmp/other", ui + "/auth/callback?code=x&state=" + started.split("state=")[1].split("&")[0]).startswith("400")
+
+    # The Operator lands in the UI with a session in an HttpOnly cookie.
+    assert sign_in("/tmp/op", "op", "hunter2hunter2") == f"303 {ui}/"
+    ferro.succeed("grep -q '#HttpOnly_localhost.*ferro_session' /tmp/op")
+    assert json.loads(ferro.succeed("curl -sf -b /tmp/op http://localhost/api/me")) == {"login": "op"}
+    # The SPA shell: its hashed JS loads, and an unknown client route gets the shell too, with a 200.
+    ferro.succeed("curl -sf -b /tmp/op -o /tmp/shell.html http://localhost/ && grep -q 'Ferromancer' /tmp/shell.html && grep -q '<div id=\"root\">' /tmp/shell.html")
+    ferro.succeed("curl -sf -b /tmp/op -o /dev/null -w '%{content_type}' http://localhost$(grep -o '/assets/index-[^\"]*\\.js' /tmp/shell.html) | grep -q javascript")
+    ferro.succeed("test $(curl -s -b /tmp/op -o /tmp/route.html -w '%{http_code}' http://localhost/runs/123) = 200 && cmp /tmp/shell.html /tmp/route.html")
+    assert ferro.succeed("sudo -u ferromancer psql -d ferromancer -Atc \"select string_agg(login, ',') from sessions where login is not null\"").strip() == "op"
+    # The Operator signs out: the cookie is cleared and the old one no longer works.
+    cookie = ferro.succeed("awk '$6 == \"ferro_session\" {print $7}' /tmp/op").strip()
+    ferro.succeed(f"test $(curl -s -b /tmp/op -c /tmp/op -X POST -o /dev/null -w '%{{http_code}}' {ui}/auth/logout) = 204")
+    assert code("/tmp/op", ui + "/api/me").startswith("401")
+    assert ferro.succeed(f"curl -s -H 'Cookie: ferro_session={cookie}' -o /dev/null -w '%{{http_code}}' {ui}/api/me").strip() == "401"
+    # The ctl socket was never behind the login.
+    ferro.succeed("sudo -u ferromancer curl -s --unix-socket /run/ferromancer/ctl.sock -o /dev/null http://x/runs -d '{}' -H 'Content-Type: application/json'")
+
     # From here to the end one Agent is unhealthy (its login disabled, its token gone), so provisioning runs on every
     # sweep, merges included.
     op = f"curl -sf -u op:hunter2hunter2 -H 'Content-Type: application/json' {gitea}"
@@ -165,7 +230,6 @@ pkgs.testers.runNixOSTest {
     ferro.fail(bot("dev", "/repos/ferro/r1/pulls/1/merge", merge) + ok)  # approved, but not on the merge whitelist
     ferro.succeed(bot("rev", "/repos/ferro/r1/pulls/1/merge", merge) + ok)
     # A team that drifted is put back.
-    import json
     reviewers = next(t["id"] for t in json.loads(ferro.succeed(op + "/orgs/ferro/teams")) if t["name"] == "role-reviewer")
     ferro.succeed(op + f"/teams/{reviewers} -X PATCH -d '{{\"description\":\"drifted\"}}'")
     ferro.wait_until_succeeds(op + f"/teams/{reviewers} | grep -q 'Agents with the reviewer Role'")

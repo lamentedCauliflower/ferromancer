@@ -1,9 +1,10 @@
+mod auth;
 mod provision;
 mod runnable;
 mod scheduler;
 mod supervisor;
 
-use axum::{extract::State, http::StatusCode, routing::post, Json, Router};
+use axum::{extract::State, http::StatusCode, middleware::from_fn_with_state, routing::{get, post}, Json, Router};
 use sqlx::postgres::PgPoolOptions;
 use std::sync::Arc;
 use tower_http::services::{ServeDir, ServeFile};
@@ -32,6 +33,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let ctl_app = Router::new().route("/runs", post(start_run)).with_state((supervisor.clone(), cfg.clone()));
     tokio::spawn(async move { axum::serve(ctl, ctl_app).await });
 
+    let login = auth::Auth::from_env(pool.clone());
     tokio::spawn(async move {
         let every = std::env::var("FERRO_SWEEP_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(60);
         let mut provisioned = false;
@@ -56,7 +58,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     // The web UI: static assets built by Nix (FERRO_WEB), index.html for any other path so client-side routes reload.
     let web = std::path::PathBuf::from(std::env::var("FERRO_WEB").unwrap_or_else(|_| "web/dist".into()));
-    let app = Router::new().fallback_service(ServeDir::new(&web).fallback(ServeFile::new(web.join("index.html"))));
+    // All of it needs a session from the Gitea login (Operator only); /auth/* is the way in.
+    let app = Router::new()
+        .route("/api/me", get(auth::me))
+        .fallback_service(ServeDir::new(&web).fallback(ServeFile::new(web.join("index.html"))))
+        .layer(from_fn_with_state(login.clone(), auth::require))
+        .merge(auth::router(login));
     axum::serve(tokio::net::TcpListener::bind(listen).await?, app).await?;
     Ok(())
 }
