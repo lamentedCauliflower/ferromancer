@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
 - [x] Two pool users, each in its own pasta namespace, both bind the same port (e.g. 5432) at the same time without conflict
 - [x] Both namespaces reach the public internet (HTTP fetch succeeds)

@@ -7,6 +7,7 @@
 **Status:** ready-for-agent
 
 - [ ] The pool size equals the global concurrent-Run cap, and pool users are declared in NixOS with subuid/subgid ranges
+- [ ] The transient unit uses the settings proven in spike 02 (`User=<pool>`, `Delegate=yes`, `RuntimeDirectory=<pool>`, `XDG_RUNTIME_DIR` set, setuid wrappers first on `PATH`), so tickets 19 and 20 only add the namespace launch
 - [ ] A Run gets a home that is empty at start and wiped at the end
 - [ ] A Run's processes run as its pool user and can't read another pool user's home
 - [ ] The Run row moves from starting to running to succeeded or failed, with timestamps and exit reason

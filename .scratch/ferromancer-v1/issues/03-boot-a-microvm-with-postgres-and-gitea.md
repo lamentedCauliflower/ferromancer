@@ -8,6 +8,7 @@
 
 - [ ] The flake exposes a NixOS module that, with only `enable = true`, builds and boots the Ferro VM
 - [ ] Gitea and Postgres are running in the guest, and Gitea uses Postgres
+- [ ] Postgres listens on its Unix socket only, never on TCP, so Runs can't reach it through pasta's gateway (see spike 01/02 notes)
 - [ ] Gitea data and Postgres data survive a VM restart; the rest of the guest is wiped
 - [ ] A NixOS VM test boots the Ferro and asserts Gitea answers HTTP inside the guest
 - [ ] `devenv shell` gives a working development environment for the repo

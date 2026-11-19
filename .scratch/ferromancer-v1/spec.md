@@ -181,7 +181,7 @@ The vocabulary used here is defined in GLOSSARY.md. The architectural decisions 
 - **Gitea URL:** Gitea is served under the `/gitea/` sub-path through an in-VM reverse proxy. The proxy strips the prefix and preserves escaped URIs. `ROOT_URL` is pinned and `PUBLIC_URL_DETECTION=never` (ADR 0003).
 - **Scheduling:** a periodic reconcile sweep, every 60s, is the sole decider of what is Runnable. The Gitea system webhook only triggers an early sweep (ADR 0004).
 - **Storage:**
-  - One Postgres instance in the VM holds two databases, one for Gitea and one for Ferromancer.
+  - One Postgres instance in the VM holds two databases, one for Gitea and one for Ferromancer. It listens on its Unix socket only, never TCP, so no Run can reach it.
   - One persistent state volume holds Postgres data, Gitea repositories, Conversation session files, Chat Memory, Run session files and the Nix store overlay.
   - Everything else in the guest is tmpfs and is wiped on VM restart.
 - **Gitea is the only home for work.** Ferromancer's database holds only operational state: Runs, Claims, Conversations, health, pause state and the bookkeeping for the no-progress rule.
@@ -270,7 +270,8 @@ The vocabulary used here is defined in GLOSSARY.md. The architectural decisions 
 **Run supervisor**
 - Allocates a free Workspace user from the pool and wipes its home.
 - Seeds the Workspace: clones the repo at the right ref and writes `gt` and git credential config.
-- Starts Pi in RPC mode as a transient systemd unit under that user, inside a pasta network namespace. The unit carries a runtime limit equal to the timeout, a memory limit, and kill-the-whole-cgroup on stop.
+- Starts Pi in RPC mode as a transient systemd unit under that user, inside its own user, mount and network namespaces with pasta attached, using spike 02's launch recipe. The unit carries a runtime limit equal to the timeout, a memory limit, and kill-the-whole-cgroup on stop.
+- Pasta runs with no auto-forwarding (`-t none -u none -U none`) and with `--no-map-gw`. A single `-T` forward exposes Gitea on the Run's own loopback. Gitea is the only guest service a Run can reach.
 - Injects provider keys, read from the secrets share, and the Agent's Gitea token as environment variables.
 - Sends the first prompt, then streams events into the Run's session file and to UI subscribers.
 - Ends the Run on Pi's settled event, a timeout, a cancel or a crash.
@@ -342,7 +343,7 @@ The vocabulary used here is defined in GLOSSARY.md. The architectural decisions 
   - **Runnable rules:** single Claim per item, the no-progress rule, the multiple-assignee Escalation, and the Rework cap Escalation.
   - **Run lifecycle:** timeout kills the process tree, and interrupted-Run recovery works after restarting the service.
 - **Secondary seam:** Rust unit tests of the Runnable evaluator, a pure function, covering the full rule table and edge cases. Inputs are snapshots and outputs are triples.
-- **Spike before building on it:** prove that rootless Podman with `docker compose` works inside a pasta network namespace as a pool user in the guest.
+- **Spikes (done):** rootless Podman with `docker compose` works inside a pasta network namespace as a pool user in the guest. The VM tests are kept in the repo's `spikes/` directory as prior art for tickets 19, 20 and 60.
 - **Manual only:** real-model smoke tests.
 - **Prior art:** none in this repository yet. The nixpkgs NixOS tests for Gitea and microvm.nix's own checks are the reference for VM-test structure.
 
@@ -394,7 +395,8 @@ The vocabulary used here is defined in GLOSSARY.md. The architectural decisions 
   - **Pasta's gateway is a route to the guest's loopback.** By default `10.0.2.2` inside the namespace reaches services bound to the guest's `127.0.0.1` (Gitea, Postgres). Agents need that for Gitea. If it is not wanted, pasta's `--no-map-gw` closes it.
   - The test image must set `PATH` and have `/tmp`. The first test image lacked both and failed in confusing ways.
 - **Risks to retire early:**
-  - Rootless Podman and compose inside pasta (the spike).
+  - The intermittent container start failure under pasta (ticket 60), which blocks ticket 20.
+  - Guest-loopback exposure through pasta's gateway (closed by socket-only Postgres, `--no-map-gw` and a single Gitea forward, tickets 03 and 19).
   - Pi's RPC protocol has no stability guarantee. Pin Pi and keep the serde types narrow.
   - astryx is in beta with frequent releases. Pin exactly.
   - Gitea sub-path quirks.

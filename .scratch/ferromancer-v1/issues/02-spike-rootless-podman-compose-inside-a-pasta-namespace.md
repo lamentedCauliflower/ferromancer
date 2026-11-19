@@ -4,7 +4,7 @@
 
 **Blocked by:** 01 (Spike: isolate a pool user's network with pasta)
 
-**Status:** ready-for-agent
+**Status:** done
 
 - [x] A two-service compose project comes up as a pool user inside a pasta namespace
 - [x] A published port is reachable from the same namespace and not from another pool user's namespace
