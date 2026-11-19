@@ -2,9 +2,9 @@
 
 Generated from each ticket's `Blocked by` and `Status` lines. Arrows point from blocker to blocked ticket. Green is done, blue is ready to start, red edges are the critical path.
 
-- **Done (5/60):** 01 Spike: isolate a pool user's network with pasta, 02 Spike: rootless Podman compose inside a pasta namespace, 03 Boot a microVM with Postgres and Gitea, 04 Serve Gitea at /gitea/ and reach it from the host, 05 Backend serves / with database migrations
-- **Ready now:** 06 Create the Operator account and org at bootstrap, 07 Secrets share into the guest, 12 Fake Pi and Rust Pi RPC client, 37 astryx SPA built by Nix and served by the binary, 60 Diagnose intermittent container start failure under pasta
-- **Critical path (8 tickets left):** 06 → 08 → 14 → 39 → 40 → 41 → 52 → 54
+- **Done (8/67):** 01 Spike: isolate a pool user's network with pasta, 02 Spike: rootless Podman compose inside a pasta namespace, 03 Boot a microVM with Postgres and Gitea, 04 Serve Gitea at /gitea/ and reach it from the host, 05 Backend serves / with database migrations, 06 Create the Operator account and org at bootstrap, 07 Secrets share into the guest, 08 Declare agents and create their Bot accounts
+- **Ready now:** 09 Role teams enforce permissions, 11 Config Mirror, 12 Fake Pi and Rust Pi RPC client, 15 Pi bundle builder, 37 astryx SPA built by Nix and served by the binary, 60 Diagnose intermittent container start failure under pasta, 61 Share only declared secrets into the Ferro, 62 Agents are true Gitea Bot accounts, 63 Provisioning isolates failing Agents, 64 Host-to-Ferro end-to-end test, 65 Ferromancer uses its own Gitea admin token, 66 Ferro VM options: size, run cap and address, 67 Deprovision removed Agents
+- **Critical path (8 tickets left):** 12 → 13 → 14 → 39 → 40 → 41 → 52 → 54
 
 ```mermaid
 flowchart LR
@@ -92,6 +92,15 @@ flowchart LR
   subgraph Release["Release"]
     T59["59 Manual real-model smoke test of the full flow"]
   end
+  subgraph Reviewfollowups["Review follow-ups"]
+    T61["61 Share only declared secrets into the Ferro"]
+    T62["62 Agents are true Gitea Bot accounts"]
+    T63["63 Provisioning isolates failing Agents"]
+    T64["64 Host-to-Ferro end-to-end test"]
+    T65["65 Ferromancer uses its own Gitea admin token"]
+    T66["66 Ferro VM options: size, run cap and address"]
+    T67["67 Deprovision removed Agents"]
+  end
   T01 --> T02
   T03 --> T04
   T04 --> T05
@@ -103,12 +112,14 @@ flowchart LR
   T08 --> T11
   T05 --> T13
   T12 --> T13
+  T66 --> T13
   T08 --> T14
   T13 --> T14
   T08 --> T15
   T07 --> T16
   T14 --> T16
   T15 --> T16
+  T63 --> T16
   T15 --> T17
   T17 --> T18
   T01 --> T19
@@ -177,9 +188,18 @@ flowchart LR
   T49 --> T59
   T50 --> T59
   T02 --> T60
+  T07 --> T61
+  T08 --> T62
+  T08 --> T63
+  T04 --> T64
+  T05 --> T64
+  T07 --> T64
+  T06 --> T65
+  T03 --> T66
+  T08 --> T67
   classDef done fill:#d4edda,stroke:#2e7d32,color:#1b5e20
   classDef ready fill:#dbeafe,stroke:#1d4ed8,color:#1e3a8a,stroke-width:2px
-  class T01,T02,T03,T04,T05 done
-  class T06,T07,T12,T37,T60 ready
-  linkStyle 5,11,47,49,50,65,68 stroke:#dc2626,stroke-width:3px
+  class T01,T02,T03,T04,T05,T06,T07,T08 done
+  class T09,T11,T12,T15,T37,T60,T61,T62,T63,T64,T65,T66,T67 ready
+  linkStyle 10,13,49,51,52,67,70 stroke:#dc2626,stroke-width:3px
 ```

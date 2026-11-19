@@ -2,7 +2,7 @@
 
 **What to build:** Ferromancer can start a Run for an Agent: it takes a free user from a declarative Workspace pool, wipes its home, and runs Pi (the fake Pi for now) as a transient systemd unit under that user. A Run row records its lifecycle. Triggered internally for now, with no scheduler yet.
 
-**Blocked by:** 05 (Backend serves / with database migrations), 12 (Fake Pi and Rust Pi RPC client)
+**Blocked by:** 05 (Backend serves / with database migrations), 12 (Fake Pi and Rust Pi RPC client), 66 (Ferro VM options: size, run cap and address)
 
 **Status:** ready-for-agent
 
