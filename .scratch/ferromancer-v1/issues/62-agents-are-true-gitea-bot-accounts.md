@@ -8,6 +8,7 @@
 
 - [ ] Every Agent account has type Bot and no usable password
 - [ ] Agent tokens are minted with admin credentials, with no Agent password involved at any point
-- [ ] Existing non-Bot Agent accounts are converted on the next start
+- [ ] Existing non-Bot Agent accounts are converted on the next start (only accounts carrying ticket 72's `<name>@bots.invalid` marker; any other clash stays unhealthy)
+- [ ] Bot type plus the email becomes provisioning's ownership marker, replacing the email-only check from ticket 72
 - [ ] Token reuse and idempotency from ticket 08 still hold: a restart creates no new tokens
 - [ ] The boot VM test asserts the Bot type and that password login as an Agent fails
