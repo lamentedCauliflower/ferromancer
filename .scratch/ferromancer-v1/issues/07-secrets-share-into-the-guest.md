@@ -4,9 +4,9 @@
 
 **Blocked by:** 03 (Boot a microVM with Postgres and Gitea)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Provider `apiKeyFile` paths declared in Nix are readable by the Ferromancer service in the guest
-- [ ] Workspace pool users cannot read the secrets
-- [ ] Secrets never enter the Nix store
-- [ ] A VM test asserts readability for the service and denial for a pool user
+- [x] Provider `apiKeyFile` paths declared in Nix are readable by the Ferromancer service in the guest
+- [x] Workspace pool users cannot read the secrets
+- [x] Secrets never enter the Nix store
+- [x] A VM test asserts readability for the service and denial for a pool user

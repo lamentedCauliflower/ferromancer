@@ -3,11 +3,15 @@ pkgs.testers.runNixOSTest {
   name = "ferro-boot";
   nodes.ferro = {
     imports = [ self.nixosModules.guest ];
-    ferromancer.operator = {
-      username = "op";
-      email = "op@example.com";
-      passwordFile = toString (pkgs.writeText "op-password" "hunter2hunter2"); # test only: real ones stay out of the store
-    };
+    # What the virtiofs share looks like in the guest: sops-style root-owned 0400 files.
+    systemd.tmpfiles.rules = [
+      "d /run/host-secrets 0751 root root -"
+      "f /run/host-secrets/op 0400 root root - hunter2hunter2"
+      "f /run/host-secrets/anthropic 0400 root root - sk-test"
+    ];
+    users.users.pool1 = { isNormalUser = true; };
+    ferromancer.operator = { username = "op"; email = "op@example.com"; passwordFile = "/run/host-secrets/op"; };
+    ferromancer.providers.anthropic.apiKeyFile = "/run/host-secrets/anthropic";
     ferromancer.package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
     # Mimic the microVM: tmpfs root, one persistent state disk (vda, as there is no root disk).
     virtualisation.diskImage = null;
@@ -53,6 +57,12 @@ pkgs.testers.runNixOSTest {
     ferro.succeed("ls /run/postgresql/.s.PGSQL.5432")
     ferro.fail("ss -ltn | grep -q ':5432'")
     ferro.succeed("sudo -u gitea psql -d gitea -c 'select count(*) from repository'")
+
+    # Secrets: the service reads its credentials; a pool user can read neither the files nor the service's copies.
+    ferro.succeed("sudo -u ferromancer grep -q sk-test /run/credentials/ferromancer.service/provider-anthropic")
+    ferro.fail("sudo -u pool1 cat /run/host-secrets/op /run/host-secrets/anthropic")
+    ferro.fail("sudo -u pool1 cat /run/credentials/ferromancer.service/provider-anthropic")
+    ferro.fail("sudo -u gitea cat /run/host-secrets/anthropic")
 
     # Bootstrap made the Operator an admin who can log in, plus the org; only admins may make more.
     ferro.wait_for_unit("ferromancer-bootstrap.service")

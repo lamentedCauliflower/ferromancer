@@ -12,7 +12,7 @@ let
     runtimeInputs = [ pkgs.curl gitea ];
     text = ''
       until curl -sf ${api}/healthz >/dev/null; do sleep 1; done
-      pw=$(cat ${lib.escapeShellArg cfg.operator.passwordFile})
+      pw=$(cat "$CREDENTIALS_DIRECTORY/operator-password")
       gitea admin user create --admin --must-change-password=false \
         --username ${lib.escapeShellArg cfg.operator.username} --email ${lib.escapeShellArg cfg.operator.email} --password "$pw" \
         || gitea admin user change-password --must-change-password=false \
@@ -41,8 +41,15 @@ in
     email = lib.mkOption { type = lib.types.str; };
     passwordFile = lib.mkOption {
       type = lib.types.str; # a string, never a path: it must not be copied into the Nix store
-      description = "Guest path of a file holding the Operator's Gitea password.";
+      description = "Guest path of a file holding the Operator's Gitea password. Only the bootstrap unit can read it.";
     };
+  };
+  options.ferromancer.providers = lib.mkOption {
+    default = { };
+    description = "Model providers. Each key file's guest path is handed to the Ferromancer service as credential provider-<name>.";
+    type = lib.types.attrsOf (lib.types.submodule {
+      options.apiKeyFile = lib.mkOption { type = lib.types.str; }; # a string, never a path: no store copy
+    });
   };
   options.ferromancer.package = lib.mkOption {
     type = lib.types.package;
@@ -71,6 +78,9 @@ in
       serviceConfig = {
         ExecStart = lib.getExe config.ferromancer.package;
         User = "ferromancer";
+        # The share's files are root-owned and 0400; systemd reads them and gives this unit alone a private copy.
+        # ponytail: a missing file fails the unit; make that per-Agent health when providers are consumed (ticket 16).
+        LoadCredential = lib.mapAttrsToList (n: p: "provider-${n}:${p.apiKeyFile}") cfg.providers;
         Restart = "on-failure";
         RestartSec = 2;
       };
@@ -106,6 +116,7 @@ in
         Type = "oneshot";
         RemainAfterExit = true;
         User = "gitea";
+        LoadCredential = "operator-password:${cfg.operator.passwordFile}";
         ExecStart = lib.getExe bootstrap;
       };
     };

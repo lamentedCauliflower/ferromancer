@@ -2,6 +2,9 @@
 { config, lib, pkgs, ... }:
 let
   cfg = config.services.ferromancer;
+  guestSecrets = "/run/host-secrets";
+  inSecrets = p: lib.hasPrefix "${cfg.secretsDir}/" p;
+  toGuest = p: guestSecrets + lib.removePrefix cfg.secretsDir p;
 in
 {
   imports = [ microvm.nixosModules.host ];
@@ -18,12 +21,30 @@ in
       default = "ferro";
       description = "Gitea organisation that holds the Ferro's repositories.";
     };
+    secretsDir = lib.mkOption {
+      type = lib.types.str; # a string, never a path: it must not be copied into the Nix store
+      default = "/run/secrets";
+      description = ''
+        Host directory shared read-only into the Ferro (sops-nix's default). Every secret file below
+        must live in it. Keep the files root-owned and mode 0400: file ownership passes through the share.
+      '';
+    };
+    providers = lib.mkOption {
+      default = { };
+      description = "Model providers.";
+      type = lib.types.attrsOf (lib.types.submodule {
+        options.apiKeyFile = lib.mkOption {
+          type = lib.types.str;
+          description = "Host path of a file holding the provider's API key, inside `secretsDir`.";
+        };
+      });
+    };
     operator = {
       username = lib.mkOption { type = lib.types.str; description = "Operator's Gitea admin username."; };
       email = lib.mkOption { type = lib.types.str; description = "Operator's email address."; };
       passwordFile = lib.mkOption {
         type = lib.types.str; # a string, never a path: it must not be copied into the Nix store
-        description = "Path of a file holding the Operator's Gitea password, as the guest sees it.";
+        description = "Host path of a file holding the Operator's Gitea password, inside `secretsDir`.";
       };
     };
     port = lib.mkOption {
@@ -37,7 +58,11 @@ in
     microvm.vms.ferro.config = {
       imports = [ self.nixosModules.guest ];
       ferromancer.package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
-      ferromancer = { inherit (cfg) org operator; };
+      ferromancer = {
+        inherit (cfg) org;
+        operator = cfg.operator // { passwordFile = toGuest cfg.operator.passwordFile; };
+        providers = lib.mapAttrs (_: p: { apiKeyFile = toGuest p.apiKeyFile; }) cfg.providers;
+      };
       ferromancer.rootUrl = "http://${cfg.address}${lib.optionalString (cfg.port != 80) ":${toString cfg.port}"}/gitea/";
       microvm = {
         hypervisor = "qemu";
@@ -47,6 +72,13 @@ in
         interfaces = [{ type = "user"; id = "ferro"; mac = "02:00:00:00:00:01"; }];
         forwardPorts = [{ host.port = cfg.port; guest.port = 80; }];
         # Only this volume survives a VM restart; the rest of the guest is tmpfs.
+        shares = [{
+          proto = "virtiofs";
+          tag = "secrets";
+          source = cfg.secretsDir;
+          mountPoint = guestSecrets;
+          readOnly = true;
+        }];
         volumes = [{
           image = "state.img";
           mountPoint = "/state";
@@ -54,6 +86,11 @@ in
         }];
       };
     };
+
+    assertions = map (p: {
+      assertion = inSecrets p;
+      message = "services.ferromancer: secret file ${p} must be inside services.ferromancer.secretsDir (${cfg.secretsDir}).";
+    }) ([ cfg.operator.passwordFile ] ++ lib.mapAttrsToList (_: p: p.apiKeyFile) cfg.providers);
 
     # qemu runs as the unprivileged microvm user.
     systemd.services."microvm@ferro".serviceConfig.AmbientCapabilities =
