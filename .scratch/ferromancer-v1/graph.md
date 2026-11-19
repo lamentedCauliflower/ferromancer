@@ -2,8 +2,8 @@
 
 Generated from each ticket's `Blocked by` and `Status` lines. Arrows point from blocker to blocked ticket. Green is done, blue is ready to start, red edges are the critical path.
 
-- **Done (12/69):** 01 Spike: isolate a pool user's network with pasta, 02 Spike: rootless Podman compose inside a pasta namespace, 03 Boot a microVM with Postgres and Gitea, 04 Serve Gitea at /gitea/ and reach it from the host, 05 Backend serves / with database migrations, 06 Create the Operator account and org at bootstrap, 07 Secrets share into the guest, 08 Declare agents and create their Bot accounts, 09 Role teams enforce permissions, 10 Protect main on new repos, 12 Fake Pi and Rust Pi RPC client, 13 Run supervisor with Workspace pool
-- **Ready now:** 11 Config Mirror, 14 Sweep starts a Task Run from an assigned issue, 15 Pi bundle builder, 19 Each Run gets its own pasta namespace, 21 Shared Nix store, substituters and devenv for Runs, 32 Run timeout kills the cgroup, 36 Session file retention, 37 astryx SPA built by Nix and served by the binary, 60 Diagnose intermittent container start failure under pasta, 61 Share only declared secrets into the Ferro, 62 Agents are true Gitea Bot accounts, 63 Provisioning isolates failing Agents, 64 Host-to-Ferro end-to-end test, 65 Ferromancer uses its own Gitea admin token, 66 Ferro VM options: size, run cap and address, 67 Deprovision removed Agents, 68 Agents never hold repo admin, 69 Narrow the backend's systemd rights
+- **Done (15/69):** 01 Spike: isolate a pool user's network with pasta, 02 Spike: rootless Podman compose inside a pasta namespace, 03 Boot a microVM with Postgres and Gitea, 04 Serve Gitea at /gitea/ and reach it from the host, 05 Backend serves / with database migrations, 06 Create the Operator account and org at bootstrap, 07 Secrets share into the guest, 08 Declare agents and create their Bot accounts, 09 Role teams enforce permissions, 10 Protect main on new repos, 12 Fake Pi and Rust Pi RPC client, 13 Run supervisor with Workspace pool, 61 Share only declared secrets into the Ferro, 68 Agents never hold repo admin, 69 Narrow the backend's systemd rights
+- **Ready now:** 11 Config Mirror, 14 Sweep starts a Task Run from an assigned issue, 15 Pi bundle builder, 19 Each Run gets its own pasta namespace, 21 Shared Nix store, substituters and devenv for Runs, 32 Run timeout kills the cgroup, 36 Session file retention, 37 astryx SPA built by Nix and served by the binary, 60 Diagnose intermittent container start failure under pasta, 62 Agents are true Gitea Bot accounts, 63 Provisioning isolates failing Agents, 64 Host-to-Ferro end-to-end test, 65 Ferromancer uses its own Gitea admin token, 66 Ferro VM options: size, run cap and address, 67 Deprovision removed Agents
 - **Critical path (7 tickets left):** 37 → 38 → 39 → 40 → 41 → 52 → 54
 
 ```mermaid
@@ -202,7 +202,7 @@ flowchart LR
   T13 --> T69
   classDef done fill:#d4edda,stroke:#2e7d32,color:#1b5e20
   classDef ready fill:#dbeafe,stroke:#1d4ed8,color:#1e3a8a,stroke-width:2px
-  class T01,T02,T03,T04,T05,T06,T07,T08,T09,T10,T12,T13 done
-  class T11,T14,T15,T19,T21,T32,T36,T37,T60,T61,T62,T63,T64,T65,T66,T67,T68,T69 ready
+  class T01,T02,T03,T04,T05,T06,T07,T08,T09,T10,T12,T13,T61,T68,T69 done
+  class T11,T14,T15,T19,T21,T32,T36,T37,T60,T62,T63,T64,T65,T66,T67 ready
   linkStyle 47,49,50,51,66,69 stroke:#dc2626,stroke-width:3px
 ```

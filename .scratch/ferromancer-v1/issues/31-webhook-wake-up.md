@@ -8,5 +8,6 @@
 
 - [ ] The webhook is configured by bootstrap, and loopback delivery is allowed
 - [ ] Deliveries with a bad signature are rejected
+- [ ] A repository-created event runs the protection sweep for that repo at once, closing the window (up to one sweep interval) in which the creating owner Agent still holds the repo admin Gitea gives creators and could push to or weaken `main` (found reviewing ticket 68)
 - [ ] A VM test: a Run starts within a few seconds of assignment, well under the sweep interval
 - [ ] With the webhook disabled, Runs still start on the next sweep
