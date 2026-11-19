@@ -4,10 +4,10 @@
 
 **Blocked by:** 09 (Role teams enforce permissions)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] A repository created by an owner gets protection within one sweep
-- [ ] An implementer cannot push to `main` and cannot merge, even with an approval present
-- [ ] A reviewer can merge an approved pull request
-- [ ] Already-protected repositories are left untouched
-- [ ] A VM test covers all of the above
+- [x] A repository created by an owner gets protection within one sweep
+- [x] An implementer cannot push to `main` and cannot merge, even with an approval present
+- [x] A reviewer can merge an approved pull request
+- [x] Already-protected repositories are left untouched
+- [x] A VM test covers all of the above

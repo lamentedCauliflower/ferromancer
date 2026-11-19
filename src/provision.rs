@@ -40,14 +40,43 @@ impl Gitea {
     }
 }
 
-pub async fn run(cfg: &Config, pool: &PgPool) -> Result<()> {
+fn gitea(cfg: &Config) -> Result<Gitea> {
     let creds = std::env::var("CREDENTIALS_DIRECTORY")?;
-    let gitea = Gitea {
+    Ok(Gitea {
         http: Client::new(),
         base: std::env::var("FERRO_GITEA_API").unwrap_or_else(|_| "http://127.0.0.1:3000/api/v1".into()),
         operator: cfg.operator.clone(),
         password: std::fs::read_to_string(format!("{creds}/operator-password"))?.trim_end().to_string(),
-    };
+    })
+}
+
+/// Gives every org repo without a rule for `main` the standard protection (ADR 0002): no direct push, one
+/// approval from the reviewer team, only the reviewer team merges, no admin override. Existing rules are left alone.
+/// ponytail: lists every repo each sweep; fine for a LAN-sized Ferro, use the repo-created webhook (ticket 31) to narrow.
+pub async fn protect(cfg: &Config) -> Result<()> {
+    let g = gitea(cfg)?;
+    let reviewers = team_name("reviewer");
+    for page in 1.. {
+        let repos: Vec<Value> = g.as_operator(Method::GET, &format!("/orgs/{}/repos?limit=50&page={page}", cfg.org)).send().await?.error_for_status()?.json().await?;
+        if repos.is_empty() {
+            return Ok(());
+        }
+        for r in repos {
+            let path = format!("/repos/{}/branch_protections", r["full_name"].as_str().ok_or("repo without full_name")?);
+            if g.as_operator(Method::GET, &format!("{path}/main")).send().await?.status() != StatusCode::NOT_FOUND {
+                continue;
+            }
+            g.as_operator(Method::POST, &path).json(&json!({ "branch_name": "main", "enable_push": false,
+                "enable_merge_whitelist": true, "merge_whitelist_teams": [reviewers],
+                "required_approvals": 1, "enable_approvals_whitelist": true, "approvals_whitelist_teams": [reviewers],
+                "block_admin_merge_override": true })).send().await?.error_for_status()?;
+        }
+    }
+    unreachable!()
+}
+
+pub async fn run(cfg: &Config, pool: &PgPool) -> Result<()> {
+    let gitea = gitea(cfg)?;
     let teams = ensure_teams(&gitea, &cfg.org).await?;
     for (name, agent) in &cfg.agents {
         provision(&gitea, pool, &teams, name, agent).await?;

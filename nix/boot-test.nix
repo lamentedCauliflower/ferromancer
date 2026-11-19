@@ -14,8 +14,10 @@ pkgs.testers.runNixOSTest {
     ferromancer.agents = {
       boss = { role = "owner"; description = "owns"; model = "anthropic/m"; };
       dev = { role = "implementer"; description = "builds"; model = "anthropic/m"; reportsTo = "boss"; };
+      rev = { role = "reviewer"; description = "reviews"; model = "anthropic/m"; reportsTo = "boss"; };
       plan = { role = "planner"; description = "plans"; model = "anthropic/m"; reportsTo = "boss"; };
     };
+    systemd.services.ferromancer.environment.FERRO_SWEEP_SECS = "2";
     ferromancer.providers.anthropic.apiKeyFile = "/run/host-secrets/anthropic";
     ferromancer.package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
     # Mimic the microVM: tmpfs root, one persistent state disk (vda, as there is no root disk).
@@ -65,7 +67,7 @@ pkgs.testers.runNixOSTest {
 
     # Each Agent is a restricted Bot account whose stored token works; none has a personal repo quota.
     tok = "sudo -u ferromancer psql -d ferromancer -Atc \"select token from agent_tokens where agent='{}'\""
-    agents = ["dev", "boss", "plan"]
+    agents = ["dev", "boss", "plan", "rev"]
     for n in agents:
         ferro.wait_until_succeeds(tok.format(n) + " | grep -q .")
     tokens_before = ferro.succeed("; ".join(tok.format(n) for n in agents))
@@ -90,6 +92,20 @@ pkgs.testers.runNixOSTest {
     ferro.fail(agit("plan"))
     ferro.succeed(agit("dev"))  # control: the same push works for an implementer
 
+    # A new repo gets main protected within a sweep; an implementer can neither push to main nor merge, even approved.
+    prot = "/repos/ferro/r1/branch_protections/main"
+    op = f"curl -sf -u op:hunter2hunter2 -H 'Content-Type: application/json' {gitea}"
+    ferro.wait_until_succeeds(op + prot)
+    ferro.fail("cd /tmp/agit-dev && git push origin HEAD:main")
+    merge, ok = '{"Do":"merge"}', " | grep -q '^2'"
+    ferro.fail(bot("rev", "/repos/ferro/r1/pulls/1/merge", merge) + ok)  # one approval required
+    ferro.succeed(bot("rev", "/repos/ferro/r1/pulls/1/reviews", '{"event":"APPROVED"}') + ok)
+    ferro.fail(bot("dev", "/repos/ferro/r1/pulls/1/merge", merge) + ok)  # approved, but not on the merge whitelist
+    ferro.succeed(bot("rev", "/repos/ferro/r1/pulls/1/merge", merge) + ok)
+    # Already-protected repos are left untouched: a changed rule survives further sweeps.
+    ferro.succeed(op + prot + " -X PATCH -d '{\"required_approvals\":2}'")
+    ferro.sleep(6)
+    ferro.succeed(op + prot + " | grep -q '\"required_approvals\":2'")
     ferro.succeed(bot("boss", "/orgs", '{"username":"x"}') + " | grep -q 403")
     ferro.succeed(bot("dev", "/repos/ferro/r1/forks", '{}') + " | grep -q 403")
     # Tokens carry only their Role's scopes.

@@ -19,6 +19,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             eprintln!("provisioning agents failed, retrying: {e}");
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
         }
+        // ponytail: protection only; ticket 14 turns this into the real sweep.
+        let every = std::env::var("FERRO_SWEEP_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(60);
+        loop {
+            if let Err(e) = provision::protect(&cfg).await {
+                eprintln!("protecting repositories failed: {e}");
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(every)).await;
+        }
     });
 
     let app = Router::new().route("/", get(|| async { Html("<h1>Ferromancer</h1>") }));
