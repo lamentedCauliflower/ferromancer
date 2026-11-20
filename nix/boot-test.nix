@@ -141,6 +141,40 @@ let
     };
     environment.systemPackages = [ pkgs.curl ];
   };
+  # The `nix` check's sample repository (a Run's copy of it is its home's `repo`): a derivation that records when it was built, a fixed-output
+  # derivation fetching a URL (hashed as the outside node's page), and a devenv whose inputs are the store's, not GitHub's.
+  nixSample = pkgs.linkFarm "ferro-nix-sample" {
+    # The tools are imported with `storePath`, so the derivations have them as inputs (a path read from a file has no context).
+    "default.nix" = pkgs.writeText "default.nix" ''
+      let sp = builtins.storePath; in
+      derivation { name = "ferro-sample"; system = builtins.currentSystem; builder = "''${sp "${pkgs.bash}"}/bin/bash"; args = [ "-c" "''${sp "${pkgs.coreutils}"}/bin/date +%s%N > $out" ]; }
+    '';
+    "fod.nix" = pkgs.writeText "fod.nix" ''
+      { url }: let sp = builtins.storePath; in derivation {
+        name = "ferro-fod-" + builtins.hashString "sha256" url; # a fixed-output path is named by its hash: one per URL, or the second would find the first's output
+        system = builtins.currentSystem; builder = "''${sp "${pkgs.bash}"}/bin/bash";
+        args = [ "-c" "''${sp "${pkgs.curl}"}/bin/curl -sf -m 5 ''${url} -o $out" ];
+        outputHashMode = "flat"; outputHashAlgo = "sha256"; outputHash = "${builtins.hashString "sha256" "hello-internet"}";
+      }
+    '';
+    "devenv.yaml" = pkgs.writeText "devenv.yaml" ''
+      inputs:
+        nixpkgs:
+          url: path:${pkgs.path}
+        devenv:
+          url: path:${pkgs.devenv.src}/src/modules
+    '';
+    "devenv.nix" = pkgs.writeText "devenv.nix" ''
+      { pkgs, ... }: {
+        packages = [ pkgs.hello ];
+        enterTest = "hello > test-ran";
+      }
+    '';
+  };
+  # What the offline devenv builds its shell, its test and its task config from: the build has no network, so each of their inputs (every output of
+  # these, found by walking the derivations of a `devenv shell` and a `devenv test` of the sample) must already be in the guest's store.
+  devenvInputs = lib.concatMap (p: if p ? outputs then map (o: p.${o}) p.outputs else [ p ]) (with pkgs; [ stdenv stdenvNoCC hello pkg-config bashInteractive bashNonInteractive glibcLocalesUtf8 perl jq coreutils process-compose libressl bash curl ])
+    ++ [ pkgs.path pkgs.devenv.src ];
   # The `flow` check's fake Pi script: every Run plays the same one, which does what its Agent (git's user.name) would at this point.
   flowScript = pkgs.writeText "fake-pi-flow.json" (builtins.toJSON [ [ { bash = "${py} ${./boot-test/flow-pi.py} ${./skills/to-spec/SKILL.md} ${./skills/to-tickets/SKILL.md} ${./skills/implement/SKILL.md} ${./skills/code-review/SKILL.md}"; } ] ]);
   # The `containers` check's fake Pi script: every Run builds an image and brings a compose stack up (./boot-test/containers-pi.sh), waits while /run/hold exists, and answers once more.
@@ -150,15 +184,17 @@ let
     { bash = "echo web=$(curl -s -m 3 http://127.0.0.1:8080/)"; }
   ] ]);
   # `net` adds those two machines (and blocks the second from the Runs); `header` is Python that runs before the prelude;
-  # `only` keeps just those Agents; `pi` is the fake Pi script; `timeout` is the Run timeout of the Agent `timer`, in seconds; `workspacesMiB` sizes the Workspaces volume.
-  mk = name: { net ? false, header ? (_: ""), only ? null, pi ? script net, timeout ? 20, workspacesMiB ? 1024 }: pkgs.testers.runNixOSTest {
+  # `only` keeps just those Agents; `pi` is the fake Pi script; `timeout` is the Run timeout of the Agent `timer`, in seconds; `workspacesMiB` sizes the Workspaces volume;
+  # `memoryMiB` is the node's RAM (the default is the test driver's); `extra` is more NixOS config for the node.
+  mk = name: { net ? false, header ? (_: ""), only ? null, pi ? script net, timeout ? 20, workspacesMiB ? 1024, memoryMiB ? null, extra ? { } }: pkgs.testers.runNixOSTest {
     name = "ferro-${name}";
     nodes = lib.optionalAttrs net {
       outside = webNode "hello-internet";
       fakehost = webNode "hello-host";
     } // {
       ferro = { nodes, ... }: {
-        imports = [ self.nixosModules.guest ];
+        imports = [ self.nixosModules.guest extra ];
+        virtualisation.memorySize = lib.mkIf (memoryMiB != null) memoryMiB;
         ferromancer.runBlockedAddresses = lib.optional net nodes.fakehost.networking.primaryIPAddress;
         # What the virtiofs share looks like in the guest: sops-style root-owned 0400 files.
         systemd.tmpfiles.rules = [
@@ -257,6 +293,18 @@ in
       { bash = "sh ${./boot-test/workspaces-pi.sh} ${pkgs.pkgsStatic.busybox}"; }
       { bash = "while [ -e /run/hold ]; do sleep 1; done"; }
     ] ]);
+  };
+  # Nix and devenv in a Run, offline: the daemon, the shared store, the substituters, reuse by a second Run, and the GC with a Run alive.
+  nix = mk "nix" {
+    net = true;
+    memoryMiB = 3072; # devenv evaluates nixpkgs
+    pi = pkgs.writeText "fake-pi-nix.json" (builtins.toJSON [ [ { bash = "sh ${./boot-test/nix-pi.sh} ${nixSample}"; } ] ]);
+    header = nodes: ''
+      outside_ip = "${nodes.outside.networking.primaryIPAddress}"
+      outside.wait_for_unit("http.service")
+      fakehost.wait_for_unit("http.service")
+    '';
+    extra = { environment.systemPackages = [ pkgs.jq ]; environment.etc."ferro-nix-inputs".text = lib.concatMapStringsSep "\n" toString devenvInputs; };
   };
   # Recovery after the backend stops under live Runs (restart, SIGKILL): interrupted Runs, their units and Claims, the comment, Chat Runs, and `ferro-run start` never reusing a pool user under a live unit.
   recovery = mk "recovery" { };

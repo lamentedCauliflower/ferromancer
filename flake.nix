@@ -45,7 +45,7 @@
 
       packages.${system}.default = pkgs.callPackage ./nix/package.nix { };
 
-      # boot, runs, sweep, review, rework-cap, web, chat, chat-questions, flow, containers, workspaces and recovery: the VM test, split into themed checks (nix/boot-test.nix).
+      # boot, runs, sweep, review, rework-cap, web, chat, chat-questions, flow, containers, workspaces, nix and recovery: the VM test, split into themed checks (nix/boot-test.nix).
       checks.${system} = import ./nix/boot-test.nix { inherit self pkgs; } // {
         # Builds the real microVM runner from a host config with the required options only.
         runner = host.config.microvm.vms.ferro.config.config.microvm.declaredRunner;
@@ -122,9 +122,10 @@
             test "$(ls ${b.plan}/skills)" = to-tickets
             test "$(ls ${b.dev}/skills)" = "$(printf '%s\n' implement tdd)"
             test "$(ls ${b.rev}/skills)" = code-review
-            # The implementer's skill uses devenv by default (ticket 49; devenv itself is ticket 21's).
+            # The implementer's skill uses devenv by default (ticket 49) and keeps devenv files it adds itself out of commits (ticket 21).
             grep -qF 'devenv shell --' ${./nix/skills/implement/SKILL.md}
             grep -qF 'devenv test' ${./nix/skills/implement/SKILL.md}
+            grep -qF '.git/info/exclude' ${./nix/skills/implement/SKILL.md}
             ! grep -rniE '\bgh\b|github|\.scratch|linear|sub-?agents?|skill tool|slash command|AskUserQuestion' ${./nix/skills}
             # The reviewer's own bundle (skills and prompt, following the store links) names no GitHub tooling, and its skill reviews and merges with gt.
             ! grep -RniE '\bgh\b|github|\.scratch' ${b.rev}/skills ${b.rev}/APPEND_SYSTEM.md
@@ -182,13 +183,15 @@
           assert lib.assertMsg (host.config.microvm.vms.ferro.config.config.ferromancer.pi.command == [ "${pkgs.pi-coding-agent}/bin/pi" "--mode" "rpc" "--no-session" ])
             "the guest's default Pi command is not the pinned Pi in RPC mode with --no-session";
           pkgs.runCommand "pi-pin" { } "touch $out";
-        # The qemu user-mode gateway (which it forwards to the host's loopback) is dropped for the pool users, by uid.
+        # The qemu user-mode gateway (which it forwards to the host's loopback) is dropped for the pool users, by uid, and for the Nix build users.
         run-firewall =
           let
             guest = host.config.microvm.vms.ferro.config.config;
             rules = guest.networking.nftables.tables.ferro-runs.content;
           in
           assert lib.hasInfix "meta skuid { pool1, pool2, pool3, pool4 } ip daddr { 10.0.2.2 } drop" rules;
+          # The Nix build users (a Run's fixed-output builds share the guest's network namespace) get neither its services nor the gateway.
+          assert lib.hasInfix "meta skgid nixbld fib daddr type local drop" rules && lib.hasInfix "meta skgid nixbld ip daddr { 10.0.2.2 } drop" rules;
           pkgs.runCommand "run-firewall" { } "touch $out";
         # Secrets reach the guest through a read-only share of a root-only copy of the declared files
         # and systemd credentials, never the store, and never the rest of the host's secrets directory.

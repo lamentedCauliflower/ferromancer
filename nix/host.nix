@@ -108,6 +108,11 @@ in
       default = 40;
       description = "Size in GiB of the Workspaces volume (sparse: it takes disk only as it fills), shared by every running Run's Workspace (clones, build output, container images). When it is full only Runs fail, never Gitea or Postgres. Both volume sizes apply only when the image is created.";
     };
+    vm.nixStoreSize = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 20;
+      description = "Size in GiB of the Nix store volume (sparse: it takes disk only as it fills): the writable layer over the guest's read-only store, which Runs fill with what they build and download (shared by all of them) and the weekly GC trims. Of its own, so that a Run that fills it never reaches Postgres or Gitea. Applies only when the image is created.";
+    };
     vm.chatIdleSeconds = lib.mkOption {
       type = lib.types.ints.positive;
       default = 15 * 60;
@@ -121,7 +126,7 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    microvm.vms.ferro.config = {
+    microvm.vms.ferro.config = { config, pkgs, ... }: {
       imports = [ self.nixosModules.guest ];
       ferromancer.package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
       ferromancer = {
@@ -142,6 +147,9 @@ in
         interfaces = [{ type = "user"; id = "ferro"; mac = "02:00:00:00:00:01"; }];
         forwardPorts = [{ host.port = cfg.port; guest.port = 80; }];
         # Only these volumes survive a VM restart; the rest of the guest is tmpfs.
+        # The guest's /nix/store is read-only (its own closure, in the store disk, never the host's store) under a writable overlay
+        # on a volume of its own (ticket 21): what Runs build and download. The Nix database is kept beside it, below.
+        writableStoreOverlay = "/nix/.rw-store";
         shares = [{
           proto = "virtiofs";
           tag = "secrets";
@@ -157,7 +165,27 @@ in
           image = "workspaces.img"; # its own disk: a Run that fills it never reaches Postgres or Gitea
           mountPoint = "/state/workspaces";
           size = cfg.vm.workspacesSize * 1024;
+        } {
+          # Named after the nixpkgs it was filled under: paths in it can depend on ones in the guest's own closure, which a
+          # nixpkgs update removes, so an update starts a fresh cache (the old image is the Operator's to delete).
+          image = "nix-store-${lib.substring 11 8 (builtins.unsafeDiscardStringContext "${pkgs.path}")}.img";
+          mountPoint = "/nix/.rw-store";
+          size = cfg.vm.nixStoreSize * 1024;
         }];
+      };
+      # The database goes with the overlay, or after a restart the paths in it would be unknown: microvm.nix keeps it in RAM and
+      # loads the guest's own closure into it at boot. Once the volume is up, point it there (before anything uses Nix) and load the closure again.
+      systemd.services.ferromancer-nix-db = {
+        wantedBy = [ "nix-daemon.service" "nix-gc.service" ];
+        before = [ "nix-daemon.service" "nix-gc.service" ];
+        path = [ config.nix.package ];
+        serviceConfig = { Type = "oneshot"; RemainAfterExit = true; };
+        script = ''
+          mkdir -p /nix/.rw-store/db
+          [ -L /nix/var/nix/db ] || rm -rf /nix/var/nix/db
+          ln -sfn /nix/.rw-store/db /nix/var/nix/db
+          if [[ "$(cat /proc/cmdline)" =~ regInfo=([^ ]*) ]]; then nix-store --load-db < "''${BASH_REMATCH[1]}"; fi
+        '';
       };
     };
 

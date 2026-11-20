@@ -236,7 +236,7 @@ let
             -p "LoadCredential=provider-key:$keyfile" "''${web[@]}" \
             -p "RuntimeMaxSec=$timeout" -p KillMode=control-group -p TimeoutStopSec=5 \
             -p PrivateTmp=yes -p PrivateIPC=yes -p TemporaryFileSystem=/dev/shm:mode=1777 \
-            -E "HOME=$ws/home" -E "FERRO_CONTAINERS=$ws/containers" -E "XDG_RUNTIME_DIR=/run/$user" -E PATH=/run/wrappers/bin:/run/current-system/sw/bin \
+            -E "HOME=$ws/home" -E "FERRO_CONTAINERS=$ws/containers" -E "XDG_RUNTIME_DIR=/run/$user" -E PATH=/run/wrappers/bin:/run/current-system/sw/bin -E NIX_REMOTE=daemon \
             -E "PI_CODING_AGENT_DIR=/run/$user/pi-agent" -E PI_TELEMETRY=0 -E PI_OFFLINE=1 -E PI_SKIP_VERSION_CHECK=1 \
             -- ${withBundle} "$bundle" ${runNs} "''${args[@]}" ;;
         *) exit 64 ;;
@@ -337,7 +337,21 @@ in
 
     # Rootless Podman for the pool users (ticket 20): the build with ticket 60's fix, `docker` as its alias, compose as `docker-compose`.
     virtualisation.podman = { enable = true; dockerCompat = true; package = import ./podman.nix pkgs.podman; };
-    environment.systemPackages = [ pkgs.docker-compose pkgs.passt (pkgs.callPackage ./gitea-cli.nix { }) ]; # `gt` for the Agents (ticket 89); the gitea-cli package, so never nixpkgs' USB `gt`
+    environment.systemPackages = [ pkgs.docker-compose pkgs.passt pkgs.devenv (pkgs.callPackage ./gitea-cli.nix { }) ]; # `gt` for the Agents (ticket 89); the gitea-cli package, so never nixpkgs' USB `gt`. devenv and nix (always there) for the Runs (ticket 21)
+
+    # Nix for the Runs (ticket 21). A Run is an unprivileged user on the guest's own nix-daemon (NIX_REMOTE=daemon, ferro-run) and
+    # never a trusted one, so it cannot set sandbox, substituters or keys itself: the daemon-wide ones below are all it gets.
+    # cache.nixos.org is NixOS's default; devenv's cache is added here, where devenv's own request for it (a client setting) would be ignored.
+    nix.settings = {
+      sandbox = true; # builds a Run asks for run as nixbld users in the daemon's sandbox
+      experimental-features = [ "nix-command" "flakes" ];
+      substituters = [ "https://devenv.cachix.org" ];
+      trusted-public-keys = [ "devenv.cachix.org-1:w1cLUi8dv3hnoSPGAuibQv+f9TZLr6cv/Hm9XgU50cw=" ];
+    };
+    # What no Run roots (its `result` and `.devenv/gc` links go with its Workspace) is collected, so the caches live at most a week;
+    # what a live Run holds is safe: its links are indirect roots the root GC follows into the Workspace, and the processes it runs
+    # are runtime roots (/proc).
+    nix.gc = { automatic = true; dates = "weekly"; options = "--delete-older-than 14d"; };
 
     programs.git.enable = true; # Task Runs clone their repo (seeded by the supervisor) and Agents use git
     # Gitea hands out clone URLs under its root URL, which a Run cannot reach: git (clone, fetch, push) goes to Gitea on the Run's
@@ -465,15 +479,21 @@ in
       family = "inet";
       content = let
         pool = "meta skuid { ${lib.concatStringsSep ", " poolUsers} }";
+        # A Run can have the daemon build a fixed-output derivation, which runs as a nixbld user in the guest's own network namespace
+        # (no sandbox netns, so it would reach the backend, Gitea and the gateway as the guest): the build users get no local address at all.
+        build = "meta skgid nixbld";
         v6 = lib.partition (lib.hasInfix ":") cfg.runBlockedAddresses;
-        drop = family: addrs: lib.optionalString (addrs != [ ]) "${pool} ${family} daddr { ${lib.concatStringsSep ", " addrs} } drop";
+        drop = who: family: addrs: lib.optionalString (addrs != [ ]) "${who} ${family} daddr { ${lib.concatStringsSep ", " addrs} } drop";
       in ''
         chain output {
           type filter hook output priority 0; policy accept;
           ${pool} fib daddr type local ip daddr != 127.0.0.0/8 drop
           ${pool} fib daddr type local ip6 daddr != ::1 drop
-          ${drop "ip" v6.wrong}
-          ${drop "ip6" v6.right}
+          ${build} fib daddr type local drop
+          ${drop pool "ip" v6.wrong}
+          ${drop pool "ip6" v6.right}
+          ${drop build "ip" v6.wrong}
+          ${drop build "ip6" v6.right}
         }
       '';
     };

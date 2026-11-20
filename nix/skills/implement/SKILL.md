@@ -38,9 +38,11 @@ Done when it prints at least one login.
 
 ## 3. Environment
 
-Use devenv by default. With a `devenv.nix` in the repository, run every command in its environment, `devenv shell -- <command>`. Without one, and when the project needs a toolchain that is not on `PATH`, run `devenv init`, put the toolchain in `devenv.nix`, and commit it on its own so the pull request shows it.
+`devenv` and `nix` are on `PATH`, and what a Run builds or downloads is cached for the next Run. With a `devenv.nix` in the repository, run every command in its environment, `devenv shell -- <command>`.
 
-Devenv is not yet available in every Ferro: when `command -v devenv` finds nothing, use what is on `PATH` and say so in the pull request description.
+Without one, use the repository's own tooling (its README, lockfile, scripts and CI configuration) with what is on `PATH`. Only when the project needs a toolchain that is not there, set up a devenv of your own for this Workspace, and keep it out of the pull request: run `devenv init`, undo what it did to `.gitignore` (`git checkout -- .gitignore`, or delete the file if it was not tracked), put `devenv.nix`, `devenv.yaml`, `devenv.lock`, `.devenv*` and `.envrc` in `.git/info/exclude` (never in a tracked file), and write the toolchain in `devenv.nix`. Adding devenv to the repository is a decision for the ticket: commit devenv files only when the ticket asks for it, and then on their own. Before each commit, check `git status` for `devenv.*`, `.devenv`, `.envrc` and `.gitignore`, and leave them out unless the ticket asked for them.
+
+Every Run on the Ferro shares one Nix store, and its paths are readable by every other Run. Never put a secret in it: nothing from the environment, a key file or a token into `nix store add`, `builtins.path`, a derivation or a devenv `env`.
 
 ## 4. Build test-first
 
