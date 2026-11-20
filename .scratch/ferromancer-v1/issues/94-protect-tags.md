@@ -9,3 +9,4 @@
 - [ ] Every protected repo, the Config Mirror included, has a tag protection rule for `*` allowing only the Operator
 - [ ] A VM test: an Agent's tag push and tag deletion are refused; the Operator's succeeds
 - [ ] The rule isn't rewritten when it already matches (no change on restart)
+- [ ] Fix the `runs` check flake seen in ticket 96: `gt schema | grep -q ...` exits 141 (SIGPIPE: `grep -q` closes the pipe early under `pipefail`); capture the output first or drop `-q` (found reviewing ticket 96)
