@@ -99,9 +99,11 @@ pub(crate) fn parse(session: &str) -> (Vec<Item>, Option<(u64, f64)>) {
     parse_with(session, |_, _, _| {})
 }
 
-/// `parse`, also telling `changed(line, index, item)` which 1-based line created or completed the item at `index`.
+/// `parse`, also telling `changed(line, index, item)` which 1-based line created or changed the item at `index`; an
+/// assistant message that is still arriving is one item, changed (with its text so far) by every text delta.
 fn parse_with(session: &str, mut changed: impl FnMut(usize, usize, &Item)) -> (Vec<Item>, Option<(u64, f64)>) {
-    let (mut items, mut calls, mut usage) = (Vec::new(), HashMap::new(), None);
+    // `partial` is the assistant message still arriving: its text grows with each delta and its end replaces it.
+    let (mut items, mut calls, mut usage, mut partial) = (Vec::new(), HashMap::new(), None, None::<usize>);
     for (line, record) in session.lines().enumerate().filter_map(|(n, l)| Some((n + 1, serde_json::from_str::<Record>(l).ok()?))) {
         let before = items.len();
         let mut touched = None;
@@ -119,10 +121,25 @@ fn parse_with(session: &str, mut changed: impl FnMut(usize, usize, &Item)) -> (V
                     Value::Array(blocks) => blocks.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n"),
                     _ => String::new(),
                 };
+                let open = if role == "assistant" { partial.take() } else { None };
                 if (role == "user" || role == "assistant") && !text.is_empty() {
-                    items.push(Item::Message { role: role.into(), text });
-                    touched = Some(before);
+                    let message = Item::Message { role: role.into(), text };
+                    match open {
+                        Some(at) => items[at] = message,
+                        None => items.push(message),
+                    }
+                    touched = Some(open.unwrap_or(before));
                 }
+            }
+            Record::MessageUpdate { assistant_message_event: e, .. } if e["type"] == "text_delta" => {
+                let delta = e["delta"].as_str().unwrap_or("");
+                if let Some(Item::Message { text, .. }) = partial.and_then(|i| items.get_mut(i)) {
+                    text.push_str(delta);
+                } else {
+                    partial = Some(before);
+                    items.push(Item::Message { role: "assistant".into(), text: delta.into() });
+                }
+                touched = partial;
             }
             Record::ToolExecutionStart { tool_call_id, tool_name, args } => {
                 calls.insert(tool_call_id.clone(), items.len());
@@ -187,6 +204,7 @@ fn since(session: &str, after: usize) -> Vec<(usize, usize, Item)> {
 
 /// SSE: one `item` event per change to the transcript (`{index, item}`, id = the session file's line number, so a
 /// client upserts by index and a reconnect with `Last-Event-ID` repeats nothing), then `end` once the Run is over.
+/// ponytail: a replay from the start sends every text delta's snapshot, so a long reply costs quadratic bytes; send only each index's last change per batch if that hurts.
 /// ponytail: polls the file every 250ms and reparses it when it grew; tail from an offset or broadcast from the supervisor when Runs get long.
 pub async fn events(State(db): State<PgPool>, Path(id): Path<i64>, headers: HeaderMap) -> Result<impl IntoResponse, (StatusCode, String)> {
     let mut after: usize = headers.get("last-event-id").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -252,6 +270,22 @@ mod tests {
         let (tokens, cost) = usage.unwrap();
         assert_eq!((tokens, (cost * 1000.0).round()), (30, 2.0));
         assert_eq!(parse("{\"type\":\"agent_end\"}").1, None);
+    }
+
+    #[test]
+    fn text_deltas_grow_one_message_which_its_end_replaces() {
+        let session = [
+            r#"{"type":"message_update","usage":{},"assistantMessageEvent":{"type":"thinking_delta","delta":"hm"}}"#,
+            r#"{"type":"message_update","usage":{},"assistantMessageEvent":{"type":"text_delta","delta":"Hel"}}"#,
+            r#"{"type":"message_update","usage":{},"assistantMessageEvent":{"type":"text_delta","delta":"lo"}}"#,
+        ]
+        .join("\n");
+        let text = |items: Vec<Item>| items.into_iter().map(|i| match i { Item::Message { text, .. } => text, _ => String::new() }).collect::<Vec<_>>();
+        assert_eq!(text(parse(&session).0), ["Hello"]);
+        let seen: Vec<_> = since(&format!("{session}\n"), 0).into_iter().map(|(l, i, item)| (l, i, text(vec![item])[0].clone())).collect();
+        assert_eq!(seen, [(2, 0, "Hel".into()), (3, 0, "Hello".into())], "each delta is a snapshot of the same item");
+        let done = format!("{session}\n{}", r#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Hello!"}]}}"#);
+        assert_eq!(text(parse(&done).0), ["Hello!"], "the end replaces the partial one, not a second message");
     }
 
     #[test]

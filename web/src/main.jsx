@@ -10,6 +10,8 @@ import { Table } from "@astryxdesign/core/Table";
 import { Banner } from "@astryxdesign/core/Banner";
 import { CodeBlock } from "@astryxdesign/core/CodeBlock";
 import { Collapsible } from "@astryxdesign/core/Collapsible";
+import { ChatComposer, ChatLayout, ChatMessage, ChatMessageBubble, ChatMessageList, ChatToolCalls } from "@astryxdesign/core/Chat";
+import { Markdown } from "@astryxdesign/core/Markdown";
 import { Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { Timestamp } from "@astryxdesign/core/Timestamp";
@@ -29,13 +31,17 @@ function useRoute() {
   return path;
 }
 
+const navigate = (to) => {
+  history.pushState(null, "", to);
+  dispatchEvent(new PopStateEvent("popstate"));
+};
+
 // A link that stays in the SPA unless the browser wants it elsewhere (new tab, etc.).
 function Nav({ to, children }) {
   const go = (e) => {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return;
     e.preventDefault();
-    history.pushState(null, "", to);
-    dispatchEvent(new PopStateEvent("popstate"));
+    navigate(to);
   };
   return <Link href={to} onClick={go}>{children}</Link>;
 }
@@ -241,6 +247,93 @@ function RunDetail({ id }) {
   );
 }
 
+const failure = (r) => r.text().then((t) => Promise.reject(new Error(`${r.status} ${t}`)));
+
+// Only chatable Agents are offered; starting a Conversation opens it.
+function ChatStart() {
+  const [agents, setAgents] = useState([]);
+  const [error, setError] = useState(null);
+  useEffect(() => {
+    fetch("/api/agents").then((r) => (r.ok ? r.json() : failure(r))).then((as) => setAgents(as.filter((a) => a.chatable)), (e) => setError(e.message));
+  }, []);
+  const start = (agent) =>
+    fetch("/api/conversations", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ agent }) })
+      .then((r) => (r.ok ? r.json() : failure(r)))
+      .then((c) => navigate(`/chat/${c.id}`), (e) => setError(e.message));
+  const chatColumns = [
+    { key: "name", header: "Agent", renderCell: (a) => <Nav to={`/agents/${a.name}`}>{a.name}</Nav> },
+    { key: "description", header: "Description" },
+    { key: "health", header: "Health", renderCell: (a) => <Health agent={a} /> },
+    { key: "chat", header: "", renderCell: (a) => <Button label="New Conversation" onClick={() => start(a.name)} /> },
+  ];
+  return (
+    <VStack gap={4} padding={4}>
+      <Heading level={1}>Chat</Heading>
+      {error && <Banner status="error" title={`Could not start a Conversation: ${error}`} />}
+      <Table data={agents} columns={chatColumns} idKey="name" />
+    </VStack>
+  );
+}
+
+// One entry of a Chat Run's transcript: the Operator's message, the Agent's (Markdown, as it arrives), or a tool call with its status.
+function ChatItem({ item }) {
+  if (item.type === "message") {
+    const user = item.role === "user";
+    return (
+      <ChatMessage sender={user ? "user" : "assistant"}>
+        <ChatMessageBubble variant={user ? "filled" : "ghost"}>{user ? item.text : <Markdown>{item.text}</Markdown>}</ChatMessageBubble>
+      </ChatMessage>
+    );
+  }
+  const call = {
+    key: item.id,
+    name: item.name,
+    target: item.args?.command ?? JSON.stringify(item.args),
+    status: item.result == null ? "running" : item.is_error ? "error" : "complete",
+    resultDetail: item.result != null && <CodeBlock code={item.result} title="Result" />,
+  };
+  return (
+    <ChatMessage sender="assistant">
+      <ChatMessageBubble variant="ghost"><ChatToolCalls calls={[call]} /></ChatMessageBubble>
+    </ChatMessage>
+  );
+}
+
+// The reply streams from the Chat Run's events (the Run page's stream): each message goes to the Run, which stays up between
+// them, so the stream is opened once per Run. This page shows every Run it has seen the Conversation use, since it was opened;
+// the history of earlier ones is ticket 54's.
+function Conversation({ id }) {
+  const [run, setRun] = useState(null);
+  const [turns, setTurns] = useState({}); // Run id to its transcript
+  const [error, setError] = useState(null);
+  useEffect(() => {
+    if (run == null) return;
+    const es = new EventSource(`/api/runs/${run}/events`);
+    es.addEventListener("item", (e) => {
+      const { index, item } = JSON.parse(e.data);
+      setTurns((ts) => ({ ...ts, [run]: Object.assign([...(ts[run] ?? [])], { [index]: item }) }));
+    });
+    es.addEventListener("end", () => es.close());
+    return () => es.close();
+  }, [run]);
+  const send = (text) =>
+    fetch(`/api/conversations/${id}/messages`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) })
+      .then((r) => (r.ok ? r.json() : failure(r)))
+      .then((m) => (setError(null), setRun(m.run)), (e) => setError(e.message));
+  return (
+    <VStack gap={2} padding={4}>
+      <Heading level={1}>Conversation #{id}</Heading>
+      <Nav to="/chat">All chatable Agents</Nav>
+      {error && <Banner status="error" title={`Could not send: ${error}`} />}
+      <ChatLayout composer={<ChatComposer onSubmit={send} />}>
+        <ChatMessageList>
+          {Object.values(turns).flatMap((items) => items).map((item, i) => <ChatItem key={i} item={item} />)}
+        </ChatMessageList>
+      </ChatLayout>
+    </VStack>
+  );
+}
+
 // Ends this Ferro's session only; Gitea has its own, so its sign-out is offered after.
 function SignedOut() {
   return (
@@ -257,6 +350,7 @@ function App() {
   const [out, setOut] = useState(false);
   const run = path.match(/^\/runs\/(\d+)\/?$/);
   const agent = path.match(/^\/agents\/([^/]+)\/?$/);
+  const chat = path.match(/^\/chat\/(\d+)\/?$/);
   const signOut = () => fetch("/auth/logout", { method: "POST" }).then((r) => r.ok && setOut(true));
   return (
     <Theme theme={neutralTheme}>
@@ -265,10 +359,10 @@ function App() {
       ) : (
         <>
           <HStack padding={4} justify="between">
-            <HStack gap={4}><Nav to="/">Runs</Nav><Nav to="/agents">Agents</Nav></HStack>
+            <HStack gap={4}><Nav to="/">Runs</Nav><Nav to="/agents">Agents</Nav><Nav to="/chat">Chat</Nav></HStack>
             <Button label="Sign out" onClick={signOut} />
           </HStack>
-          {run ? <RunDetail id={run[1]} /> : agent ? <AgentDetail name={decodeURIComponent(agent[1])} /> : /^\/agents\/?$/.test(path) ? <AgentList /> : <RunList />}
+          {run ? <RunDetail id={run[1]} /> : chat ? <Conversation key={chat[1]} id={chat[1]} /> : /^\/chat\/?$/.test(path) ? <ChatStart /> : agent ? <AgentDetail name={decodeURIComponent(agent[1])} /> : /^\/agents\/?$/.test(path) ? <AgentList /> : <RunList />}
         </>
       )}
     </Theme>

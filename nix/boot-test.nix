@@ -883,6 +883,7 @@ pkgs.testers.runNixOSTest {
     # Chat: only a chatable Agent (boss; dev is not) takes a Conversation. Its Chat Run resumes the Conversation's Pi session file,
     # which lives on the state volume and is the pool user's only while the Run lasts. The fake Pi (given `--session`) appends each
     # prompt to it and runs a message starting with "$ " as a shell command, so the Run's output shows the session and the Workspace.
+    # A message is answered with the Run's id at once (202); `ask` then waits until Pi has settled that message and reads the reply from the Run's file.
     def chat_post(path, body):
         out = ferro.succeed(f"curl -s -b /tmp/op2 -H 'Origin: {ui}' -H 'Content-Type: application/json' -w '\\n%{{http_code}}' {ui}{path} -d {shlex.quote(json.dumps(body))}")
         text, status = out.rsplit("\n", 1)
@@ -897,10 +898,20 @@ pkgs.testers.runNixOSTest {
     cid = conv["id"]
     assert status == 201 and conv == {"id": cid, "agent": "boss"}, conv
     cdir = f"/state/ferromancer/conversations/{cid}"
-    ask = lambda c, text: chat_post(f"/api/conversations/{c}/messages", {"text": text})
+    settled = {}
+    def ask(c, text):
+        status, m = chat_post(f"/api/conversations/{c}/messages", {"text": text})
+        if status != 202:
+            return status, m
+        run = m["run"]
+        assert list(m) == ["run"], m
+        settled[run] = settled.get(run, 0) + 1
+        ferro.wait_until_succeeds(f"test $(grep -c agent_settled /state/ferromancer/runs/{run}.jsonl) -ge {settled[run]}")
+        said = [b["text"] for e in map(json.loads, ferro.succeed(f"cat /state/ferromancer/runs/{run}.jsonl").splitlines()) if e["type"] == "message_end" and e["message"]["role"] == "assistant" for b in e["message"]["content"] if b["type"] == "text"]
+        return status, {"run": run, "reply": said[-1]}
     status, m1 = ask(cid, "hello")
     run1 = m1["run"]
-    assert status == 200 and m1["reply"] == "you said: hello", m1
+    assert status == 202 and m1["reply"] == "you said: hello", m1
     ws1 = ferro.succeed(f"{psql} \"select state || ',' || trigger || ',' || conversation || ',' || agent from runs where id = {run1}\"").strip().split(",")
     assert ws1 == ["running", "chat", str(cid), "boss"], ws1
     user1 = ferro.succeed(f"{psql} \"select workspace_user from runs where id = {run1}\"").strip()
@@ -908,11 +919,11 @@ pkgs.testers.runNixOSTest {
     assert ferro.succeed(f"stat -c %U {cdir} {cdir}/session.jsonl").split() == [user1, user1]  # the Run's user owns it while it lasts
     # A second message goes to the same Run and continues the same session file; the Workspace is at a fixed path.
     status, m2 = ask(cid, "$ echo lines=$(wc -l < /conversation/session.jsonl) cwd=$PWD; touch ~/leftover")
-    assert status == 200 and m2["run"] == run1 and m2["reply"] == "done", m2
+    assert status == 202 and m2["run"] == run1 and m2["reply"] == "done", m2
     assert tool_out(run1)[-1] == "lines=2 cwd=/workspace\n", tool_out(run1)
     # It acts in Gitea as the Agent: a boss (an owner) creates a repo in the org.
     gitea_cmd = r"""h="Authorization: token $(sed 's|^[^:]*://[^:]*:\([^@]*\)@.*|\1|' ~/.git-credentials)"; curl -s -H "$h" http://127.0.0.1:3000/api/v1/user | grep -o '"login":"[a-z]*"'; curl -s -o /dev/null -w "repo=%{http_code}" -H "$h" -H "Content-Type: application/json" http://127.0.0.1:3000/api/v1/orgs/ferro/repos -d '{"name":"chatrepo"}'"""
-    assert ask(cid, "$ " + gitea_cmd)[0] == 200
+    assert ask(cid, "$ " + gitea_cmd)[0] == 202
     out = tool_out(run1)[-1]
     assert '"login":"boss"' in out and out.endswith("repo=201"), out
     ferro.succeed(f"curl -sf -u op:hunter2hunter2 {gitea}/repos/ferro/chatrepo")
@@ -925,7 +936,7 @@ pkgs.testers.runNixOSTest {
     cid2 = chat_post("/api/conversations", {"agent": "boss"})[1]["id"]
     status, m = ask(cid2, f"$ echo lines=$(wc -l < /conversation/session.jsonl); cat {cdir}/session.jsonl 2>&1; ls /state/ferromancer 2>&1; ls /conversation")
     out = tool_out(m["run"])[-1]
-    assert status == 200 and m["run"] != run1 and "lines=1\n" in out and out.count("Permission denied") == 2 and out.endswith("session.jsonl\n") and "hello" not in out, out
+    assert status == 202 and m["run"] != run1 and "lines=1\n" in out and out.count("Permission denied") == 2 and out.endswith("session.jsonl\n") and "hello" not in out, out
     assert ferro.succeed(f"{psql} \"select workspace_user from runs where id = {m['run']}\"").strip() == other
     # The Run ends (its unit is stopped here, as the idle timeout would): the directory goes back to the backend, and the next
     # message starts a new Run in a fresh Workspace that resumes the same session file.
@@ -933,7 +944,7 @@ pkgs.testers.runNixOSTest {
     ferro.wait_until_succeeds(f"{psql} \"select state from runs where id = {run1}\" | grep -qx failed")
     assert ferro.succeed(f"stat -c %U {cdir} {cdir}/session.jsonl").split() == ["ferromancer"] * 2
     status, m4 = ask(cid, "$ echo lines=$(wc -l < /conversation/session.jsonl) cwd=$PWD $([ -e ~/leftover ] && echo leftover || echo clean)")
-    assert status == 200 and m4["run"] != run1, m4
+    assert status == 202 and m4["run"] != run1, m4
     assert tool_out(m4["run"])[-1] == "lines=4 cwd=/workspace clean\n", tool_out(m4["run"])
     for r in (m4["run"], m["run"]):
         ferro.succeed(f"systemctl stop ferro-run-{r}.service")
@@ -941,6 +952,31 @@ pkgs.testers.runNixOSTest {
     ferro.wait_until_fails("pgrep fake-pi")
     ferro.succeed(f"{psql} 'select count(*) from runs where conversation is not null' | grep -qx 3")
     ferro.succeed(f"{psql} 'select count(*) from claims' | grep -qx 0")
+
+    # Streaming: only chatable Agents are offered (the UI filters /api/agents on `chatable`). A message is answered at once and
+    # the reply streams from the Run's events, through nginx as the UI reads it: a tool call first running, then finished, and
+    # the reply growing word by word, a second message to the same Run arriving on the same stream.
+    assert [a["name"] for a in get("") if a["chatable"]] == ["boss"]
+    cid3 = chat_post("/api/conversations", {"agent": "boss"})[1]["id"]
+    status, m = chat_post(f"/api/conversations/{cid3}/messages", {"text": "$ sleep 5; echo streamed"})
+    assert status == 202 and list(m) == ["run"], m
+    r3 = m["run"]
+    ferro.succeed(f"(curl -sN -m 120 -b /tmp/op2 {ui}/api/runs/{r3}/events > /tmp/sse &)")
+    ferro.wait_until_succeeds("grep -q '\"result\":\"streamed' /tmp/sse && grep -q '\"text\":\"done\"' /tmp/sse")
+    assert chat_post(f"/api/conversations/{cid3}/messages", {"text": "hello streaming world"}) == (202, {"run": r3})
+    ferro.wait_until_succeeds("grep -q '\"text\":\"you said: hello streaming world\"' /tmp/sse")
+    ferro.succeed(f"systemctl stop ferro-run-{r3}.service")
+    ferro.wait_until_succeeds("grep -q 'event: end' /tmp/sse")
+    items = lambda sse: [json.loads(l[5:]) for l in sse.splitlines() if l.startswith("data: {")]
+    live = items(ferro.succeed("cat /tmp/sse"))
+    calls = [e["item"] for e in live if e["item"]["type"] == "tool_call"]
+    assert [(c["name"], c["args"], c["result"], c["is_error"]) for c in calls] == [("bash", {"command": "sleep 5; echo streamed"}, None, False), ("bash", {"command": "sleep 5; echo streamed"}, "streamed\n", False)], calls
+    # A replay of the whole Run is what a late subscriber gets: every snapshot of the growing reply, then the finished message.
+    replay = items(ferro.succeed(f"curl -sN -m 30 -b /tmp/op2 {ui}/api/runs/{r3}/events"))
+    reply = [e["item"]["text"] for e in replay if e["item"]["type"] == "message" and e["item"]["role"] == "assistant" and e["item"]["text"].startswith("you ")]
+    assert reply[0] == "you " and reply[-1] == "you said: hello streaming world" and len(reply) == 6 and all(b.startswith(a) for a, b in zip(reply, reply[1:])), reply
+    assert [e["item"]["text"] for e in replay if e["item"]["type"] == "message" and e["item"]["role"] == "user"] == ["$ sleep 5; echo streamed", "hello streaming world"]
+    ferro.wait_until_succeeds(f"{psql} \"select state from runs where id = {r3}\" | grep -qx failed")
 
     # The backend's user has no systemd rights of its own: not as root, another system user or no user, not under
     # another unit name, and it cannot touch gitea, postgresql or nginx. Its one way in is the ferro-run helper.

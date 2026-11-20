@@ -1,5 +1,5 @@
 //! `POST /api/conversations {agent}`: a new Conversation with a chatable Agent.
-//! `POST /api/conversations/{id}/messages {text}`: posts a message to its Chat Run (started, resuming the session, when none is live) and returns the reply with the Run's id.
+//! `POST /api/conversations/{id}/messages {text}`: posts a message to its Chat Run (started, resuming the session, when none is live) and returns the Run's id at once (202); the reply streams from `/api/runs/{id}/events`.
 use crate::{provision::Config, supervisor::Supervisor};
 use axum::{extract::{Path, State}, http::StatusCode, routing::post, Json, Router};
 use serde::Deserialize;
@@ -60,12 +60,12 @@ struct Message {
     text: String,
 }
 
-async fn message(State(s): State<Chats>, Path(id): Path<i64>, Json(req): Json<Message>) -> Result<Json<Value>, Failure> {
+async fn message(State(s): State<Chats>, Path(id): Path<i64>, Json(req): Json<Message>) -> Result<(StatusCode, Json<Value>), Failure> {
     let agent: String = sqlx::query_scalar("select agent from conversations where id = $1").bind(id).fetch_optional(&s.db).await.map_err(ise)?
         .ok_or((StatusCode::NOT_FOUND, format!("no Conversation {id}")))?;
     check(&s, &agent).await?;
     match s.supervisor.chat(id, &agent, req.text, &s.gitea).await.map_err(ise)? {
-        Some((run, reply)) => Ok(Json(json!({ "run": run, "reply": reply }))),
+        Some(run) => Ok((StatusCode::ACCEPTED, Json(json!({ "run": run })))),
         None => Err((StatusCode::SERVICE_UNAVAILABLE, "every Workspace is in use".into())),
     }
 }

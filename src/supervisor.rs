@@ -8,7 +8,7 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
 };
-use tokio::{process::Command, sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore}};
+use tokio::{process::Command, sync::{mpsc, OwnedSemaphorePermit, Semaphore}};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -73,21 +73,18 @@ const CHAT_IDLE: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 /// Where Pi finds the Conversation's directory in a Chat Run (ferro-run binds it there), and so its session file.
 const SESSION: &str = "/conversation/session.jsonl";
 
-/// A message of the Operator and where its reply goes.
-type Turn = (String, oneshot::Sender<String>);
-
 /// What a Chat Run is given: the Conversation it serves, the Agent's Gitea token and address (see `Task`), and the messages to come.
 struct Chat {
     conversation: i64,
     token: String,
     gitea: String,
-    rx: mpsc::UnboundedReceiver<Turn>,
+    rx: mpsc::UnboundedReceiver<String>,
 }
 
 /// The live Chat Run of a Conversation: its Run id and where to send it messages.
 struct Live {
     run: i64,
-    tx: mpsc::UnboundedSender<Turn>,
+    tx: mpsc::UnboundedSender<String>,
 }
 
 /// Runs as the pool user in front of Pi. It reads the token from the first line of stdin, so the token is never in
@@ -153,12 +150,12 @@ impl Supervisor {
         self.launch(ws, agent, prompt, task, None).await
     }
 
-    /// Posts `text` to the Conversation's Chat Run and waits for its reply, starting the Run (which resumes the session
-    /// file) when none is live; `None` when that needs a Workspace and none is free. Returns the Run id and the reply.
+    /// Posts `text` to the Conversation's Chat Run, starting the Run (which resumes the session file) when none is live,
+    /// and returns the Run id at once; `None` when that needs a Workspace and none is free. The reply is not waited for:
+    /// it streams from the Run's events (`GET /api/runs/{id}/events`).
     /// A Chat Run takes the Agent's Gitea token like a Task Run does, but has no repo and no Claim. The caller has checked the Agent is chatable.
-    pub async fn chat(self: &Arc<Self>, conversation: i64, agent: &str, text: String, gitea: &str) -> Result<Option<(i64, String)>> {
-        let (reply_tx, reply_rx) = oneshot::channel();
-        let mut turn = Some((text, reply_tx));
+    pub async fn chat(self: &Arc<Self>, conversation: i64, agent: &str, text: String, gitea: &str) -> Result<Option<i64>> {
+        let mut turn = Some(text);
         let mut chats = self.chats.lock().await;
         // A Run that ended just now has dropped its receiver, which hands the message back.
         let live = chats.get(&conversation).and_then(|l| l.tx.send(turn.take()?).map(|()| l.run).map_err(|back| turn = Some(back.0)).ok());
@@ -174,8 +171,7 @@ impl Supervisor {
                 run
             }
         };
-        drop(chats);
-        Ok(Some((run, reply_rx.await.map_err(|_| "the Chat Run ended before it replied")?)))
+        Ok(Some(run))
     }
 
     /// `start_in`, or with a `chat` the Run of a Conversation, which takes its messages from the channel instead of `prompt`.
@@ -219,9 +215,9 @@ impl Supervisor {
             pi.write_raw(&format!("{token}\n")).await?;
         }
         // A Task Run has the one prompt. A Chat Run answers a message, then waits for the next until it has been idle too long.
-        let (mut text, mut reply) = match chat.as_mut() {
-            Some(c) => c.rx.recv().await.map(|(t, r)| (t, Some(r))).ok_or("no message to start the Chat Run with")?,
-            None => (prompt.to_string(), None),
+        let mut text = match chat.as_mut() {
+            Some(c) => c.rx.recv().await.ok_or("no message to start the Chat Run with")?,
+            None => prompt.to_string(),
         };
         // Tokens and cost are summed from Pi's usage events as they come, onto the row (none when Pi reports none); an Agent
         // over its cap for the day is paused until the next UTC midnight and this Run is failed, which stops its unit.
@@ -229,13 +225,9 @@ impl Supervisor {
         let aborted = 'chat: loop {
             pi.prompt(&text).await?;
             sqlx::query("update runs set state = 'running' where id = $1").bind(id).execute(&self.db).await?;
-            let mut turn = String::new(); // this message's events, which the reply is read from
             let aborted = loop {
                 let Some((line, record)) = pi.next().await else { return Err(pi::EXITED.into()) };
                 drop(writeln!(file, "{line}"));
-                if chat.is_some() {
-                    turn.push_str(&format!("{line}\n"));
-                }
                 if let Some(u) = record.usage() {
                     tokens += u.total_tokens as i64;
                     cost += u.cost.total;
@@ -251,9 +243,6 @@ impl Supervisor {
                     break end?;
                 }
             };
-            if let Some(tx) = reply.take() {
-                let _ = tx.send(reply_text(&turn));
-            }
             // Pi has settled: a Task Run is over, a Chat Run waits for the next message. While it waits, a Pi that has
             // exited ends the Run now, not at the next message.
             let Some(c) = chat.as_mut().filter(|_| !aborted) else { break aborted };
@@ -262,8 +251,8 @@ impl Supervisor {
             loop {
                 tokio::select! {
                     next = c.rx.recv() => {
-                        let Some((t, r)) = next else { break 'chat aborted };
-                        (text, reply) = (t, Some(r));
+                        let Some(t) = next else { break 'chat aborted };
+                        text = t;
                         break;
                     }
                     () = &mut idle => break 'chat aborted,
@@ -310,30 +299,9 @@ impl Supervisor {
     }
 }
 
-/// What the assistant said in a message's events (session lines): its text messages, one per line.
-fn reply_text(turn: &str) -> String {
-    let said = crate::runs::parse(turn).0.into_iter().filter_map(|i| match i {
-        crate::runs::Item::Message { role, text } if role == "assistant" => Some(text),
-        _ => None,
-    });
-    said.collect::<Vec<_>>().join("\n")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn reply_is_the_assistants_text_only() {
-        let turn = [
-            r#"{"type":"message_end","message":{"role":"user","content":"hi"}}"#,
-            r#"{"type":"tool_execution_start","toolCallId":"c","toolName":"bash","args":{}}"#,
-            r#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"one"}]}}"#,
-            r#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"two"}]}}"#,
-        ]
-        .join("\n");
-        assert_eq!(reply_text(&turn), "one\ntwo");
-    }
 
     #[test]
     fn cap_is_crossed_only_above_it() {

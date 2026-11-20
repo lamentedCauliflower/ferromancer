@@ -28,16 +28,17 @@ fn usage() -> Value {
            "cost":{"input":0.0005,"output":0.0005,"cacheRead":0.0,"cacheWrite":0.0,"total":0.001}})
 }
 
-/// One assistant message: start, one content update, end.
+/// One assistant message: start, one content update (text: one per word), end.
 fn assistant(block: Value, stop: &str) {
     let msg = |stop: &str, content: Value| json!({"role":"assistant","content":content,"stopReason":stop,"usage":usage()});
     out(json!({"type":"message_start","message":msg("pending", json!([]))}));
-    let event = if block["type"] == "text" {
-        json!({"type":"text_delta","contentIndex":0,"delta":block["text"]})
-    } else {
-        json!({"type":"toolcall_end","contentIndex":0,"toolCall":block})
+    let events = match block["text"].as_str() {
+        Some(text) => text.split_inclusive(' ').map(|word| json!({"type":"text_delta","contentIndex":0,"delta":word})).collect(),
+        None => vec![json!({"type":"toolcall_end","contentIndex":0,"toolCall":block})],
     };
-    out(json!({"type":"message_update","usage":usage(),"assistantMessageEvent":event}));
+    for event in events {
+        out(json!({"type":"message_update","usage":usage(),"assistantMessageEvent":event}));
+    }
     out(json!({"type":"message_end","message":msg(stop, json!([block]))}));
 }
 
