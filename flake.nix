@@ -74,8 +74,10 @@
             custom = { apiKeyFile = "/run/secrets/local"; baseUrl = "http://x/v1"; api = "openai-completions"; };
             dev = agent // { role = "implementer"; thinking = "high"; prompt = "DEV-PROMPT"; tools.exclude = [ "bash" ]; };
             rev = agent // { role = "reviewer"; model = "local/qwen/7b"; };
+            boss = agent // { role = "owner"; prompt = "BOSS-PROMPT"; };
+            plan = agent // { role = "planner"; };
             bundles = { devAgent ? dev, local ? custom }:
-              let c = (hostWith { services.ferromancer = { agents = { inherit rev; dev = devAgent; }; providers.local = local; }; }).config.services.ferromancer;
+              let c = (hostWith { services.ferromancer = { agents = { inherit rev boss plan; dev = devAgent; }; providers.local = local; }; }).config.services.ferromancer;
               in import ./nix/bundle.nix { inherit pkgs lib; inherit (c) agents providers; };
             b = bundles { };
             moved = other: lib.attrNames (lib.filterAttrs (n: v: v.outPath != b.${n}.outPath) other);
@@ -90,8 +92,18 @@
               and .enableInstallTelemetry == false' ${b.rev}/settings.json
             jq -e '.providers == {anthropic: {apiKey: "$FERRO_API_KEY"}}' ${b.dev}/models.json
             jq -e '.providers.local == {apiKey: "$FERRO_API_KEY", baseUrl: "http://x/v1", api: "openai-completions", models: [{id: "qwen/7b", reasoning: false}]}' ${b.rev}/models.json
-            { cat ${./nix/prompts/base.md}; echo; cat ${./nix/prompts/implementer.md}; echo; echo DEV-PROMPT; } | diff - ${b.dev}/APPEND_SYSTEM.md
-            { cat ${./nix/prompts/base.md}; echo; cat ${./nix/prompts/reviewer.md}; } | diff - ${b.rev}/APPEND_SYSTEM.md
+            # Every Role's prompt is the base, its Role default, then the Agent's own, in that order.
+            ${lib.concatMapStrings (x: ''
+              { cat ${./nix/prompts/base.md}; echo; cat ${./nix/prompts/${x.role}.md}; ${lib.optionalString (x.own != "") "echo; echo ${x.own};"} } | diff - ${b.${x.name}}/APPEND_SYSTEM.md
+            '') [
+              { name = "dev"; role = "implementer"; own = "DEV-PROMPT"; }
+              { name = "rev"; role = "reviewer"; own = ""; }
+              { name = "boss"; role = "owner"; own = "BOSS-PROMPT"; }
+              { name = "plan"; role = "planner"; own = ""; }
+            ]}
+            # GLOSSARY.md's "Avoid" terms (and bare "chat" and "memory") do not appear in the prompts.
+            ! grep -nwiE 'instance|deployment|node|bot|worker|employee|permissions?|rank|session|job|heartbeat|thread|sandbox|container|home|lock|eligible|handoff|alert|ready|unblocked|admin|user|human|config repo|settings repo|knowledge base' ${./nix/prompts}/*.md
+            ! grep -nwP 'chat|Chat(?! (Run|Memory))|(?<!Chat )[Mm]emory(?!`)' ${./nix/prompts}/*.md
             touch $out
           '';
         # A pinned GitHub, built-in and inline skill and a pinned npm and git extension all load in real Pi, offline.
