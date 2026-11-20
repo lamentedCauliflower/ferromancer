@@ -733,6 +733,24 @@ pkgs.testers.runNixOSTest {
         out = [e["result"]["content"][0]["text"] for e in map(json.loads, session6.splitlines()) if e["type"] == "tool_execution_end"]
         assert out[5].splitlines()[-1] == merge, out[5]
 
+    # An issue with an open pull request that closes it (here a draft) is parked: assigned, and even commented on, it gets no
+    # Run. Once the pull request is closed without merging the issue is Runnable again.
+    ferro.succeed(boss("/orgs/ferro/repos", '{"name":"park","auto_init":true,"default_branch":"main"}', "POST") + " | grep -q 201")
+    ferro.succeed(boss("/repos/ferro/park/issues", '{"title":"parked"}', "POST") + " | grep -q 201")
+    ferro.succeed(f"cd /tmp && git clone -q http://dev:$({tok.format('dev')})@127.0.0.1/gitea/ferro/park.git park && cd park && git checkout -q -b feat && echo from-the-pr > pr.txt && git add pr.txt && {git} commit -qm feat && git push -q origin feat")
+    ferro.succeed(bot("dev", "/repos/ferro/park/pulls", json.dumps({"head": "feat", "base": "main", "title": "WIP: park", "body": "Closes #1"})) + " | grep -q 201")  # number 2
+    assert json.loads(ferro.succeed(f"curl -sf -u op:hunter2hunter2 {gitea}/repos/ferro/park/pulls/2"))["draft"] is True
+    ferro.succeed(boss("/repos/ferro/park/issues/1", '{"assignees":["dev"]}', "PATCH") + " | grep -q 201")
+    ferro.succeed(boss("/repos/ferro/park/issues/1/comments", '{"body":"any news?"}', "POST") + " | grep -q 201")
+    ferro.sleep(7)  # three sweeps go by: the issue is parked, so no Run is to start
+    parked = "select count(*) from runs where repo = 'ferro/park'"
+    assert ferro.succeed(f"{psql} \"{parked}\"").strip() == "0"
+    ferro.succeed(boss("/repos/ferro/park/pulls/2", '{"state":"closed"}', "PATCH") + " | grep -q 201")
+    ferro.wait_until_succeeds(f"test $({psql} \"{parked} and issue = 1 and trigger = 'issue'\") = 1")
+    ferro.succeed(boss("/repos/ferro/park/issues/1", '{"state":"closed"}', "PATCH") + " | grep -q 201")  # or it would start again
+    ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from runs where ended_at is null') = 0")
+    ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from claims') = 0")
+
     # The Run list: the Operator's API, filtered and paged by the database. Every answer is compared with the table itself.
     assert sign_in("/tmp/op2", "op", "hunter2hunter2") == f"303 {ui}/"
     api_runs = lambda q="": json.loads(ferro.succeed(f"curl -sf -b /tmp/op2 '{ui}/api/runs{q}'"))

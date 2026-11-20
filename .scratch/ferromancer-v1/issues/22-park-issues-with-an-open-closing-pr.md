@@ -4,8 +4,8 @@
 
 **Blocked by:** 14 (Sweep starts a Task Run from an assigned issue)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] The evaluator has unit tests showing an issue with an open closing pull request is not Runnable
-- [ ] When that pull request is closed without merging, the issue becomes Runnable again
-- [ ] A VM test: a comment on a parked issue starts no Run
+- [x] The evaluator has unit tests showing an issue with an open closing pull request is not Runnable
+- [x] When that pull request is closed without merging, the issue becomes Runnable again
+- [x] A VM test: a comment on a parked issue starts no Run

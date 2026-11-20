@@ -14,6 +14,8 @@ pub struct Issue {
     pub assignees: Vec<String>,
     /// Blockers that are still open: Gitea's dependency list includes closed ones, the caller filters them.
     pub open_blockers: usize,
+    /// Open pull requests, draft or not, that close it: the work continues there.
+    pub closing_pulls: usize,
 }
 
 /// An open pull request. Gitea numbers it in the same space as issues, so a Claim on it is keyed like an issue's.
@@ -42,7 +44,7 @@ pub struct Runnable<'a> {
     pub later: usize,
 }
 
-/// An open issue with exactly one assignee who is an available (healthy, unpaused) Agent, no open blockers and no Claim; an open, non-draft
+/// An open issue with exactly one assignee who is an available (healthy, unpaused) Agent, no open blockers, no open closing pull request and no Claim; an open, non-draft
 /// pull request whose first pending reviewer Agent (`Pull::reviewers` is in request order) is available and has no Claim. Oldest first.
 pub fn runnable<'a>(
     issues: &'a [Issue],
@@ -54,7 +56,7 @@ pub fn runnable<'a>(
 ) -> Vec<Runnable<'a>> {
     let free = |repo: &String, number| !claims.contains(&(repo.clone(), number));
     let mut out: Vec<(&str, Runnable)> = vec![];
-    for i in issues.iter().filter(|i| i.open && i.open_blockers == 0 && free(&i.repo, i.number)) {
+    for i in issues.iter().filter(|i| i.open && i.open_blockers == 0 && i.closing_pulls == 0 && free(&i.repo, i.number)) {
         if let [agent] = i.assignees.as_slice() {
             if is_agent(agent) && !unavailable.contains(agent) {
                 out.push((&i.created, Runnable { repo: &i.repo, number: i.number, title: &i.title, url: &i.url, agent, trigger: "issue", later: 0 }));
@@ -77,7 +79,7 @@ mod tests {
     use super::*;
 
     fn issue(number: i64) -> Issue {
-        Issue { repo: "o/r".into(), number, title: "t".into(), url: "u".into(), created: format!("2026-01-0{number}T00:00:00Z"), open: true, assignees: vec!["dev".into()], open_blockers: 0 }
+        Issue { repo: "o/r".into(), number, title: "t".into(), url: "u".into(), created: format!("2026-01-0{number}T00:00:00Z"), open: true, assignees: vec!["dev".into()], open_blockers: 0, closing_pulls: 0 }
     }
 
     fn pull(number: i64) -> Pull {
@@ -109,6 +111,8 @@ mod tests {
         assert!(numbers(&with(|i| i.assignees.push("op".into())), &[]).is_empty(), "two assignees, one an Agent");
         assert!(numbers(&with(|i| i.assignees.push("dev".into())), &[]).is_empty(), "two assignees");
         assert!(numbers(&with(|i| i.open_blockers = 1), &[]).is_empty(), "open blocker");
+        assert!(numbers(&with(|i| i.closing_pulls = 1), &[]).is_empty(), "parked: an open pull request closes it");
+        assert_eq!(numbers(&with(|i| i.closing_pulls = 0), &[]), [1], "that pull request closed without merging: Runnable again");
         assert!(numbers(&[issue(1)], &[("o/r", 1)]).is_empty(), "Claimed");
         assert_eq!(numbers(&[issue(1)], &[("o/r", 2), ("x/r", 1)]), [1], "other items' Claims do not count");
     }

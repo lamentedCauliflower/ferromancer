@@ -31,7 +31,7 @@ pub async fn sweep(cfg: &Config, db: &PgPool, supervisor: &Arc<Supervisor>, ui: 
     Ok(())
 }
 
-/// Every open issue and pull request of the org's repos. Blockers are fetched only for issues that could be Runnable.
+/// Every open issue and pull request of the org's repos. Blockers and closing pull requests are fetched only for issues that could be Runnable.
 /// ponytail: lists every repo and issue each sweep; fine for a LAN-sized Ferro.
 async fn snapshot(g: &Gitea, cfg: &Config) -> Result<(Vec<Issue>, Vec<Pull>)> {
     let (mut issues, mut pulls) = (vec![], vec![]);
@@ -42,11 +42,15 @@ async fn snapshot(g: &Gitea, cfg: &Config) -> Result<(Vec<Issue>, Vec<Pull>)> {
         for i in pages(g, &format!("/repos/{repo}/issues?state=open&type=issues&")).await? {
             let number = i["number"].as_i64().ok_or("issue without number")?;
             let assignees: Vec<String> = i["assignees"].as_array().into_iter().flatten().filter_map(|a| Some(a["login"].as_str()?.to_string())).collect();
-            let open_blockers = match assignees.as_slice() {
+            let (open_blockers, closing_pulls) = match assignees.as_slice() {
                 [agent] if cfg.has_agent(agent) => {
-                    pages(g, &format!("/repos/{repo}/issues/{number}/dependencies?")).await?.iter().filter(|b| b["state"] == "open").count()
+                    let blockers = pages(g, &format!("/repos/{repo}/issues/{number}/dependencies?")).await?.iter().filter(|b| b["state"] == "open").count();
+                    // Gitea records `Closes #n` as a `pull_ref` comment on the issue (ref_action "closes", neutered when the pull request drops it),
+                    // and the comment's `ref_issue` is the pull request as it is now. A merge closes it, so an open one is still in progress.
+                    let timeline = pages(g, &format!("/repos/{repo}/issues/{number}/timeline?")).await?;
+                    (blockers, timeline.iter().filter(|c| c["type"] == "pull_ref" && c["ref_action"] == "closes" && c["ref_issue"]["state"] == "open").count())
                 }
-                _ => 0,
+                _ => (0, 0),
             };
             issues.push(Issue {
                 repo: repo.clone(),
@@ -57,6 +61,7 @@ async fn snapshot(g: &Gitea, cfg: &Config) -> Result<(Vec<Issue>, Vec<Pull>)> {
                 open: i["state"] == "open",
                 assignees,
                 open_blockers,
+                closing_pulls,
             });
         }
         for p in if empty { vec![] } else { pages(g, &format!("/repos/{repo}/pulls?state=open&")).await? } {
@@ -93,7 +98,9 @@ async fn snapshot(g: &Gitea, cfg: &Config) -> Result<(Vec<Issue>, Vec<Pull>)> {
 async fn pages(g: &Gitea, path: &str) -> Result<Vec<Value>> {
     let mut all = vec![];
     for page in 1.. {
-        let batch: Vec<Value> = g.as_operator(Method::GET, &format!("{path}limit=50&page={page}")).send().await?.error_for_status()?.json().await?;
+        // Option: an empty timeline page is JSON `null`, not `[]`.
+        let batch: Option<Vec<Value>> = g.as_operator(Method::GET, &format!("{path}limit=50&page={page}")).send().await?.error_for_status()?.json().await?;
+        let batch = batch.unwrap_or_default();
         if batch.is_empty() {
             return Ok(all);
         }
