@@ -11,3 +11,4 @@
 - [ ] Wiping a Workspace with container layers (files owned by subuids) succeeds, e.g. the root helper removes it, or `podman unshare rm -rf` runs before the unit ends
 - [ ] The state volume's default size (`state.img`, 10 GiB today) is reconsidered and set from ticket 66's VM options, so Operators can size it for their workloads
 - [ ] A VM test writes more data in a Run than `/run`'s tmpfs could hold and succeeds
+- [ ] The end-of-Run wipe is not bounded by the 5 s `TimeoutStopSec` from ticket 32 (it applies to `ExecStopPost` too): a Workspace with gigabytes of layers must still be wiped completely, e.g. by the root helper after the unit is gone, and a VM test shows a large Workspace wiped (found reviewing ticket 32)
