@@ -9,6 +9,7 @@ let
     operator = cfg.operator.username;
     inherit (cfg) org agents maxConcurrentRuns;
     piCommand = cfg.pi.command;
+    modelsFile = "${cfg.pi.models}";
   });
   giteaPort = 3000; # a Run reaches it on its own loopback at this same port (pasta -T)
   api = "http://127.0.0.1:${toString giteaPort}/api"; # what nginx forwards, minus the /gitea prefix
@@ -52,7 +53,10 @@ let
     '';
   };
   bundles = import ./bundle.nix { inherit pkgs lib; inherit (cfg) agents providers; };
-  bundleCases = lib.concatStringsSep "\n" (lib.mapAttrsToList (n: b: "${lib.escapeShellArg n}) bundle=${b} ;;") bundles);
+  # What ferro-run knows of each Agent: its bundle and its provider's key file (in the share). An undeclared provider is host.nix's assertion.
+  agentCases = lib.concatStringsSep "\n" (lib.mapAttrsToList (n: b:
+    let key = (cfg.providers.${lib.head (lib.splitString "/" cfg.agents.${n}.model)} or { apiKeyFile = ""; }).apiKeyFile;
+    in "${lib.escapeShellArg n}) bundle=${b} keyfile=${lib.escapeShellArg key} ;;") bundles);
   poolUsers = lib.genList (i: "pool${toString (i + 1)}") cfg.maxConcurrentRuns;
   # Every Run starts in its own user, mount and network namespaces (spike 02's recipe, as the pool user): the netns is a
   # bind mount that goes with the mount namespace, and pasta (no auto-forwarding, no route to the guest's loopback)
@@ -67,9 +71,13 @@ let
   '';
   # Gives the Run its Agent's bundle as a writable copy (Pi locks and writes files in its agent directory), then runs
   # the rest. It lives in the Run's runtime directory, which goes with the unit and keeps the home clean.
+  # The provider key arrives as a systemd credential (only the unit's user reads it) and is exported only now, so it
+  # is in no unit property, argv or file, just the environment of the processes that follow, which Pi's models.json reads.
   withBundle = pkgs.writeShellScript "ferro-run-bundle" ''
     ${pkgs.coreutils}/bin/cp -rL --no-preserve=mode "$1" "$XDG_RUNTIME_DIR/pi-agent"
     shift
+    FERRO_API_KEY=$(${pkgs.coreutils}/bin/cat "$CREDENTIALS_DIRECTORY/provider-key") || exit 1
+    export FERRO_API_KEY
     exec "$@"
   '';
   # Root-owned; the backend's only way to start or stop a Run unit (ticket 69).
@@ -79,19 +87,28 @@ let
     name = "ferro-run";
     runtimeInputs = [ pkgs.systemd ];
     text = ''
+      # Sets bundle and keyfile for an Agent: the backend only ever names the Agent, never a path.
+      pick() {
+        bundle="" keyfile=""
+        case $1 in
+          ${agentCases}
+          *) return 64 ;;
+        esac
+      }
       verb=$1 id=$2
+      # Whether the Agent's provider key file is in the share and not empty (only root reads it).
+      if [ "$verb" = check-key ]; then
+        pick "$id" || exit 64
+        [ -s "$keyfile" ]
+        exit 0
+      fi
       [[ $id =~ ^[0-9]+$ ]] || exit 64
       case $verb in
         stop) exec systemctl stop "ferro-run-$id.service" ;;
         start)
           user=$3 agent=$4
           case $user in ${lib.concatStringsSep "|" poolUsers}) ;; *) exit 64 ;; esac
-          # The Agent's name picks its bundle here; the backend never passes a path.
-          bundle=
-          case $agent in
-            ${bundleCases}
-            *) exit 64 ;;
-          esac
+          pick "$agent" || exit 64
           [ "$5" = -- ] || exit 64
           shift 5
           # systemd expands `%` specifiers and `$` variables in a command line, so no argument may carry either unescaped.
@@ -101,6 +118,7 @@ let
           exec systemd-run --system --quiet --pipe --wait --collect --unit="ferro-run-$id.service" \
             -p "User=$user" -p Delegate=yes -p "RuntimeDirectory=$user" -p "WorkingDirectory=/home/$user" \
             -p "ExecStartPre=$wipe" -p "ExecStopPost=$wipe" \
+            -p "LoadCredential=provider-key:$keyfile" \
             -p PrivateTmp=yes -p PrivateIPC=yes -p TemporaryFileSystem=/dev/shm:mode=1777 \
             -E "HOME=/home/$user" -E "XDG_RUNTIME_DIR=/run/$user" -E PATH=/run/wrappers/bin:/run/current-system/sw/bin \
             -E "PI_CODING_AGENT_DIR=/run/$user/pi-agent" -E PI_TELEMETRY=0 -E PI_OFFLINE=1 -E PI_SKIP_VERSION_CHECK=1 \
@@ -136,7 +154,7 @@ in
   };
   options.ferromancer.providers = lib.mkOption {
     default = { };
-    description = "Model providers. Each key file's guest path is handed to the Ferromancer service as credential provider-<name>.";
+    description = "Model providers. A Run's unit is handed its Agent's provider key file as a credential (ferro-run); the backend never holds one.";
     type = lib.types.attrsOf (lib.types.submodule {
       options.apiKeyFile = lib.mkOption { type = lib.types.str; }; # a string, never a path: no store copy
       options.baseUrl = lib.mkOption { type = lib.types.nullOr lib.types.str; default = null; };
@@ -153,10 +171,27 @@ in
     default = [ ];
     description = "Addresses outside the guest that Runs must not reach: the hypervisor's gateway, which can forward to the host's loopback. Set by the host module.";
   };
+  options.ferromancer.pi.package = lib.mkOption {
+    type = lib.types.package;
+    default = pkgs.pi-coding-agent; # pinned by flake.lock; the pi-pin check ties src/pi.rs to its version
+    description = "The Pi a Run executes.";
+  };
   options.ferromancer.pi.command = lib.mkOption {
     type = lib.types.listOf lib.types.str;
-    default = [ "pi" "--mode" "rpc" ];
-    description = "What a Run executes. The fake Pi in tests; the real, pinned Pi once ticket 16 lands. Each Run is already given its Agent's bundle (ticket 15).";
+    default = [ "${cfg.pi.package}/bin/pi" "--mode" "rpc" "--no-session" ];
+    description = "What a Run executes: the pinned Pi (the fake Pi in tests). `--no-session` keeps Pi's own session files off the Workspace's tmpfs; the backend's runs_dir transcript is the record. Each Run is given its Agent's bundle (ticket 15) and key.";
+  };
+  options.ferromancer.pi.models = lib.mkOption {
+    type = lib.types.path;
+    # Pi's built-in model ids per provider, read from its own catalogue, offline. A provider with an endpoint of its own
+    # (an `api`) is null: the Agent's model is declared in its bundle's models.json, so it is known by construction.
+    default = pkgs.runCommand "pi-models.json" { } ''
+      ${pkgs.nodejs}/bin/node --input-type=module -e '
+        import { MODELS } from "${cfg.pi.package}/lib/node_modules/pi-monorepo/node_modules/@earendil-works/pi-ai/dist/models.generated.js";
+        const known = Object.fromEntries(Object.entries(MODELS).map(([p, m]) => [p, Object.keys(m)]));
+        console.log(JSON.stringify({ ...known, ...JSON.parse(process.argv[1]) }))' '${builtins.toJSON (lib.mapAttrs (_: _: null) (lib.filterAttrs (_: p: p.api != null) cfg.providers))}' > $out
+    '';
+    description = "JSON file of provider to the model ids it knows (null: not checked); an Agent whose model is not listed is unhealthy.";
   };
   options.ferromancer.package = lib.mkOption {
     type = lib.types.package;
@@ -213,9 +248,8 @@ in
         RuntimeDirectory = "ferromancer";
         RuntimeDirectoryMode = "0700";
         # The share's files are root-owned and 0400; systemd reads them and gives this unit alone a private copy.
-        # ponytail: a missing file fails the unit; make that per-Agent health when providers are consumed (ticket 16).
-        LoadCredential = [ "operator-password:${cfg.operator.passwordFile}" ]
-          ++ lib.mapAttrsToList (n: p: "provider-${n}:${p.apiKeyFile}") cfg.providers;
+        # Provider keys are not loaded: a missing one is its Agents' health (provisioning asks ferro-run), not this unit's failure.
+        LoadCredential = [ "operator-password:${cfg.operator.passwordFile}" ];
         Restart = "on-failure";
         RestartSec = 2;
       };

@@ -18,7 +18,10 @@ let
       install -d -m 0700 "$dst"
       find "$dst" -mindepth 1 -delete
       cd "$src"
-      for f; do install -D -m 0400 "$f" "$dst/$f"; done
+      # A missing file is not copied (its Agents turn unhealthy, ticket 16) rather than stopping the Ferro from starting.
+      for f; do
+        if [ -e "$f" ]; then install -D -m 0400 "$f" "$dst/$f"; else echo "ferromancer-copy-secrets: $f is missing" >&2; fi
+      done
     '';
   };
 in

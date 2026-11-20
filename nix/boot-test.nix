@@ -65,6 +65,8 @@ let
       touch $PI_CODING_AGENT_DIR/settings.json $PI_CODING_AGENT_DIR/probe && echo writable
       cat $PI_CODING_AGENT_DIR/settings.json; echo; cat $PI_CODING_AGENT_DIR/APPEND_SYSTEM.md
     ''; }
+    # The key of the Agent's provider, in its environment as Pi's models.json reads it.
+    { bash = ''echo "key=$FERRO_API_KEY"''; }
   ] ]);
 in
 pkgs.testers.runNixOSTest {
@@ -95,6 +97,7 @@ pkgs.testers.runNixOSTest {
       "d /run/host-secrets 0751 root root -"
       "f /run/host-secrets/op 0400 root root - hunter2hunter2"
       "f /run/host-secrets/anthropic 0400 root root - sk-test"
+      "f /run/host-secrets/other 0400 root root - sk-other"
     ];
     ferromancer.maxConcurrentRuns = 2;
     ferromancer.pi.command = [ "${pkgs.coreutils}/bin/env" "FAKE_PI_SCRIPT=${script}" "${package}/bin/fake-pi" ];
@@ -102,13 +105,19 @@ pkgs.testers.runNixOSTest {
     ferromancer.agents = {
       boss = { role = "owner"; description = "owns"; model = "anthropic/m"; };
       dev = { role = "implementer"; description = "builds"; model = "anthropic/m"; reportsTo = "boss"; thinking = "high"; prompt = "DEV-PROMPT"; tools.exclude = [ "bash" ]; };
-      rev = { role = "reviewer"; description = "reviews"; model = "anthropic/m"; reportsTo = "boss"; prompt = "REV-PROMPT"; };
+      rev = { role = "reviewer"; description = "reviews"; model = "other/m"; reportsTo = "boss"; prompt = "REV-PROMPT"; };
       plan = { role = "planner"; description = "plans"; model = "anthropic/m"; reportsTo = "boss"; };
       squat = { role = "implementer"; description = "has its name taken"; model = "anthropic/m"; reportsTo = "boss"; };
       ghoul = { role = "implementer"; description = "is made unhealthy"; model = "anthropic/m"; reportsTo = "boss"; };
+      nokey = { role = "implementer"; description = "its provider's key file is missing"; model = "gone/m"; reportsTo = "boss"; };
+      badmodel = { role = "implementer"; description = "its model is not the provider's"; model = "anthropic/nope"; reportsTo = "boss"; };
     };
     systemd.services.ferromancer.environment.FERRO_SWEEP_SECS = "2";
     ferromancer.providers.anthropic.apiKeyFile = "/run/host-secrets/anthropic";
+    ferromancer.providers.other.apiKeyFile = "/run/host-secrets/other";
+    ferromancer.providers.gone.apiKeyFile = "/run/host-secrets/gone"; # never created
+    # The test's providers and models are made up, so Pi's real catalogue would call them unknown.
+    ferromancer.pi.models = pkgs.writeText "models.json" (builtins.toJSON { anthropic = [ "m" ]; other = [ "m" ]; gone = [ "m" ]; });
     ferromancer.package = package;
     # Mimic the microVM: tmpfs root, one persistent state disk (vda, as there is no root disk).
     virtualisation.diskImage = null;
@@ -142,7 +151,7 @@ pkgs.testers.runNixOSTest {
     ferro.succeed("test $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1/) = 303")  # served, but behind the login
     count = "sudo -u ferromancer psql -d ferromancer -Atc 'select count(*), max(installed_on) from _sqlx_migrations'"
     before = ferro.succeed(count)
-    assert before.startswith("8|"), before  # 0001 to 0008
+    assert before.startswith("9|"), before  # 0001 to 0009
     ferro.systemctl("restart ferromancer")
     ferro.wait_for_open_port(8080)
     assert ferro.succeed(count) == before
@@ -443,11 +452,25 @@ pkgs.testers.runNixOSTest {
     ferro.succeed(as_token(mine) + " | grep -qx 200")  # token kept
     for n in ["dev", "boss", "rev", "plan"]:
         ferro.succeed(health(n) + " | grep -qx 'true:none'")
+    # An Agent whose provider's key file is missing, or whose model its provider does not have, is unhealthy with the reason
+    # (the other Agents and the backend are fine), and gets no Run for an issue assigned to it.
+    ferro.wait_until_succeeds(health("nokey") + " | grep -qx 'false:the API key file of provider gone is missing or empty'")
+    ferro.wait_until_succeeds(health("badmodel") + " | grep -qx 'false:model nope is unknown to provider anthropic'")
+    ferro.succeed("systemctl is-active ferromancer")
+    ferro.succeed(bot("boss", "/repos/ferro/r1/issues", '{"title":"for the unhealthy"}') + " | grep -q 201")
+    for n in ["nokey", "badmodel"]:
+        ferro.succeed(bot("boss", "/repos/ferro/r1/issues/4", f'{{"assignees":["{n}"]}}') + " -X PATCH | grep -q 201")
+        ferro.sleep(6)  # a few sweeps
+        assert ferro.succeed(f"{psql} \"select count(*) from runs where agent = '{n}'\"").strip() == "0"
+    ferro.succeed(bot("boss", "/repos/ferro/r1/issues/4", '{"state":"closed"}') + " -X PATCH | grep -q 201")
 
-    # Secrets: the service reads its credentials; a pool user can read neither the files nor the service's copies.
-    ferro.succeed("sudo -u ferromancer grep -q sk-test /run/credentials/ferromancer.service/provider-anthropic")
+    # Secrets: the service reads its credentials (the Operator's password; provider keys go to Runs alone, so a missing
+    # one does not stop it); a pool user can read neither the files nor the service's copies.
+    ferro.succeed("sudo -u ferromancer grep -q hunter2hunter2 /run/credentials/ferromancer.service/operator-password")
+    ferro.fail("ls /run/credentials/ferromancer.service/ | grep -q provider")
+    ferro.fail("sudo -u ferromancer cat /run/host-secrets/anthropic")
     ferro.fail("sudo -u pool1 cat /run/host-secrets/op /run/host-secrets/anthropic")
-    ferro.fail("sudo -u pool1 cat /run/credentials/ferromancer.service/provider-anthropic")
+    ferro.fail("sudo -u pool1 cat /run/credentials/ferromancer.service/operator-password")
     ferro.fail("sudo -u gitea cat /run/host-secrets/anthropic")
 
     # Bootstrap made the Operator an admin who can log in, plus the org; only admins may make more.
@@ -501,7 +524,9 @@ pkgs.testers.runNixOSTest {
         head, writable, settings, *prompt = out[10].splitlines()
         assert head == f"dir=/run/{user}/pi-agent telemetry=0 offline=1 skip=1" and writable == "writable", out[10]
         settings = json.loads(settings)
-        assert (settings["defaultProvider"], settings["defaultModel"], settings["enableInstallTelemetry"]) == ("anthropic", "m", False), settings
+        keys = {"dev": ("anthropic", "sk-test"), "rev": ("other", "sk-other")}
+        assert (settings["defaultProvider"], settings["defaultModel"], settings["enableInstallTelemetry"]) == (keys[agent][0], "m", False), settings
+        assert out[11].strip() == f"key={keys[agent][1]}", out[11]  # its own Agent's provider key, as Pi's models.json names it
         role = {"dev": "implementer", "rev": "reviewer"}[agent]
         assert "\n".join(prompt) == "\n\n".join([prompts["base"].strip(), prompts[role].strip(), agent.upper() + "-PROMPT"]), prompt  # base, then Role, then the Agent's own
         assert (settings.get("defaultThinkingLevel"), settings.get("defaultTools")) == (("high", ["-bash"]) if agent == "dev" else (None, None)), settings
@@ -594,6 +619,22 @@ pkgs.testers.runNixOSTest {
     ferro.succeed("test -z \"$(ls /tmp/m* /var/tmp/m* /dev/shm/m* 2>/dev/null)\"")
     ferro.succeed("test $(ipcs -q | grep -c '^0x') = 0")
     ferro.succeed("test $(pgrep -c passt) = 2")  # one per Run (pasta is passt under another name; its process is passt.avx2 or passt)
+    # Each held Run's unit holds its own Agent's provider key as a credential and exports it to Pi, and nobody else sees it:
+    # not the other Run's user, the backend, argv, the unit's properties (Environment) or any file but the credential.
+    # The patterns are written `[s]k-...` so that grep's own command line does not match.
+    for u, other in [("pool1", "pool2"), ("pool2", "pool1")]:
+        hrun, who = sql(f"select id || ' ' || agent from runs where workspace_user = '{u}' and state = 'running'").split()
+        hkey = {"dev": "sk-test", "rev": "sk-other"}[who]
+        hunit, hcred = f"ferro-run-{hrun}.service", f"/run/credentials/ferro-run-{hrun}.service/provider-key"
+        assert ferro.succeed(f"sudo -u {u} cat {hcred}").strip() == hkey
+        assert ferro.succeed(f"grep -az ^FERRO_API_KEY= /proc/$(pgrep -u {u} fake-pi)/environ | tr -d '\\0'").strip() == f"FERRO_API_KEY={hkey}"  # Pi's environment
+        for reader in [other, "ferromancer", "gitea"]:
+            ferro.fail(f"sudo -u {reader} cat {hcred}")
+            ferro.fail(f"sudo -u {reader} cat /proc/$(pgrep -u {u} fake-pi)/environ")
+        ferro.fail(f"systemctl show {hunit} | grep -a -e '[s]k-test' -e '[s]k-other'")  # in no property, Environment included
+        ferro.fail(f"systemctl show -p Environment {hunit} | grep -q FERRO_API_KEY")
+    ferro.succeed("test -z \"$(grep -l -a -e '[s]k-test' -e '[s]k-other' /proc/[0-9]*/cmdline 2>/dev/null)\"")  # in no process's argv (grep exits 2 on a process that has gone)
+    ferro.succeed("test -n \"$(grep -l -a 'FERRO_API_KEY=[s]k-test' /proc/[0-9]*/environ 2>/dev/null)\"")  # control: the search does find an environment
     ferro.succeed(boss("/orgs/ferro/repos", '{"name":"r3","auto_init":true,"default_branch":"main"}', "POST") + " | grep -q 201")
     ferro.succeed(boss("/repos/ferro/r3/issues", '{"title":"waits"}', "POST") + " | grep -q 201")
     ferro.succeed(boss("/repos/ferro/r3/issues/1", '{"assignees":["dev"]}', "PATCH") + " | grep -q 201")
@@ -698,6 +739,9 @@ pkgs.testers.runNixOSTest {
     events = [json.loads(l) for l in session.splitlines()]
     assistant = [e for e in events if e["type"] == "message_end" and e["message"]["role"] == "assistant"]
     assert d["tokens"] == 15 * len(assistant) and abs(d["cost"] - 0.001 * len(assistant)) < 1e-9, d  # the fake Pi's fixed usage, summed
+    # The Run row recorded the same at its end, from the usage events.
+    row_tokens, row_cost = sql(f"select tokens || ' ' || cost from runs where id = {rid}").split()
+    assert int(row_tokens) == d["tokens"] and abs(float(row_cost) - d["cost"]) < 1e-9, (row_tokens, row_cost, d)
     assert d["transcript_expired"] is False
     calls = [t for t in d["transcript"] if t["type"] == "tool_call"]
     assert len(calls) == len([e for e in events if e["type"] == "tool_execution_end"]) and any(t["type"] == "message" and t["role"] == "user" for t in d["transcript"]), d
@@ -705,6 +749,7 @@ pkgs.testers.runNixOSTest {
     assert [c["result"] for c in calls] == [e["result"]["content"][0]["text"] for e in events if e["type"] == "tool_execution_end"]
     manual = run_json(3)  # killed mid-Run: no usage was reported, the transcript is whatever was written
     assert (manual["trigger"], manual["item_url"], manual["state"]) == (None, None, "failed"), manual
+    assert sql("select tokens from runs where id = 3") == str(manual["tokens"])  # a killed Run's row keeps what it had reported
     # An expired transcript (its session file is gone) is a notice, not an error; the metadata stays.
     assert run_json(1)["transcript"] and run_json(1)["tokens"]
     ferro.succeed("rm /state/ferromancer/runs/1.jsonl")

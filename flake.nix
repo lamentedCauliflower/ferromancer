@@ -102,6 +102,9 @@
           in
           assert lib.assertMsg (pinned == pkgs.pi-coding-agent.version)
             "src/pi.rs targets Pi ${pinned} but the flake has ${pkgs.pi-coding-agent.version}: re-check the RPC types, then bump PI_VERSION";
+          # The guest runs that Pi, offline, keeping its own session files off the tmpfs.
+          assert lib.assertMsg (host.config.microvm.vms.ferro.config.config.ferromancer.pi.command == [ "${pkgs.pi-coding-agent}/bin/pi" "--mode" "rpc" "--no-session" ])
+            "the guest's default Pi command is not the pinned Pi in RPC mode with --no-session";
           pkgs.runCommand "pi-pin" { } "touch $out";
         # The qemu user-mode gateway (which it forwards to the host's loopback) is dropped for the pool users, by uid.
         run-firewall =
@@ -125,13 +128,14 @@
             && sh.source == staged && sh.mountPoint == "/run/host-secrets") guest.microvm.shares;
           assert staged != "/run/secrets" && builtins.elemAt exec 1 == "/run/secrets";
           assert lib.drop 3 exec == [ "op" "anthropic" ];
-          assert creds "ferromancer" == [ "operator-password:/run/host-secrets/op" "provider-anthropic:/run/host-secrets/anthropic" ];
+          # Provider keys go to a Run's unit alone (ferro-run), never the backend's: a missing one is its Agents' health.
+          assert creds "ferromancer" == [ "operator-password:/run/host-secrets/op" ];
           assert creds "ferromancer-bootstrap" == "operator-password:/run/host-secrets/op";
           # Run the real copy command on a secrets directory holding an undeclared file: it must not appear.
           pkgs.runCommand "secrets-share" { } ''
             mkdir src; echo k > src/op; echo k > src/anthropic; echo other > src/undeclared
             echo stale > src/old; mkdir -p dst; echo stale > dst/old
-            ${builtins.elemAt exec 0} $PWD/src $PWD/dst ${toString (lib.drop 3 exec)}
+            ${builtins.elemAt exec 0} $PWD/src $PWD/dst ${toString (lib.drop 3 exec)} missing  # a missing declared file is skipped
             [ "$(ls dst | sort | tr '\n' ' ')" = "anthropic op " ] || { ls -la dst; exit 1; }
             touch $out
           '';

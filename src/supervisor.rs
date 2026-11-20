@@ -124,8 +124,10 @@ impl Supervisor {
                     ("failed", e.to_string())
                 }
             };
-            let r = sqlx::query("update runs set state = $2, exit_reason = $3, ended_at = now() where id = $1")
-                .bind(id).bind(state).bind(&reason).execute(&this.db).await;
+            // Tokens and cost, summed from Pi's usage events in the transcript; none when Pi reported none.
+            let usage = tokio::fs::read_to_string(this.runs_dir.join(format!("{id}.jsonl"))).await.ok().and_then(|s| crate::runs::parse(&s).1);
+            let r = sqlx::query("update runs set state = $2, exit_reason = $3, ended_at = now(), tokens = $4, cost = $5 where id = $1")
+                .bind(id).bind(state).bind(&reason).bind(usage.map(|u| u.0 as i64)).bind(usage.map(|u| u.1)).execute(&this.db).await;
             if let Err(e) = r {
                 eprintln!("recording the end of run {id} failed: {e}");
             }

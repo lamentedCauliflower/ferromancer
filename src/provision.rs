@@ -19,11 +19,15 @@ pub struct Config {
     pub max_concurrent_runs: usize,
     /// What a Run executes: Pi in RPC mode (the fake Pi in tests).
     pub pi_command: Vec<String>,
+    /// JSON file (nix/guest.nix): provider to the model ids it knows, or null for a provider with an endpoint of its own.
+    models_file: String,
 }
 
 #[derive(Deserialize)]
 struct Agent {
     role: String,
+    /// `<provider>/<model id>`.
+    model: String,
 }
 
 impl Config {
@@ -118,12 +122,31 @@ pub async fn run(cfg: &Config, pool: &PgPool, retry_only: bool) -> Result<()> {
     let teams = ensure_teams(&gitea, &cfg.org).await?;
     // One Agent failing must not stop the others: record why, and the next sweep retries it.
     for (name, agent) in cfg.agents.iter().filter(|(n, _)| !retry_only || unhealthy.contains(n)) {
-        let failure = provision(&gitea, pool, &teams, name, agent).await.err().map(|e| e.to_string());
+        let failure = provision(&gitea, pool, &teams, name, agent).await.err().map(|e| e.to_string())
+            .or(runtime_check(cfg, name, agent).await.err().map(|e| e.to_string()));
         if let Some(reason) = &failure {
             eprintln!("Agent {name} is unhealthy: {reason}");
         }
         sqlx::query("insert into agents_state (agent, healthy, reason) values ($1, $2, $3) on conflict (agent) do update set healthy = excluded.healthy, reason = excluded.reason")
             .bind(name).bind(failure.is_none()).bind(failure).execute(pool).await?;
+    }
+    Ok(())
+}
+
+/// Whether the provider lists the model (`None`: an endpoint of its own, whose model the bundle declares; absent: not a provider Pi knows).
+fn knows(models: &BTreeMap<String, Option<Vec<String>>>, provider: &str, model: &str) -> bool {
+    models.get(provider).is_some_and(|ids| ids.as_ref().is_none_or(|ids| ids.iter().any(|i| i == model)))
+}
+
+/// Why an Agent's Runs could not work, without calling the provider: its model is not one the provider has, or its key
+/// file is missing or empty. Only root reads the key share, so `ferro-run` looks.
+async fn runtime_check(cfg: &Config, name: &str, agent: &Agent) -> Result<()> {
+    let (provider, model) = agent.model.split_once('/').ok_or("model is not <provider>/<id>")?;
+    if !knows(&serde_json::from_slice(&std::fs::read(&cfg.models_file)?)?, provider, model) {
+        return Err(format!("model {model} is unknown to provider {provider}").into());
+    }
+    if !tokio::process::Command::new("sudo").args(["-n", "ferro-run", "check-key", name]).status().await?.success() {
+        return Err(format!("the API key file of provider {provider} is missing or empty").into());
     }
     Ok(())
 }
@@ -262,6 +285,13 @@ pub fn random_secret() -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_model_is_known_to_its_provider_or_its_own_endpoint() {
+        let models = BTreeMap::from([("anthropic".to_string(), Some(vec!["m".to_string()])), ("local".to_string(), None)]);
+        assert!(knows(&models, "anthropic", "m") && knows(&models, "local", "anything"));
+        assert!(!knows(&models, "anthropic", "nope") && !knows(&models, "ghost", "m"));
+    }
 
     #[test]
     fn differs_only_on_a_wanted_setting() {

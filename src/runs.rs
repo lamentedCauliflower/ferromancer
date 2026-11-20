@@ -95,7 +95,7 @@ pub struct Detail {
 
 /// Messages and tool calls of a session file, plus its summed usage. Lines that are not a known event are skipped.
 /// ponytail: reads the whole file; stream it or page the transcript once Runs get long enough to matter.
-fn parse(session: &str) -> (Vec<Item>, Option<(u64, f64)>) {
+pub(crate) fn parse(session: &str) -> (Vec<Item>, Option<(u64, f64)>) {
     parse_with(session, |_, _, _| {})
 }
 
