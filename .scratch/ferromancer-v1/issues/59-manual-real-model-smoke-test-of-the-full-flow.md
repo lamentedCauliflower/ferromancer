@@ -10,3 +10,4 @@
 - [ ] Each Role stays within its permissions throughout
 - [ ] Findings and follow-up issues recorded
 - [ ] The real microVM boots with both volumes: `findmnt /state/workspaces` shows `workspaces.img`, not a directory on `state.img`, and a Run's Workspace lands there (ticket 87 verified this only in the NixOS test driver, not in microvm.nix) (found reviewing ticket 87)
+- [ ] In the real microVM: the Nix store overlay and database persist across a restart (a path built before is still valid after), a Run fetches from cache.nixos.org and devenv.cachix.org, and `devenv shell` works against GitHub inputs (ticket 21 proved these only offline in the test driver) (found reviewing ticket 21)
