@@ -61,6 +61,11 @@ lib.types.submodule {
       default = 10;
       description = "USD the Agent's Runs may cost per UTC day. Crossing it stops the Run and pauses the Agent until the next UTC midnight (or the Operator unpauses it); null is no cap.";
     };
+    runTimeout = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 7200;
+      description = "Seconds a Run may last, from the start of its unit. systemd then kills every process of the Run (ferro-run sets RuntimeMaxSec) and it is recorded as timed_out.";
+    };
     chat.enable = lib.mkOption {
       type = lib.types.bool;
       default = false;

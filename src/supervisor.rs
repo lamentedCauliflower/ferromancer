@@ -200,12 +200,17 @@ impl Supervisor {
             .bind(agent).bind(&ws.user).bind(session.to_str()).bind(task.as_ref().map(|t| &t.repo)).bind(task.as_ref().map(|t| t.issue)).bind(trigger).bind(chat.as_ref().map(|c| c.conversation)).fetch_one(&self.db).await?;
         let (this, agent, prompt) = (self.clone(), agent.to_string(), prompt.to_string());
         tokio::spawn(async move {
+            let started = std::time::Instant::now();
             let (state, reason) = match this.drive(id, &ws.user, &agent, &prompt, task.as_ref(), chat).await {
                 Ok(done) => done,
                 Err(e) => {
-                    // Pi never settled or never started: make sure the unit is gone, which also wipes the home.
+                    // The unit's runtime limit (ferro-run) kills Pi at the timeout, which is how the Run looks from here; no other
+                    // Pi exit comes that late. ponytail: the backend's clock, not the unit's Result, which --collect discards.
+                    let limit = this.cfg.run_timeout(&agent);
+                    let timed_out = e.to_string() == pi::EXITED && started.elapsed() >= limit;
+                    // Pi never settled or never started, or timed out: make sure the unit is gone, which also wipes the home.
                     let _ = Command::new("sudo").args(["-n", "ferro-run", "stop", &id.to_string()]).status().await;
-                    ("failed", e.to_string())
+                    if timed_out { ("timed_out", format!("run timeout of {}s", limit.as_secs())) } else { ("failed", e.to_string()) }
                 }
             };
             let r = sqlx::query("update runs set state = $2, exit_reason = $3, ended_at = now() where id = $1")

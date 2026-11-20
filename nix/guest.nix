@@ -56,7 +56,7 @@ let
   # What ferro-run knows of each Agent: its bundle and its provider's key file (in the share). An undeclared provider is host.nix's assertion.
   agentCases = lib.concatStringsSep "\n" (lib.mapAttrsToList (n: b:
     let key = (cfg.providers.${lib.head (lib.splitString "/" cfg.agents.${n}.model)} or { apiKeyFile = ""; }).apiKeyFile;
-    in "${lib.escapeShellArg n}) bundle=${b} keyfile=${lib.escapeShellArg key} ;;") bundles);
+    in "${lib.escapeShellArg n}) bundle=${b} keyfile=${lib.escapeShellArg key} timeout=${toString cfg.agents.${n}.runTimeout} ;;") bundles);
   poolUsers = lib.genList (i: "pool${toString (i + 1)}") cfg.maxConcurrentRuns;
   # The Run's own Podman (ticket 20), started inside its namespaces so it ends with the unit: `docker` and `docker compose`
   # talk to this service through DOCKER_HOST. There is no user systemd session, hence cgroupfs and the file events logger.
@@ -79,7 +79,7 @@ let
     svc=$!
     for _ in $(seq 100); do [ -S "$XDG_RUNTIME_DIR/podman.sock" ] && break; sleep 0.1; done
     "$@" && status=0 || status=$?
-    # Containers a Run leaves running ignore the unit's SIGTERM: the stop would time out after 90 s and the Run would fail.
+    # Containers a Run leaves running ignore the unit's SIGTERM: they would hold the stop for TimeoutStopSec.
     podman rm -fa -t 0 >/dev/null 2>&1 || true
     kill $svc
     exit $status
@@ -116,9 +116,9 @@ let
     name = "ferro-run";
     runtimeInputs = [ pkgs.systemd pkgs.coreutils ];
     text = ''
-      # Sets bundle and keyfile for an Agent: the backend only ever names the Agent, never a path.
+      # Sets bundle, keyfile and timeout (seconds) for an Agent: the backend only ever names the Agent, never a path or a limit.
       pick() {
-        bundle="" keyfile=""
+        bundle="" keyfile="" timeout=""
         case $1 in
           ${agentCases}
           *) return 64 ;;
@@ -133,6 +133,8 @@ let
       fi
       [[ $id =~ ^[0-9]+$ ]] || exit 64
       case $verb in
+        # A stop (the timeout's, a failed Run's, and the Operator's cancel) kills the whole cgroup: SIGTERM, then SIGKILL after
+        # TimeoutStopSec (set on the unit below), so a container that ignores SIGTERM cannot hold a Run for 90 s.
         stop) exec systemctl stop "ferro-run-$id.service" ;;
         start)
           user=$3 agent=$4
@@ -166,6 +168,7 @@ let
             -p "User=$user" -p Delegate=yes -p "RuntimeDirectory=$user" "''${where[@]}" \
             -p "ExecStartPre=$wipe" -p "ExecStopPost=$wipe" \
             -p "LoadCredential=provider-key:$keyfile" \
+            -p "RuntimeMaxSec=$timeout" -p KillMode=control-group -p TimeoutStopSec=5 \
             -p PrivateTmp=yes -p PrivateIPC=yes -p TemporaryFileSystem=/dev/shm:mode=1777 \
             -E "HOME=/home/$user" -E "XDG_RUNTIME_DIR=/run/$user" -E PATH=/run/wrappers/bin:/run/current-system/sw/bin \
             -E "PI_CODING_AGENT_DIR=/run/$user/pi-agent" -E PI_TELEMETRY=0 -E PI_OFFLINE=1 -E PI_SKIP_VERSION_CHECK=1 \

@@ -55,6 +55,28 @@ ferro.wait_until_succeeds(f"{psql} \"select state from runs where id = 4\" | gre
 ferro.succeed("rm /run/hold")
 ferro.wait_until_fails("pgrep passt")
 
+# The Run timeout (`timer` has 20 s, ferro-run's RuntimeMaxSec): a Task Run that has background processes up and sleeps past it
+# is killed with everything it started, recorded as timed_out, its Claim released, and its Workspace free for the next Run.
+ferro.succeed("touch /run/hold")
+ferro.succeed(boss("/orgs/ferro/repos", '{"name":"tm","auto_init":true,"default_branch":"main"}') + " | grep -q 201")
+ferro.succeed(boss("/repos/ferro/tm/issues", '{"title":"slow","assignees":["timer"]}') + " | grep -q 201")
+timed = f"{psql} \"select workspace_user from runs where agent = 'timer'\""
+ferro.wait_until_succeeds(f"test $({psql} \"select count(*) from runs where agent = 'timer' and state = 'running'\") = 1")
+slow_user = ferro.succeed(timed).strip()
+ferro.wait_until_succeeds(f"pgrep -u {slow_user} -f 'http[.]server'")  # its background processes are up
+assert sql("select repo || issue from claims") == "ferro/tm1"
+ferro.succeed(boss("/repos/ferro/tm/issues/1", '{"state":"closed"}', "PATCH") + " | grep -q 201")  # or the sweep would start it again
+ferro.wait_until_succeeds(f"{psql} \"select state || ':' || exit_reason from runs where agent = 'timer'\" | grep -qx 'timed_out:run timeout of 20s'")
+late = float(sql("select extract(epoch from ended_at - started_at) - 20 from runs where agent = 'timer'"))
+assert 0 <= late < 10, late  # killed at the limit (the row starts a moment before the unit), not after a long stop timeout
+ferro.fail(f"pgrep -u {slow_user}")  # nothing of the Run is left
+ferro.succeed(f"test -z \"$(ls -A /home/{slow_user})\" && test ! -e /run/{slow_user}")
+ferro.fail("systemctl list-units --plain --no-legend 'ferro-run-*' | grep -q .")
+assert sql("select count(*) from claims") == "0"
+ferro.succeed("rm /run/hold")
+ferro.succeed(start("dev"))  # the Workspace is free: this Run takes the same user
+ferro.wait_until_succeeds(f"{psql} \"select state || ':' || workspace_user from runs where agent = 'dev' order by id desc limit 1\" | grep -qx 'succeeded:{slow_user}'")
+
 # The backend's user has no systemd rights of its own: not as root, another system user or no user, not under
 # another unit name, and it cannot touch gitea, postgresql or nginx. Its one way in is the ferro-run helper.
 be = "sudo -u ferromancer "

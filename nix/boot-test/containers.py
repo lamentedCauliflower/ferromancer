@@ -25,3 +25,22 @@ for n in (1, 2):  # the second pair runs on the same two pool users, after the f
         ferro.succeed(f"test -z \"$(ls -A /home/{u})\" && test ! -e /run/{u}")  # wiped at the end
         ferro.fail(f"pgrep -u {u}")  # podman, its service and the containers went with the unit
     ferro.fail("grep -q /run/pool /proc/mounts")  # none of the Run's mounts is left in the guest
+
+# The Run timeout with a stack up (`timer` has 60 s here): the unit's whole cgroup is killed within seconds of it, not after Podman's or
+# the container's own 90 s stop timeout (the containers ignore SIGTERM), and nothing of the Run's containers, processes or mounts is left.
+ferro.succeed("touch /run/hold")
+ferro.succeed(start("timer"))
+ferro.wait_until_succeeds(f"test $({psql} \"select count(*) from runs where agent = 'timer' and state = 'running'\") = 1")
+user = sql("select workspace_user from runs where agent = 'timer'")
+ferro.wait_until_succeeds(in_ns(user, "curl -sf -m 3 http://127.0.0.1:8080/") + f" | grep -qx {user}")
+ferro.succeed(f"pgrep -u {user} -x httpd")  # control: the containers' processes are the pool user's
+assert int(sql("select extract(epoch from now() - started_at) from runs where agent = 'timer'").split(".")[0]) < 55, "the stack came up too late for the timeout"
+ferro.wait_until_succeeds(f"{psql} \"select state || ':' || exit_reason from runs where agent = 'timer'\" | grep -qx 'timed_out:run timeout of 60s'")
+late = float(sql("select extract(epoch from ended_at - started_at) - 60 from runs where agent = 'timer'"))
+print(f"timeout kill took {late:.1f}s past the limit")
+assert 0 <= late < 15, late
+ferro.fail(f"pgrep -u {user}")
+ferro.fail("pgrep -x 'conmon|httpd|podman'")
+ferro.fail("grep -q /run/pool /proc/mounts")
+ferro.succeed(f"test -z \"$(ls -A /home/{user})\" && test ! -e /run/{user}")
+ferro.fail("systemctl list-units --plain --no-legend 'ferro-run-*' | grep -q .")

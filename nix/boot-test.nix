@@ -107,8 +107,8 @@ let
     { bash = "echo web=$(curl -s -m 3 http://127.0.0.1:8080/)"; }
   ] ]);
   # `net` adds those two machines (and blocks the second from the Runs); `header` is Python that runs before the prelude;
-  # `only` keeps just those Agents; `pi` is the fake Pi script.
-  mk = name: { net ? false, header ? (_: ""), only ? null, pi ? script net }: pkgs.testers.runNixOSTest {
+  # `only` keeps just those Agents; `pi` is the fake Pi script; `timeout` is the Run timeout of the Agent `timer`, in seconds.
+  mk = name: { net ? false, header ? (_: ""), only ? null, pi ? script net, timeout ? 20 }: pkgs.testers.runNixOSTest {
     name = "ferro-${name}";
     nodes = lib.optionalAttrs net {
       outside = webNode "hello-internet";
@@ -128,7 +128,7 @@ let
         ferromancer.chatIdleSeconds = 30; # long enough for the chat sections to finish a turn and send the next message in time
         ferromancer.pi.command = [ "${pkgs.coreutils}/bin/env" "FAKE_PI_SCRIPT=${pi}" "${package}/bin/fake-pi" ];
         ferromancer.operator = { username = "op"; email = "op@example.com"; passwordFile = "/run/host-secrets/op"; };
-        # Every check has them all: a few exist to be unhealthy or capped (squat, nokey, badmodel, capped) or to be made so
+        # Every check has them all: a few exist to be unhealthy or capped (squat, nokey, badmodel, capped, timer) or to be made so
         # (ghoul), which is harmless until a check does it.
         ferromancer.agents = lib.filterAttrs (n: _: only == null || lib.elem n only) {
           boss = { role = "owner"; description = "owns"; model = "anthropic/m"; chat.enable = true; };
@@ -140,6 +140,7 @@ let
           squat = { role = "implementer"; description = "has its name taken"; model = "anthropic/m"; reportsTo = "boss"; };
           ghoul = { role = "implementer"; description = "is made unhealthy"; model = "anthropic/m"; reportsTo = "boss"; };
           capped = { role = "implementer"; description = "has a tiny daily cost cap"; model = "anthropic/m"; reportsTo = "boss"; dailyCostCap = 0.0005; };
+          timer = { role = "implementer"; description = "has a short Run timeout"; model = "anthropic/m"; reportsTo = "boss"; runTimeout = timeout; };
           nokey = { role = "implementer"; description = "its provider's key file is missing"; model = "gone/m"; reportsTo = "boss"; };
           badmodel = { role = "implementer"; description = "its model is not the provider's"; model = "anthropic/nope"; reportsTo = "boss"; };
         };
@@ -191,6 +192,8 @@ in
   # Rootless Podman in a Run: `docker build` and a compose stack, offline, the same published port in concurrent Runs, nothing left for the next Run.
   containers = mk "containers" {
     net = true;
+    timeout = 60; # the stack is up well before it
+
     pi = containersScript;
     header = _: ''
       outside.wait_for_unit("http.service")

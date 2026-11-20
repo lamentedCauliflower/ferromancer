@@ -73,6 +73,8 @@ async fn list(State(s): State<Agents>) -> Result<Json<Vec<Summary>>, Failure> {
 struct Limits {
     /// USD per UTC day; null is no cap.
     daily_cost_cap: Option<f64>,
+    /// Seconds a Run may last before it is killed and recorded as timed_out.
+    run_timeout: u64,
 }
 
 #[derive(Serialize)]
@@ -95,7 +97,7 @@ async fn detail(State(s): State<Agents>, Path(name): Path<String>) -> Result<Jso
     (filters.agent, filters.limit) = (Some(name.clone()), Some(RECENT_RUNS));
     let runs = runs::list(State(s.db.clone()), Query(filters)).await?.0.runs;
     Ok(Json(Detail {
-        limits: Limits { daily_cost_cap: a.daily_cost_cap },
+        limits: Limits { daily_cost_cap: a.daily_cost_cap, run_timeout: a.run_timeout },
         spent_today: spent_today(&s.db, &name).await.map_err(ise)?,
         agent: summary(&name, a, h),
         runs,

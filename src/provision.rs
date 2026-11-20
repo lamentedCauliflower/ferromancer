@@ -36,6 +36,8 @@ pub struct Agent {
     pub model: String,
     /// USD per UTC day; none when null.
     pub daily_cost_cap: Option<f64>,
+    /// Seconds a Run may last; ferro-run enforces it (RuntimeMaxSec), the supervisor reads it to tell a timeout from a crash.
+    pub run_timeout: u64,
     #[serde(default)]
     pub chat: Chat,
 }
@@ -64,6 +66,10 @@ impl Config {
 
     pub fn has_implementer(&self, name: &str) -> bool {
         self.agents.get(name).is_some_and(|a| a.role == "implementer")
+    }
+
+    pub fn run_timeout(&self, name: &str) -> std::time::Duration {
+        std::time::Duration::from_secs(self.agents.get(name).map_or(u64::MAX, |a| a.run_timeout))
     }
 
     pub fn daily_cost_cap(&self, name: &str) -> Option<f64> {
