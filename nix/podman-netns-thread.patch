@@ -1,0 +1,21 @@
+--- a/vendor/go.podman.io/common/libnetwork/internal/rootlessnetns/netns_linux.go
++++ b/vendor/go.podman.io/common/libnetwork/internal/rootlessnetns/netns_linux.go
+@@ -8,6 +8,7 @@
+ 	"net"
+ 	"os"
+ 	"path/filepath"
++	"runtime"
+ 	"strconv"
+ 	"strings"
+ 
+@@ -557,6 +558,10 @@
+ 	}
+ 
+ 	return nsRef.Do(func(_ netns.NetNS) error {
++		// setupMounts unshares this thread's mount namespace and nothing restores it. Do unlocks the thread when it
++		// returns, so the runtime would reuse it, and any mount made on it (a container's rootfs, its netns) would
++		// land in this private namespace. Lock it once more: it then stays locked, and the runtime discards it.
++		runtime.LockOSThread()
+ 		if err := n.setupMounts(); err != nil {
+ 			return err
+ 		}

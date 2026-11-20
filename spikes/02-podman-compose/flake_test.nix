@@ -1,4 +1,8 @@
-# Throwaway spike: ticket 02. Rootless podman + compose inside pasta ns, as pool user.
+# Ticket 60: the flake in spike 02's compose scenario, as a loop. `up -d` and `down` of the two-service stack, `iters` times, on
+# the production launch recipe (nix/guest.nix runNs and the unit settings of ferro-run).
+#   nix-build flake_test.nix --arg patched false   fails on the first `up -d` (asserted: the test passes when it does)
+#   nix-build flake_test.nix --arg patched true    passes all `iters` runs, no retry (asserted)
+{ patched ? true, iters ? 20 }:
 let
   pkgs = import <nixpkgs> { };
   img = pkgs.dockerTools.buildImage {
@@ -9,33 +13,6 @@ let
     config.Env = [ "PATH=/bin" ];
     extraCommands = "mkdir -m 1777 tmp";
   };
-  probe = pkgs.writeShellScript "probe" ''
-    set -x
-    id; cat /proc/self/uid_map
-    H=$HOME/pd; mkdir -p $H/root $H/cfg
-    cat > $H/cfg/storage.conf <<C
-    [storage]
-    driver = "overlay"
-    graphroot = "$H/root"
-    runroot = "$XDG_RUNTIME_DIR/rr"
-    [storage.options]
-    ignore_chown_errors = "true"
-    C
-    cat > $H/cfg/containers.conf <<C
-    [engine]
-    cgroup_manager = "cgroupfs"
-    events_logger = "file"
-    tmp_dir = "$XDG_RUNTIME_DIR/libpod"
-    static_dir = "$H/libpod"
-    volume_path = "$H/volumes"
-    [network]
-    network_config_dir = "$H/net"
-    C
-    export CONTAINERS_STORAGE_CONF=$H/cfg/storage.conf CONTAINERS_CONF=$H/cfg/containers.conf
-    podman --cgroup-manager=cgroupfs info 2>&1 | grep -iE "graphDriver|rootless|cgroup|network|pasta|slirp|overlay" | head
-    podman --cgroup-manager=cgroupfs pull outside:5000/spike:latest 2>&1 | tail -5
-    podman --cgroup-manager=cgroupfs run --rm outside:5000/spike:latest sh -c 'id; echo hi' 2>&1 | tail -5
-  '';
   compose = pkgs.writeText "compose.yaml" ''
     services:
       web:
@@ -49,41 +26,42 @@ let
         depends_on: [web]
   '';
   inner = pkgs.writeShellScript "inner" ''
+    printf '[engine]\ncgroup_manager="cgroupfs"\nevents_logger="file"\n' > $HOME/containers.conf
     export CONTAINERS_CONF=$HOME/containers.conf
-    printf '[engine]
-cgroup_manager="cgroupfs"
-events_logger="file"
-' > $CONTAINERS_CONF
-    podman --log-level=debug system service --time=0 unix://$XDG_RUNTIME_DIR/podman.sock >/tmp/p/svc-$POOL_USER.log 2>&1 &
+    podman system service --time=0 unix://$XDG_RUNTIME_DIR/podman.sock >$HOME/svc.log 2>&1 &
+    svc=$!
     export DOCKER_HOST=unix://$XDG_RUNTIME_DIR/podman.sock
     sleep 2
-    docker pull outside:5000/spike:latest >/dev/null 2>&1
-    docker run --rm outside:5000/spike:latest true && echo WARMED
+    docker pull outside:5000/spike:latest 2>&1 | tail -2
     fails=0
-    for i in 1; do
-      docker compose -f ${compose} up -d >/tmp/p/up-$i-$POOL_USER.log 2>&1
-      st=$(docker ps -a --format '{{.Names}}={{.Status}}' | tr '
-' ' ')
-      echo "iter $i: $st"
-      if docker ps -a --format '{{.Status}}' | grep -q Created; then
-        fails=$((fails+1)); echo "FAIL $i"; tail -3 /tmp/p/up-$i-$POOL_USER.log | cut -c1-200
-        grep -n -B25 'not found in' /tmp/p/svc-$POOL_USER.log | grep -v 'oom_score\|Notify\|Received' | cut -c1-260 | tail -30
-        for c in web probe; do echo "INSPECT $c: $(docker inspect store-$c-1 --format 'env={{.Config.Env}} cmd={{.Config.Cmd}} ep={{.Config.Entrypoint}} wd={{.Config.WorkingDir}} state={{.State.Status}} err={{.State.Error}}')"; done; podman start store-probe-1 2>&1 | tail -2 | cut -c1-200
-        docker compose -f ${compose} up -d >/dev/null 2>&1; echo "RETRY rc=$? -> $(docker ps -a --format '{{.Names}}={{.Status}}' | tr '\n' ' ')"; sleep 3; echo "SELF after retry: $(curl -s --max-time 3 127.0.0.1:8080)"
+    for i in $(seq ${toString iters}); do
+      T0=$(date +%s)
+      docker compose -f ${compose} up -d >$HOME/up.log 2>&1
+      up=$(docker ps --filter status=running --format '{{.Names}}' | sort | tr '\n' ' ')
+      for k in 1 2 3 4 5 6 7 8 9 10; do # the stack is up; its web service takes a moment to listen
+        seen=$(docker exec store-probe-1 curl -s --max-time 3 web:8080 2>&1)
+        [ "$seen" = "$POOL_USER" ] && break; sleep 1
+      done
+      echo "iter $i: $(( $(date +%s) - T0 ))s running: $up probe sees: $seen"
+      if [ "$up" != "store-probe-1 store-web-1 " ] || [ "$seen" != "$POOL_USER" ]; then
+        fails=1; echo "FAIL iter $i"; tail -3 $HOME/up.log | cut -c1-200; docker images; tail -5 $HOME/svc.log | cut -c1-300
+        docker ps -a --format '{{.Names}}: {{.Status}} {{.State}}'
+        for c in web probe; do docker inspect store-$c-1 --format "$c: {{.State.Status}} {{.State.Error}}"; done; break
       fi
-      timeout 60 podman rm -fa -t 0 >/dev/null 2>&1; timeout 30 podman network rm -f store_default >/dev/null 2>&1
+      docker compose -f ${compose} down -t 1 >/dev/null 2>&1
     done
     echo "TOTAL FAILS: $fails"
+    kill $svc
   '';
+  # nix/guest.nix runNs, with the unit's HOME and runtime directory.
   outer = pkgs.writeShellScript "outer" ''
     export _CONTAINERS_USERNS_CONFIGURED=done _CONTAINERS_ROOTLESS_UID=$(id -u) _CONTAINERS_ROOTLESS_GID=$(id -g)
-    exec unshare --user --map-root-user --map-auto --mount -- sh -c '
+    exec unshare --user --map-root-user --map-auto --mount -- sh -ec '
       mount -t tmpfs none /run/systemd
-      NS=$XDG_RUNTIME_DIR/pasta-ns; touch $NS
-      unshare --net=$NS true
-      pasta --config-net -t none -u none -T none -U none --netns $NS >/dev/null
-      exec nsenter --net=$NS -- ${inner}
-    '
+      NS=$XDG_RUNTIME_DIR/pasta-ns; touch "$NS"
+      unshare --net="$NS" true
+      pasta --config-net -t none -u none -U none --no-map-gw -T 3000 --netns "$NS" >/dev/null
+      exec nsenter --net="$NS" -- ${inner}'
   '';
 in
 pkgs.testers.runNixOSTest {
@@ -95,8 +73,8 @@ pkgs.testers.runNixOSTest {
   };
   nodes.guest = { pkgs, ... }: {
     virtualisation.memorySize = 2048;
-    virtualisation.diskSize = 4096;
-    virtualisation.podman = { enable = true; dockerCompat = true; };
+    virtualisation.diskSize = 6144;
+    virtualisation.podman = { enable = true; dockerCompat = true; package = if patched then import ../../nix/podman.nix pkgs.podman else pkgs.podman; };
     virtualisation.containers.registries.settings.registry = [{ location = "outside:5000"; insecure = true; }];
     users.users = {
       pool1 = { isNormalUser = true; autoSubUidGidRange = true; };
@@ -109,17 +87,18 @@ pkgs.testers.runNixOSTest {
     outside.wait_for_open_port(5000)
     outside.succeed("skopeo copy --dest-tls-verify=false docker-archive:${img} docker://localhost:5000/spike:latest")
     guest.wait_for_unit("multi-user.target")
-    guest.succeed("mkdir -p /tmp/p && chmod 777 /tmp/p")
-    def run(u, cmd, **kw):
-        # mimic supervisor: transient system unit as the pool user, delegated cgroup, own runtime dir
-        q = cmd.replace("'", "'\\'''")
-        return f"systemd-run --wait --pipe --collect -p User={u} -p Delegate=yes -p RuntimeDirectory={u} -p WorkingDirectory=/tmp/p " \
-               f"-E PATH=/run/wrappers/bin:/run/current-system/sw/bin -E XDG_RUNTIME_DIR=/run/{u} -E HOME=/home/{u} -- sh -c '{q}'"
-    guest.succeed("${pkgs.python3}/bin/python3 -m http.server 9999 --bind 127.0.0.1 -d ${pkgs.writeTextDir "index.html" "host-loopback"} >/dev/null 2>&1 &")
-    guest.sleep(1)
-    cmd = " & ".join(run(u, "${outer}").replace("-E HOME", f"-E POOL_USER={u} -E HOME") + f" >/tmp/out-{u}.log 2>&1" for u in ("pool1",)) + " & wait"
-    code, out = guest.execute(cmd)
-    for u in ("pool1",):
-        print("=====", u); print(guest.execute(f"grep -v -e '^ *$' -e 'forwarding rules' /tmp/out-{u}.log | tail -25; echo ---; tail -c 600 /tmp/p/svc-{u}.log")[1])
+    # the unit settings of ferro-run
+    guest.execute(
+        "systemd-run --wait --pipe --collect -p User=pool1 -p Delegate=yes -p RuntimeDirectory=pool1 -p WorkingDirectory=/home/pool1 "
+        "-p PrivateTmp=yes -p PrivateIPC=yes -p TemporaryFileSystem=/dev/shm:mode=1777 "
+        "-E PATH=/run/wrappers/bin:/run/current-system/sw/bin -E XDG_RUNTIME_DIR=/run/pool1 -E HOME=/home/pool1 -E POOL_USER=pool1 "
+        "-- ${outer} 2>&1 | tee /tmp/out.log"
+    )
+    out = guest.execute("grep -E '^(iter|FAIL|TOTAL)' /tmp/out.log; grep -E 'level=(error|warning)' /home/pool1/svc.log | cut -c1-300 | tail -15; cat /tmp/out.log | tail -20")[1]
+    print(out)
+    if ${if patched then "True" else "False"}:
+        assert "TOTAL FAILS: 0" in out and "iter ${toString iters}:" in out, "the stack did not come up ${toString iters} times in a row"
+    else:
+        assert "TOTAL FAILS: 1" in out, "the flake did not reproduce"
   '';
 }

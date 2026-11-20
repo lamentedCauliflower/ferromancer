@@ -61,10 +61,11 @@ let
   # Every Run starts in its own user, mount and network namespaces (spike 02's recipe, as the pool user): the netns is a
   # bind mount that goes with the mount namespace, and pasta (no auto-forwarding, no route to the guest's loopback)
   # gives it the internet and one forward, Gitea, on the Run's own loopback. Pasta sits in the unit's cgroup, so it
-  # ends with the unit. Inside, uid 0 is the pool user and its subuid range maps to 1..65536.
+  # ends with the unit. Inside, uid 0 is the pool user and its subuid range maps to 1..65536. The netns file must not be
+  # named `netns`: rootless Podman keeps its containers' network namespaces in a directory of that name.
   runNs = pkgs.writeShellScript "ferro-run-ns" ''
     exec ${pkgs.util-linux}/bin/unshare --user --map-root-user --map-auto --mount -- ${pkgs.runtimeShell} -ec '
-      NS=$XDG_RUNTIME_DIR/netns; touch "$NS"
+      NS=$XDG_RUNTIME_DIR/pasta-ns; touch "$NS"
       ${pkgs.util-linux}/bin/unshare --net="$NS" true
       ${pkgs.passt}/bin/pasta --config-net -t none -u none -U none --no-map-gw -T ${toString giteaPort} --netns "$NS" >/dev/null
       exec ${pkgs.util-linux}/bin/nsenter --net="$NS" -- "$@"' sh "$@"
