@@ -8,9 +8,32 @@ let
   configFile = pkgs.writeText "ferromancer.json" (builtins.toJSON {
     operator = cfg.operator.username;
     inherit (cfg) org agents maxConcurrentRuns chatIdleSeconds;
+    mirror = mirrorFiles;
     piCommand = cfg.pi.command;
     modelsFile = "${cfg.pi.models}";
   });
+  # The Config Mirror's files (path to text): what Agents may know of each Agent, never a key, a key file or a token.
+  mirrorFiles = let
+    list = xs: if xs == [ ] then "none" else lib.concatStringsSep ", " xs;
+  in {
+    "AGENTS.md" = ''
+      # Agents
+
+      ${lib.concatStringsSep "\n" (lib.mapAttrsToList (n: a: "- [${n}](agents/${n}.md), ${a.role}: ${a.description}") cfg.agents)}
+    '';
+  } // lib.mapAttrs' (n: a: lib.nameValuePair "agents/${n}.md" ''
+    # ${n}
+
+    - Role: ${a.role}
+    - Description: ${a.description}
+    - Reports to: ${if a.reportsTo == null then "none" else a.reportsTo}
+    - Skills: ${list bundles.${n}.skillNames}
+    - Tools excluded: ${list a.tools.exclude}
+
+    ## Prompt
+
+    ${if a.prompt == "" then "(none of its own)" else a.prompt}
+  '') cfg.agents;
   giteaPort = 3000; # a Run reaches it on its own loopback at this same port (pasta -T)
   api = "http://127.0.0.1:${toString giteaPort}/api"; # what nginx forwards, minus the /gitea prefix
   ferroUrl = lib.removeSuffix "/gitea/" cfg.rootUrl; # where browsers reach the backend

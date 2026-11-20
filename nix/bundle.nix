@@ -36,9 +36,10 @@ lib.mapAttrs (name: a:
     model = lib.concatStringsSep "/" (lib.tail (lib.splitString "/" a.model)); # ids may hold slashes
     p = providers.${provider} or { baseUrl = null; api = null; }; # an undeclared one is host.nix's assertion
     extensions = map extension a.extensions;
+    skills = map skill (map (builtin: { inherit builtin; }) roleSkills.${a.role} ++ a.skills);
   in
-  # `extensions` is for the checks, which build one on its own.
-  { inherit extensions; } // pkgs.linkFarm "ferro-pi-${name}" [
+  # `extensions` is for the checks, which build one on its own; `skillNames` is for the Config Mirror.
+  { inherit extensions; skillNames = map (s: s.name) skills; } // pkgs.linkFarm "ferro-pi-${name}" [
     { name = "settings.json"; path = json "settings.json" ({
         defaultProvider = provider;
         defaultModel = model;
@@ -52,6 +53,6 @@ lib.mapAttrs (name: a:
     { name = "models.json"; path = json "models.json" { providers.${provider} = { apiKey = "$FERRO_API_KEY"; }
         // lib.filterAttrs (_: v: v != null) { inherit (p) baseUrl api; }
         // lib.optionalAttrs (p.api != null) { models = [{ id = model; reasoning = !(builtins.elem a.thinking [ null "off" ]); }]; }; }; }
-    { name = "skills"; path = pkgs.linkFarm "ferro-skills-${name}" (map skill (map (builtin: { inherit builtin; }) roleSkills.${a.role} ++ a.skills)); } # Pi discovers <agent dir>/skills/*/SKILL.md
+    { name = "skills"; path = pkgs.linkFarm "ferro-skills-${name}" skills; } # Pi discovers <agent dir>/skills/*/SKILL.md
     { name = "APPEND_SYSTEM.md"; path = pkgs.writeText "APPEND_SYSTEM.md" (prompt a + "\n"); }
   ]) agents

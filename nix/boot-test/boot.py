@@ -191,6 +191,57 @@ for n in ["nokey", "badmodel"]:
     assert ferro.succeed(f"{psql} \"select count(*) from runs where agent = '{n}'\"").strip() == "0"
 ferro.succeed(bot("boss", "/repos/ferro/r1/issues/4", '{"state":"closed"}') + " -X PATCH | grep -q 201")
 
+# The Config Mirror: the org's `config` repository, regenerated from Nix on every start with every Agent and no secret;
+# a start that changes nothing makes no commit. Agents read it and open issues on it, but cannot push or open pull requests.
+mirror = "/repos/ferro/config"
+raw = lambda path: ferro.succeed(op + f"{mirror}/raw/{path}?ref=main")
+commits = lambda: len(json.loads(ferro.succeed(op + f"{mirror}/commits?limit=50")))
+everyone = ["boss", "dev", "rev", "rev2", "plan", "squat", "ghoul", "capped", "timer", "nokey", "badmodel"]
+ferro.wait_until_succeeds(op + f"{mirror}/raw/AGENTS.md?ref=main")
+index = raw("AGENTS.md")
+for n in everyone:
+    assert f"- [{n}](agents/{n}.md), " in index, index
+assert "- [rev](agents/rev.md), reviewer: reviews\n" in index, index
+dev_md = raw("agents/dev.md")
+for line in ["Role: implementer", "Description: builds", "Reports to: boss", "Skills: implement, tdd, ferro-placeholder, hi", "Tools excluded: bash", "DEV-PROMPT"]:
+    assert line in dev_md, dev_md
+assert "Reports to: none" in raw("agents/boss.md") and "Skills: grill-with-docs, to-spec, domain-modeling" in raw("agents/boss.md")
+ferro.succeed("cd /tmp && rm -rf cfg && git clone -q http://op:hunter2hunter2@127.0.0.1/gitea/ferro/config.git cfg")
+ferro.succeed("test $(ls /tmp/cfg/agents | wc -l) = " + str(len(everyone)))
+ferro.fail("grep -rIlE 'sk-test|sk-other|hunter2|host-secrets|apiKey|password' /tmp/cfg --exclude-dir=.git")
+for n in agents:
+    ferro.fail(f"grep -rIlF \"$({tok.format(n)})\" /tmp/cfg --exclude-dir=.git")
+ferro.succeed(op + mirror + " | grep -q '\"has_pull_requests\":false'")
+# Read yes (a clone), push no (to main or any other branch, by git or the API), pull request no, issue yes.
+for n in ["dev", "boss"]:
+    clone = f"cd /tmp && rm -rf cfg-{n} && git clone -q http://{n}:$({tok.format(n)})@127.0.0.1/gitea/ferro/config.git cfg-{n} && cd cfg-{n} && echo {n} > {n} && git add {n} && {git} commit -qm {n}"
+    ferro.succeed(clone)
+    ferro.fail(f"cd /tmp/cfg-{n} && git push origin HEAD:main")
+    ferro.fail(f"cd /tmp/cfg-{n} && git push origin HEAD:refs/heads/{n}")
+    ferro.fail(bot(n, mirror + "/contents/x", '{"content":"aGk=","branch":"main"}') + " -X POST | grep -q '^2'")
+    ferro.fail(bot(n, mirror + "/contents/x", '{"content":"aGk=","branch":"x","old_branch":"main"}') + " -X POST | grep -q '^2'")
+    ferro.fail(bot(n, mirror + "/pulls", '{"head":"main","base":"main","title":"t"}') + " | grep -q '^2'")
+ferro.succeed(bot("dev", mirror + "/issues", '{"title":"hire a planner","assignees":["op"]}') + " | grep -q 201")
+ferro.fail("journalctl -u ferromancer --no-pager | grep -q 'ferro/config'")  # the sweep reads the repo without a skip line
+# Edited behind Ferromancer's back (a changed file, a stray one), it is put back by one commit on the next start.
+trees = "journalctl -u gitea --no-pager | grep -c 'completed GET /api/v1/repos/ferro/config/git/trees'"
+sha = json.loads(ferro.succeed(op + f"{mirror}/contents/AGENTS.md?ref=main"))["sha"]
+files = [{"operation": "update", "path": "AGENTS.md", "content": "eA==", "sha": sha}, {"operation": "create", "path": "agents/gone.md", "content": "eA=="}]
+ferro.succeed(op + mirror + f"/contents -d {shlex.quote(json.dumps({'branch': 'main', 'message': 'tamper', 'files': files}))}")
+n_before = commits()
+seen = int(ferro.succeed(trees))
+ferro.systemctl("restart ferromancer")
+ferro.wait_until_succeeds(f"test $({trees}) -gt {seen}")
+ferro.wait_until_succeeds(op + f"{mirror}/raw/AGENTS.md?ref=main | grep -q reviews")
+ferro.fail(op + f"{mirror}/raw/agents/gone.md?ref=main")
+assert raw("AGENTS.md") == index and commits() == n_before + 1
+# A start with nothing to change makes no commit.
+seen = int(ferro.succeed(trees))
+ferro.systemctl("restart ferromancer")
+ferro.wait_until_succeeds(f"test $({trees}) -gt {seen}")
+ferro.sleep(3)
+assert commits() == n_before + 1
+
 # Secrets: the service reads its credentials (the Operator's password; provider keys go to Runs alone, so a missing
 # one does not stop it); a pool user can read neither the files nor the service's copies.
 ferro.succeed("sudo -u ferromancer grep -q hunter2hunter2 /run/credentials/ferromancer.service/operator-password")

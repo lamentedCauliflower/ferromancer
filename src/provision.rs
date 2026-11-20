@@ -5,6 +5,7 @@ use reqwest::{Client, Method, RequestBuilder, StatusCode};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::PgPool;
+use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use std::collections::BTreeMap;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -23,6 +24,8 @@ pub struct Config {
     pub pi_command: Vec<String>,
     /// JSON file (nix/guest.nix): provider to the model ids it knows, or null for a provider with an endpoint of its own.
     models_file: String,
+    /// The Config Mirror's files (nix/guest.nix): path to text.
+    mirror: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -101,20 +104,28 @@ pub fn gitea(cfg: &Config) -> Result<Gitea> {
     })
 }
 
+/// The branch protection rule of an org repo: the standard one on `main`, or, for the Config Mirror, one on every branch that only the Operator may push to.
+fn rule(cfg: &Config, repo: &str) -> Value {
+    if repo == mirror_repo(cfg) {
+        return json!({ "branch_name": "**", "rule_name": "**", "enable_push": true, "enable_push_whitelist": true,
+            "push_whitelist_usernames": [cfg.operator], "push_whitelist_teams": [], "enable_merge_whitelist": false });
+    }
+    let reviewers = team_name("reviewer");
+    json!({ "branch_name": "main", "rule_name": "main", "enable_push": false, "enable_push_whitelist": false,
+        "push_whitelist_usernames": [], "push_whitelist_teams": [],
+        "enable_merge_whitelist": true, "merge_whitelist_usernames": [], "merge_whitelist_teams": [reviewers],
+        "required_approvals": 1, "block_on_official_review_requests": true, "enable_approvals_whitelist": true, "approvals_whitelist_username": [], "approvals_whitelist_teams": [reviewers],
+        "block_admin_merge_override": true, "protected_file_patterns": "", "unprotected_file_patterns": "" })
+}
+
 /// Makes every org repo standard (ADR 0002). Agents act only through their Role team, so any direct collaborator
 /// access is stripped (Gitea makes a repo's creator an admin, who could edit or delete its protection). Every `main`
 /// rule is then reset (or recreated) to: no direct push, one approval from the reviewer team and no reviewer still
 /// requested (so reviewers in series all review), only the reviewer team
-/// merges, no admin override, no file patterns that bypass it. A repo that fails is logged and skipped; only the org listing failing fails the sweep.
+/// merges, no admin override, no file patterns that bypass it. The Config Mirror gets its own rule (`rule`). A repo that fails is logged and skipped; only the org listing failing fails the sweep.
 /// ponytail: lists every repo each sweep; fine for a LAN-sized Ferro, use the repo-created webhook (ticket 31) to narrow.
 pub async fn protect(cfg: &Config) -> Result<()> {
     let g = gitea(cfg)?;
-    let reviewers = team_name("reviewer");
-    let rule = json!({ "branch_name": "main", "rule_name": "main", "enable_push": false, "enable_push_whitelist": false,
-        "push_whitelist_usernames": [], "push_whitelist_teams": [],
-        "enable_merge_whitelist": true, "merge_whitelist_usernames": [], "merge_whitelist_teams": [reviewers],
-        "required_approvals": 1, "block_on_official_review_requests": true, "enable_approvals_whitelist": true, "approvals_whitelist_username": [], "approvals_whitelist_teams": [reviewers],
-        "block_admin_merge_override": true, "protected_file_patterns": "", "unprotected_file_patterns": "" });
     for page in 1.. {
         let repos: Vec<Value> = g.as_operator(Method::GET, &format!("/orgs/{}/repos?limit=50&page={page}", cfg.org)).send().await?.error_for_status()?.json().await?;
         if repos.is_empty() {
@@ -123,7 +134,7 @@ pub async fn protect(cfg: &Config) -> Result<()> {
         for r in repos {
             let name = r["full_name"].as_str().ok_or("repo without full_name")?;
             // One repo failing (deleted mid-sweep, archived, a 5xx) must not leave the others unprotected.
-            if let Err(e) = protect_repo(&g, cfg, name, &rule).await {
+            if let Err(e) = protect_repo(&g, cfg, name, &rule(cfg, name)).await {
                 eprintln!("protecting {name} failed, skipping it this sweep: {e}");
             }
         }
@@ -137,11 +148,12 @@ async fn protect_repo(g: &Gitea, cfg: &Config, name: &str, rule: &Value) -> Resu
         g.as_operator(Method::DELETE, &format!("{repo}/collaborators/{agent}")).send().await?.error_for_status()?;
     }
     let path = format!("{repo}/branch_protections");
-    let current = g.as_operator(Method::GET, &format!("{path}/main")).send().await?;
+    let path_rule = format!("{path}/{}", rule["rule_name"].as_str().unwrap_or("main"));
+    let current = g.as_operator(Method::GET, &path_rule).send().await?;
     let (method, url) = if current.status() == StatusCode::NOT_FOUND {
         (Method::POST, path)
     } else if differs(&current.error_for_status()?.json().await?, rule) {
-        (Method::PATCH, format!("{path}/main"))
+        (Method::PATCH, path_rule)
     } else {
         return Ok(());
     };
@@ -173,6 +185,53 @@ pub async fn run(cfg: &Config, pool: &PgPool, retry_only: bool) -> Result<()> {
         }
         sqlx::query("insert into agents_state (agent, healthy, reason) values ($1, $2, $3) on conflict (agent) do update set healthy = excluded.healthy, reason = excluded.reason")
             .bind(name).bind(failure.is_none()).bind(failure).execute(pool).await?;
+    }
+    if retry_only { Ok(()) } else { mirror(&gitea, cfg).await }
+}
+
+fn mirror_repo(cfg: &Config) -> String {
+    format!("{}/config", cfg.org)
+}
+
+/// Regenerates the Config Mirror, the org's `config` repository, from `cfg.mirror`, as the Operator: one commit, and only when a
+/// file differs. Read-only to Agents: the Operator alone may push (the rule `protect` keeps), and pull requests are off.
+async fn mirror(g: &Gitea, cfg: &Config) -> Result<()> {
+    let (repo, branch) = (mirror_repo(cfg), "main");
+    if g.as_operator(Method::GET, &format!("/repos/{repo}")).send().await?.status() == StatusCode::NOT_FOUND {
+        g.as_operator(Method::POST, &format!("/orgs/{}/repos", cfg.org))
+            .json(&json!({ "name": "config", "private": true, "default_branch": branch, "description": "Read-only: Agent configuration, regenerated from Nix on every start" }))
+            .send().await?.error_for_status()?;
+    }
+    let want = json!({ "has_pull_requests": false, "has_issues": true });
+    if differs(&g.as_operator(Method::GET, &format!("/repos/{repo}")).send().await?.error_for_status()?.json().await?, &want) {
+        g.as_operator(Method::PATCH, &format!("/repos/{repo}")).json(&want).send().await?.error_for_status()?;
+    }
+    // Before any Agent could push to a repo that exists only just.
+    protect_repo(g, cfg, &repo, &rule(cfg, &repo)).await?;
+    // path to blob sha, from the tree (an empty repo has no branch yet: nothing there).
+    let tree = g.as_operator(Method::GET, &format!("/repos/{repo}/git/trees/{branch}?recursive=true&per_page=1000")).send().await?;
+    let have: BTreeMap<String, String> = if tree.status().is_success() {
+        let t: Value = tree.json().await?;
+        t["tree"].as_array().into_iter().flatten().filter(|e| e["type"] == "blob")
+            .filter_map(|e| Some((e["path"].as_str()?.to_string(), e["sha"].as_str()?.to_string()))).collect()
+    } else {
+        BTreeMap::new()
+    };
+    let mut files = vec![];
+    for (path, text) in &cfg.mirror {
+        let op = match have.get(path) {
+            None => "create",
+            Some(_) if g.as_operator(Method::GET, &format!("/repos/{repo}/raw/{path}?ref={branch}")).send().await?.error_for_status()?.text().await? == *text => continue,
+            Some(_) => "update",
+        };
+        files.push(json!({ "operation": op, "path": path, "content": B64.encode(text), "sha": have.get(path) }));
+    }
+    for (path, sha) in have.iter().filter(|(p, _)| !cfg.mirror.contains_key(*p)) {
+        files.push(json!({ "operation": "delete", "path": path, "sha": sha }));
+    }
+    if !files.is_empty() {
+        g.as_operator(Method::POST, &format!("/repos/{repo}/contents")).json(&json!({ "branch": branch, "message": "Regenerate the Config Mirror from Nix", "files": files }))
+            .send().await?.error_for_status()?;
     }
     Ok(())
 }
