@@ -46,6 +46,6 @@ pkgs.runCommand "pi-packages" { nativeBuildInputs = [ pkgs.jq ]; } ''
     ${pkgs.pi-coding-agent}/bin/pi --mode rpc --no-session > out.json
   jq -c '.data.commands[] | {name, source}' out.json
   jq -e '[.data.commands[] | select(.source != "extension" or (.sourceInfo.source | startswith("builtin") | not)) | .name] | sort
-    == ["fixture-git", "fixture-npm", "skill:ferro-placeholder", "skill:ghs", "skill:hi"]' out.json
+    == ["fixture-git", "fixture-npm", "skill:ferro-placeholder", "skill:ghs", "skill:hi", "skill:implement", "skill:tdd"]' out.json
   touch $out
 ''

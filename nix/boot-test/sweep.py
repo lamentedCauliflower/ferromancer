@@ -124,6 +124,7 @@ sessionw = ferro.succeed(f"cat /state/ferromancer/runs/{ridw}.jsonl")
 assert "started by the rework trigger on pull request ferro/rw#2: rework me" in sessionw and "git push origin HEAD:'feat'" in sessionw, sessionw
 out = [e["result"]["content"][0]["text"] for e in map(json.loads, sessionw.splitlines()) if e["type"] == "tool_execution_end"]
 assert out[5].splitlines()[1] == "branch=HEAD" and "reworked" in out[5].splitlines(), out[5]  # detached at the pull request's head, not on a branch of its own
+assert {"rev", "again=rev", "reworked"} <= set(out[5].splitlines()), out[5]  # the implement skill's re-request found who asked for changes, and rev is pending again
 assert ferro.succeed("git -C /tmp/rw ls-remote origin refs/pull/2/head").split()[0] != headw  # the fix is in the pull request
 
 # The Rework cap: a reviewer that always requests changes and an implementer that only pushes an empty commit go three rounds. The fourth request-changes

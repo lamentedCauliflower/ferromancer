@@ -46,7 +46,7 @@ lib.types.submodule {
       });
       default = [ ];
       example = [ { builtin = "ferro-placeholder"; } { inline = { name = "hi"; text = "---\nname: hi\ndescription: Say hi\n---\nSay hi."; }; } ];
-      description = "Skills the Agent's Runs can load, besides its Role's default skills (owner: grill-with-docs, to-spec, domain-modeling). `inline.text` is a whole SKILL.md, frontmatter included. Fetched at build time with the given hash; a wrong one fails the build.";
+      description = "Skills the Agent's Runs can load, besides its Role's default skills (owner: grill-with-docs, to-spec, domain-modeling; planner: to-tickets; implementer: implement, tdd). `inline.text` is a whole SKILL.md, frontmatter included. Fetched at build time with the given hash; a wrong one fails the build.";
     };
     extensions = lib.mkOption {
       type = lib.types.listOf (tag {

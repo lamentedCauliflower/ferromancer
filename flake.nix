@@ -107,9 +107,14 @@
             # GLOSSARY.md's "Avoid" terms (and bare "chat" and "memory") do not appear in the prompts.
             ! grep -nwiE 'instance|deployment|node|bot|worker|employee|permissions?|rank|session|job|heartbeat|thread|sandbox|container|home|lock|eligible|handoff|alert|ready|unblocked|admin|user|human|config repo|settings repo|knowledge base' ${./nix/prompts}/*.md
             ! grep -nwP 'chat|Chat(?! (Run|Memory))|(?<!Chat )[Mm]emory(?!`)' ${./nix/prompts}/*.md
-            # An owner's bundle has its Role's default skills (ticket 47), the planner's is to-tickets (ticket 48), the others none yet, and a skill says nothing of GitHub, local trackers or Claude Code.
+            # An owner's bundle has its Role's default skills (ticket 47), the planner's is to-tickets (ticket 48), the implementer's implement and tdd (ticket 49), the reviewer's none yet, and a skill says nothing of GitHub, local trackers or Claude Code.
             test "$(ls ${b.boss}/skills)" = "$(printf '%s\n' domain-modeling grill-with-docs to-spec)"
             test "$(ls ${b.plan}/skills)" = to-tickets
+            test "$(ls ${b.dev}/skills)" = "$(printf '%s\n' implement tdd)"
+            test -z "$(ls ${b.rev}/skills)"
+            # The implementer's skill uses devenv by default (ticket 49; devenv itself is ticket 21's).
+            grep -qF 'devenv shell --' ${./nix/skills/implement/SKILL.md}
+            grep -qF 'devenv test' ${./nix/skills/implement/SKILL.md}
             ! grep -rniE '\bgh\b|github|\.scratch|linear|sub-?agents?|skill tool|slash command|AskUserQuestion' ${./nix/skills}
             touch $out
           '';

@@ -27,8 +27,8 @@ let
       ln -s ${src} $out
     '';
   json = name: v: pkgs.writeText name (builtins.toJSON v);
-  # Each Role's default skills (ticket 47), ahead of the Agent's own `skills`; the planner's is ticket 48; the implementer and reviewer sets come with tickets 49 and 50.
-  roleSkills = { owner = [ "grill-with-docs" "to-spec" "domain-modeling" ]; planner = [ "to-tickets" ]; implementer = [ ]; reviewer = [ ]; };
+  # Each Role's default skills (ticket 47), ahead of the Agent's own `skills`; the planner's is ticket 48, the implementer's ticket 49; the reviewer's comes with ticket 50.
+  roleSkills = { owner = [ "grill-with-docs" "to-spec" "domain-modeling" ]; planner = [ "to-tickets" ]; implementer = [ "implement" "tdd" ]; reviewer = [ ]; };
 in
 lib.mapAttrs (name: a:
   let
