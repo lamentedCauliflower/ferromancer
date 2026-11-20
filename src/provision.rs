@@ -98,7 +98,7 @@ pub fn gitea(cfg: &Config) -> Result<Gitea> {
 /// access is stripped (Gitea makes a repo's creator an admin, who could edit or delete its protection). Every `main`
 /// rule is then reset (or recreated) to: no direct push, one approval from the reviewer team and no reviewer still
 /// requested (so reviewers in series all review), only the reviewer team
-/// merges, no admin override, no file patterns that bypass it.
+/// merges, no admin override, no file patterns that bypass it. A repo that fails is logged and skipped; only the org listing failing fails the sweep.
 /// ponytail: lists every repo each sweep; fine for a LAN-sized Ferro, use the repo-created webhook (ticket 31) to narrow.
 pub async fn protect(cfg: &Config) -> Result<()> {
     let g = gitea(cfg)?;
@@ -114,23 +114,32 @@ pub async fn protect(cfg: &Config) -> Result<()> {
             return Ok(());
         }
         for r in repos {
-            let repo = format!("/repos/{}", r["full_name"].as_str().ok_or("repo without full_name")?);
-            for agent in cfg.agents.keys() {
-                g.as_operator(Method::DELETE, &format!("{repo}/collaborators/{agent}")).send().await?.error_for_status()?;
+            let name = r["full_name"].as_str().ok_or("repo without full_name")?;
+            // One repo failing (deleted mid-sweep, archived, a 5xx) must not leave the others unprotected.
+            if let Err(e) = protect_repo(&g, cfg, name, &rule).await {
+                eprintln!("protecting {name} failed, skipping it this sweep: {e}");
             }
-            let path = format!("{repo}/branch_protections");
-            let current = g.as_operator(Method::GET, &format!("{path}/main")).send().await?;
-            let (method, url) = if current.status() == StatusCode::NOT_FOUND {
-                (Method::POST, path)
-            } else if differs(&current.error_for_status()?.json().await?, &rule) {
-                (Method::PATCH, format!("{path}/main"))
-            } else {
-                continue;
-            };
-            g.as_operator(method, &url).json(&rule).send().await?.error_for_status()?;
         }
     }
     unreachable!()
+}
+
+async fn protect_repo(g: &Gitea, cfg: &Config, name: &str, rule: &Value) -> Result<()> {
+    let repo = format!("/repos/{name}");
+    for agent in cfg.agents.keys() {
+        g.as_operator(Method::DELETE, &format!("{repo}/collaborators/{agent}")).send().await?.error_for_status()?;
+    }
+    let path = format!("{repo}/branch_protections");
+    let current = g.as_operator(Method::GET, &format!("{path}/main")).send().await?;
+    let (method, url) = if current.status() == StatusCode::NOT_FOUND {
+        (Method::POST, path)
+    } else if differs(&current.error_for_status()?.json().await?, rule) {
+        (Method::PATCH, format!("{path}/main"))
+    } else {
+        return Ok(());
+    };
+    g.as_operator(method, &url).json(rule).send().await?.error_for_status()?;
+    Ok(())
 }
 
 /// Whether Gitea's `current` JSON lacks any of the `wanted` settings. Writing a branch protection rule makes Gitea mark every

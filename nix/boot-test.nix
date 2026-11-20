@@ -751,6 +751,25 @@ pkgs.testers.runNixOSTest {
     ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from runs where ended_at is null') = 0")
     ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from claims') = 0")
 
+    # One repo that cannot be read never stops the sweep. With pull requests disabled Gitea answers 404 to `bad`'s pull request listing,
+    # every time. Its assigned issue would be Runnable, but the sweep skips the whole repo, logs it, and still starts a Run in `ok`
+    # and protects `late`, created after it.
+    ferro.succeed(boss("/orgs/ferro/repos", '{"name":"bad","auto_init":true,"default_branch":"main"}', "POST") + " | grep -q 201")
+    ferro.succeed(op + "/repos/ferro/bad -X PATCH -d '{\"has_pull_requests\":false}'")
+    ferro.succeed(f"test $(curl -s -o /dev/null -w '%{{http_code}}' -u op:hunter2hunter2 {gitea}/repos/ferro/bad/pulls) = 404")
+    ferro.succeed(boss("/repos/ferro/bad/issues", '{"title":"unreadable","assignees":["dev"]}', "POST") + " | grep -q 201")
+    ferro.succeed(boss("/orgs/ferro/repos", '{"name":"ok","auto_init":true,"default_branch":"main"}', "POST") + " | grep -q 201")
+    ferro.succeed(boss("/repos/ferro/ok/issues", '{"title":"readable","assignees":["dev"]}', "POST") + " | grep -q 201")
+    ferro.succeed(boss("/orgs/ferro/repos", '{"name":"late","auto_init":true,"default_branch":"main"}', "POST") + " | grep -q 201")
+    ferro.wait_until_succeeds(f"test $({psql} \"select count(*) from runs where repo = 'ferro/ok'\") = 1")
+    ferro.wait_until_succeeds(op + "/repos/ferro/late/branch_protections/main | grep -q '\"required_approvals\":1'")
+    ferro.succeed("journalctl -u ferromancer --no-pager | grep -q 'reading ferro/bad failed, skipping it this sweep: .*/repos/ferro/bad/pulls'")
+    ferro.succeed(boss("/repos/ferro/ok/issues/1", '{"state":"closed"}', "PATCH") + " | grep -q 201")  # or it would start again
+    ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from runs where ended_at is null') = 0")
+    ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from claims') = 0")
+    assert ferro.succeed(f"{psql} \"select count(*) from runs where repo = 'ferro/bad'\"").strip() == "0"
+    ferro.succeed(op + "/repos/ferro/bad -X DELETE")
+
     # The Run list: the Operator's API, filtered and paged by the database. Every answer is compared with the table itself.
     assert sign_in("/tmp/op2", "op", "hunter2hunter2") == f"303 {ui}/"
     api_runs = lambda q="": json.loads(ferro.succeed(f"curl -sf -b /tmp/op2 '{ui}/api/runs{q}'"))

@@ -32,6 +32,8 @@ pub async fn sweep(cfg: &Config, db: &PgPool, supervisor: &Arc<Supervisor>, ui: 
 }
 
 /// Every open issue and pull request of the org's repos. Blockers and closing pull requests are fetched only for issues that could be Runnable.
+/// A repo that fails to read (deleted mid-sweep, a 5xx, an odd state) is logged and left out whole, never half-read into the Runnable evaluator;
+/// only the org listing failing fails the sweep.
 /// ponytail: lists every repo and issue each sweep; fine for a LAN-sized Ferro.
 async fn snapshot(g: &Gitea, cfg: &Config) -> Result<(Vec<Issue>, Vec<Pull>)> {
     let (mut issues, mut pulls) = (vec![], vec![]);
@@ -39,57 +41,69 @@ async fn snapshot(g: &Gitea, cfg: &Config) -> Result<(Vec<Issue>, Vec<Pull>)> {
         // Gitea answers 404 to a pull request listing of an empty repo (a chatting Agent may create one), which would fail every sweep.
         let empty = repo["empty"] == true;
         let repo = repo["full_name"].as_str().ok_or("repo without full_name")?.to_string();
-        for i in pages(g, &format!("/repos/{repo}/issues?state=open&type=issues&")).await? {
-            let number = i["number"].as_i64().ok_or("issue without number")?;
-            let assignees: Vec<String> = i["assignees"].as_array().into_iter().flatten().filter_map(|a| Some(a["login"].as_str()?.to_string())).collect();
-            let (open_blockers, closing_pulls) = match assignees.as_slice() {
-                [agent] if cfg.has_agent(agent) => {
-                    let blockers = pages(g, &format!("/repos/{repo}/issues/{number}/dependencies?")).await?.iter().filter(|b| b["state"] == "open").count();
-                    // Gitea records `Closes #n` as a `pull_ref` comment on the issue (ref_action "closes", neutered when the pull request drops it),
-                    // and the comment's `ref_issue` is the pull request as it is now. A merge closes it, so an open one is still in progress.
-                    let timeline = pages(g, &format!("/repos/{repo}/issues/{number}/timeline?")).await?;
-                    (blockers, timeline.iter().filter(|c| c["type"] == "pull_ref" && c["ref_action"] == "closes" && c["ref_issue"]["state"] == "open").count())
-                }
-                _ => (0, 0),
-            };
-            issues.push(Issue {
-                repo: repo.clone(),
-                number,
-                title: i["title"].as_str().unwrap_or_default().into(),
-                url: i["html_url"].as_str().unwrap_or_default().into(),
-                created: i["created_at"].as_str().unwrap_or_default().into(),
-                open: i["state"] == "open",
-                assignees,
-                open_blockers,
-                closing_pulls,
-            });
-        }
-        for p in if empty { vec![] } else { pages(g, &format!("/repos/{repo}/pulls?state=open&")).await? } {
-            let number = p["number"].as_i64().ok_or("pull request without number")?;
-            let requested: Vec<&str> = p["requested_reviewers"].as_array().into_iter().flatten().filter_map(|u| u["login"].as_str()).collect();
-            // Gitea lists a reviewer as requested until their review is dismissed, so a pending one is whose latest review is still the request.
-            // `requested_reviewers` is ordered by update time, to the second, with ties in no set order. The reviews come by creation time then id,
-            // so the position of a reviewer's latest review (the request, while pending) is the request order.
-            let mut latest: HashMap<&str, (usize, &str)> = HashMap::new();
-            let reviews = if requested.is_empty() { vec![] } else { pages(g, &format!("/repos/{repo}/pulls/{number}/reviews?")).await? };
-            for (at, r) in reviews.iter().enumerate().filter(|(_, r)| r["dismissed"] != true) {
-                if let (Some(user), Some(state @ ("APPROVED" | "REQUEST_CHANGES" | "REQUEST_REVIEW"))) = (r["user"]["login"].as_str(), r["state"].as_str()) {
-                    latest.insert(user, (at, state));
-                }
+        match repo_snapshot(g, cfg, &repo, empty).await {
+            Ok((i, p)) => {
+                issues.extend(i);
+                pulls.extend(p);
             }
-            let mut pending: Vec<_> = requested.into_iter().filter(|u| latest.get(u).is_none_or(|l| l.1 == "REQUEST_REVIEW")).collect();
-            pending.sort_by_key(|u| latest.get(u).map_or(0, |l| l.0));
-            let reviewers = pending.into_iter().map(String::from).collect();
-            pulls.push(Pull {
-                repo: repo.clone(),
-                number,
-                title: p["title"].as_str().unwrap_or_default().into(),
-                url: p["html_url"].as_str().unwrap_or_default().into(),
-                created: p["created_at"].as_str().unwrap_or_default().into(),
-                draft: p["draft"].as_bool().unwrap_or(false),
-                reviewers,
-            });
+            Err(e) => eprintln!("reading {repo} failed, skipping it this sweep: {e}"),
         }
+    }
+    Ok((issues, pulls))
+}
+
+async fn repo_snapshot(g: &Gitea, cfg: &Config, repo: &str, empty: bool) -> Result<(Vec<Issue>, Vec<Pull>)> {
+    let (mut issues, mut pulls) = (vec![], vec![]);
+    for i in pages(g, &format!("/repos/{repo}/issues?state=open&type=issues&")).await? {
+        let number = i["number"].as_i64().ok_or("issue without number")?;
+        let assignees: Vec<String> = i["assignees"].as_array().into_iter().flatten().filter_map(|a| Some(a["login"].as_str()?.to_string())).collect();
+        let (open_blockers, closing_pulls) = match assignees.as_slice() {
+            [agent] if cfg.has_agent(agent) => {
+                let blockers = pages(g, &format!("/repos/{repo}/issues/{number}/dependencies?")).await?.iter().filter(|b| b["state"] == "open").count();
+                // Gitea records `Closes #n` as a `pull_ref` comment on the issue (ref_action "closes", neutered when the pull request drops it),
+                // and the comment's `ref_issue` is the pull request as it is now. A merge closes it, so an open one is still in progress.
+                let timeline = pages(g, &format!("/repos/{repo}/issues/{number}/timeline?")).await?;
+                (blockers, timeline.iter().filter(|c| c["type"] == "pull_ref" && c["ref_action"] == "closes" && c["ref_issue"]["state"] == "open").count())
+            }
+            _ => (0, 0),
+        };
+        issues.push(Issue {
+            repo: repo.into(),
+            number,
+            title: i["title"].as_str().unwrap_or_default().into(),
+            url: i["html_url"].as_str().unwrap_or_default().into(),
+            created: i["created_at"].as_str().unwrap_or_default().into(),
+            open: i["state"] == "open",
+            assignees,
+            open_blockers,
+            closing_pulls,
+        });
+    }
+    for p in if empty { vec![] } else { pages(g, &format!("/repos/{repo}/pulls?state=open&")).await? } {
+        let number = p["number"].as_i64().ok_or("pull request without number")?;
+        let requested: Vec<&str> = p["requested_reviewers"].as_array().into_iter().flatten().filter_map(|u| u["login"].as_str()).collect();
+        // Gitea lists a reviewer as requested until their review is dismissed, so a pending one is whose latest review is still the request.
+        // `requested_reviewers` is ordered by update time, to the second, with ties in no set order. The reviews come by creation time then id,
+        // so the position of a reviewer's latest review (the request, while pending) is the request order.
+        let mut latest: HashMap<&str, (usize, &str)> = HashMap::new();
+        let reviews = if requested.is_empty() { vec![] } else { pages(g, &format!("/repos/{repo}/pulls/{number}/reviews?")).await? };
+        for (at, r) in reviews.iter().enumerate().filter(|(_, r)| r["dismissed"] != true) {
+            if let (Some(user), Some(state @ ("APPROVED" | "REQUEST_CHANGES" | "REQUEST_REVIEW"))) = (r["user"]["login"].as_str(), r["state"].as_str()) {
+                latest.insert(user, (at, state));
+            }
+        }
+        let mut pending: Vec<_> = requested.into_iter().filter(|u| latest.get(u).is_none_or(|l| l.1 == "REQUEST_REVIEW")).collect();
+        pending.sort_by_key(|u| latest.get(u).map_or(0, |l| l.0));
+        let reviewers = pending.into_iter().map(String::from).collect();
+        pulls.push(Pull {
+            repo: repo.into(),
+            number,
+            title: p["title"].as_str().unwrap_or_default().into(),
+            url: p["html_url"].as_str().unwrap_or_default().into(),
+            created: p["created_at"].as_str().unwrap_or_default().into(),
+            draft: p["draft"].as_bool().unwrap_or(false),
+            reviewers,
+        });
     }
     Ok((issues, pulls))
 }
