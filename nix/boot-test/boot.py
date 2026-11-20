@@ -14,7 +14,7 @@ ferro.wait_for_unit("ferromancer.service")
 ferro.succeed("test $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1/) = 303")  # served, but behind the login
 count = "sudo -u ferromancer psql -d ferromancer -Atc 'select count(*), max(installed_on) from _sqlx_migrations'"
 before = ferro.succeed(count)
-assert before.startswith("12|"), before  # 0001 to 0012
+assert before.startswith("13|"), before  # 0001 to 0013
 ferro.systemctl("restart ferromancer")
 ferro.wait_for_open_port(8080)
 assert ferro.succeed(count) == before

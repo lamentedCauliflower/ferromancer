@@ -1,6 +1,6 @@
 //! Starts Runs: takes a free Workspace user from the pool, runs Pi as a transient systemd unit under
 //! that user, streams its events into a session file, and records the lifecycle in the `runs` table.
-use crate::provision::Config;
+use crate::{provision::Config, runnable::leaves_mark, scheduler};
 use ferromancer::pi;
 use sqlx::PgPool;
 use std::{
@@ -219,6 +219,12 @@ impl Supervisor {
                 eprintln!("recording the end of run {id} failed: {e}");
             }
             if let Some(t) = task {
+                // Before the Claim goes, so that no sweep starts the item again first. Interrupted and cancelled Runs leave no mark (`leaves_mark`).
+                if leaves_mark(state) {
+                    if let Err(e) = scheduler::mark_progress(&this.cfg, &this.db, &t.repo, t.issue, &agent, t.trigger != "issue").await {
+                        eprintln!("recording the progress mark of run {id} failed: {e}");
+                    }
+                }
                 let r = sqlx::query("delete from claims where repo = $1 and issue = $2").bind(&t.repo).bind(t.issue).execute(&this.db).await;
                 if let Err(e) = r {
                     eprintln!("releasing the claim of run {id} failed: {e}");

@@ -46,6 +46,10 @@ let
         && curl -sf -H "$h" -H 'Content-Type: application/json' http://127.0.0.1:3000/api/v1/repos/$repo/pulls/2/requested_reviewers -d '{"reviewers":["rev"]}' >/dev/null && echo reworked
       exit 0
     fi
+    if [ "$repo" = ferro/quiet ]; then  # only comments on its own issue, which stays open
+      curl -sf -H "$h" -H 'Content-Type: application/json' http://127.0.0.1:3000/api/v1/repos/$repo/issues/1/comments -d '{"body":"looked at it"}' >/dev/null
+      exit 0
+    fi
     echo hello > fake.txt && git checkout -q -b fake-work && git add fake.txt && git commit -qm fake && git push -q origin fake-work
     api=http://127.0.0.1:3000/api/v1/repos/ferro/r2/issues/2
     curl -sf -H "$h" -H 'Content-Type: application/json' $api/comments -d '{"body":"fake pi was here"}'

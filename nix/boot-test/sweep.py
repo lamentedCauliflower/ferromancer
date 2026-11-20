@@ -171,3 +171,20 @@ ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from claims') = 0")
 assert ferro.succeed(f"{psql} \"select count(*) from runs where repo = 'ferro/bad'\"").strip() == "0"
 ferro.succeed(op + "/repos/ferro/bad -X DELETE")
 ferro.succeed(op + "/repos/ferro/nopr -X DELETE")
+
+# The no-progress rule: a fake Pi that only comments on its issue leaves it Runnable, and the Agent is not started on it again however many
+# sweeps go by, since its own comments are no change by someone else. The Operator's comment is, and starts exactly one more Run.
+ferro.succeed(boss("/orgs/ferro/repos", '{"name":"quiet","auto_init":true,"default_branch":"main"}', "POST") + " | grep -q 201")
+ferro.succeed(boss("/repos/ferro/quiet/issues", '{"title":"talks only","assignees":["dev"]}', "POST") + " | grep -q 201")
+quiet = "select count(*) from runs where repo = 'ferro/quiet' and issue = 1"
+ferro.wait_until_succeeds(f"test $({psql} \"{quiet} and state = 'succeeded'\") = 1")
+ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from claims') = 0")
+ferro.sleep(7)  # three sweeps go by: the issue is open, assigned and unchanged by anyone but dev
+assert ferro.succeed(f"{psql} \"{quiet}\"").strip() == "1"
+assert ferro.succeed(f"{psql} \"select agent || issue from progress_marks where repo = 'ferro/quiet'\"").strip() == "dev1"
+ferro.succeed(op + "/repos/ferro/quiet/issues/1/comments -d '{\"body\":\"try again\"}'")
+ferro.wait_until_succeeds(f"test $({psql} \"{quiet} and state = 'succeeded'\") = 2")
+ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from claims') = 0")
+ferro.sleep(7)  # three more: dev commented again, and that is not a change by someone else
+assert ferro.succeed(f"{psql} \"{quiet}\"").strip() == "2"
+ferro.succeed(boss("/repos/ferro/quiet/issues/1", '{"state":"closed"}', "PATCH") + " | grep -q 201")

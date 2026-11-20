@@ -12,7 +12,8 @@ ferro.succeed(op + "/repos/ferro/app/issues -d '{\"title\":\"idea\",\"assignees\
 ended = "select count(*) from runs where state = 'succeeded'"
 ferro.wait_until_succeeds(f"test $({psql} \"{ended}\") = 7", timeout=600)
 ferro.sleep(7)  # three sweeps go by: a duplicate Run would have started by now
-assert sql("select count(*) from runs") == "7" and sql("select count(*) from claims") == "0"
+runs = "select agent || ':' || trigger || ':' || issue || ':' || state from runs order by started_at"
+assert sql("select count(*) from runs") == "7" and sql("select count(*) from claims") == "0", (sql(runs), sql("select * from claims"))
 runs = "select agent || ':' || trigger || ':' || issue from runs order by started_at"
 assert sql(runs).split("\n") == ["boss:issue:1", "plan:issue:2", "dev:issue:3", "rev:review:5", "dev:issue:4", "rev:review:6", "plan:issue:2"], sql(runs)
 

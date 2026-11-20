@@ -1,5 +1,4 @@
 //! The Runnable evaluator: a pure function from a snapshot of Gitea and the current Claims to what may start now.
-//! The issue, review and rework triggers exist so far; no-progress follows.
 use std::collections::{HashMap, HashSet};
 
 pub struct Issue {
@@ -16,6 +15,8 @@ pub struct Issue {
     pub open_blockers: usize,
     /// Open pull requests, draft or not, that close it: the work continues there.
     pub closing_pulls: usize,
+    /// Timeline events as (id, actor), only read for an issue with one Agent assignee. Ids grow with time, so they order events finer than a second.
+    pub events: Vec<(i64, String)>,
 }
 
 /// An open pull request. Gitea numbers it in the same space as issues, so a Claim on it is keyed like an issue's.
@@ -35,6 +36,8 @@ pub struct Pull {
     pub branch: String,
     /// When the latest official review, if it requests changes (an approval after it cancels it), was submitted: seconds since the epoch.
     pub changes_requested: Option<i64>,
+    /// Timeline events as (id, actor), read only when the pull request can have a review or Rework trigger.
+    pub events: Vec<(i64, String)>,
 }
 
 /// One Task Run that may start now.
@@ -49,12 +52,32 @@ pub struct Runnable<'a> {
     pub later: usize,
     /// A pull request's head branch; empty for an issue.
     pub branch: &'a str,
+    /// The newest event id on its timeline, which is what a progress mark for this Run records.
+    pub seen: i64,
+}
+
+/// Whether a Run that ended in `state` leaves a progress mark. Only a Run that had its go does: `interrupted` (Ferro restarted under it, ticket 35)
+/// and `cancelled` (the Operator stopped it, ticket 42) were cut short, so the Agent has not yet failed to make progress.
+/// A timeout is not an interruption: the Agent used its whole time and the item is unchanged.
+pub fn leaves_mark(state: &str) -> bool {
+    matches!(state, "succeeded" | "failed" | "timed_out")
+}
+
+fn seen(events: &[(i64, String)]) -> i64 {
+    events.iter().map(|e| e.0).max().unwrap_or(0)
+}
+
+/// The no-progress rule: with a mark (`marks`: (repo, number, Agent) to the newest event id seen when the Agent's last Run ended with the item still Runnable),
+/// the item waits for an event after it by someone other than the Agent. The Agent's own comments, labels and pushes never count.
+fn changed_by_others(marks: &HashMap<(String, i64, String), i64>, repo: &str, number: i64, agent: &str, events: &[(i64, String)]) -> bool {
+    marks.get(&(repo.to_string(), number, agent.to_string())).is_none_or(|&mark| events.iter().any(|(id, by)| *id > mark && by != agent))
 }
 
 /// An open issue with exactly one assignee who is an available (healthy, unpaused) Agent, no open blockers, no open closing pull request and no Claim; an open, non-draft
 /// pull request whose first pending reviewer Agent (`Pull::reviewers` is in request order) is available and has no Claim; an open, non-draft pull request
 /// whose one assignee is an available implementer Agent with no Claim, when the latest official review requests changes and was submitted after that Agent's
 /// last Run on the pull request (`last_runs`: (repo, number, Agent) to when it started, seconds since the epoch), which goes before a review of it. Oldest first.
+/// None of them starts for an Agent whose progress mark (`marks`, see `changed_by_others`) has not been passed by someone else.
 /// A Run on the pull request's issue does not count: it has another number, and began before the pull request existed.
 pub fn runnable<'a>(
     issues: &'a [Issue],
@@ -63,6 +86,7 @@ pub fn runnable<'a>(
     is_reviewer: impl Fn(&str) -> bool,
     is_implementer: impl Fn(&str) -> bool,
     last_runs: &HashMap<(String, i64, String), i64>,
+    marks: &HashMap<(String, i64, String), i64>,
     claims: &HashSet<(String, i64)>,
     unavailable: &HashSet<String>,
 ) -> Vec<Runnable<'a>> {
@@ -70,22 +94,24 @@ pub fn runnable<'a>(
     let mut out: Vec<(&str, Runnable)> = vec![];
     for i in issues.iter().filter(|i| i.open && i.open_blockers == 0 && i.closing_pulls == 0 && free(&i.repo, i.number)) {
         if let [agent] = i.assignees.as_slice() {
-            if is_agent(agent) && !unavailable.contains(agent) {
-                out.push((&i.created, Runnable { repo: &i.repo, number: i.number, title: &i.title, url: &i.url, agent, trigger: "issue", later: 0, branch: "" }));
+            if is_agent(agent) && !unavailable.contains(agent) && changed_by_others(marks, &i.repo, i.number, agent, &i.events) {
+                out.push((&i.created, Runnable { repo: &i.repo, number: i.number, title: &i.title, url: &i.url, agent, trigger: "issue", later: 0, branch: "", seen: seen(&i.events) }));
             }
         }
     }
     for p in pulls.iter().filter(|p| !p.draft && free(&p.repo, p.number)) {
         if let ([agent], Some(at)) = (p.assignees.as_slice(), p.changes_requested) {
-            if is_implementer(agent) && !unavailable.contains(agent) && last_runs.get(&(p.repo.clone(), p.number, agent.clone())).is_none_or(|&run| at > run) {
-                out.push((&p.created, Runnable { repo: &p.repo, number: p.number, title: &p.title, url: &p.url, agent, trigger: "rework", later: 0, branch: &p.branch }));
+            if is_implementer(agent) && !unavailable.contains(agent) && last_runs.get(&(p.repo.clone(), p.number, agent.clone())).is_none_or(|&run| at > run)
+                && changed_by_others(marks, &p.repo, p.number, agent, &p.events)
+            {
+                out.push((&p.created, Runnable { repo: &p.repo, number: p.number, title: &p.title, url: &p.url, agent, trigger: "rework", later: 0, branch: &p.branch, seen: seen(&p.events) }));
                 continue;
             }
         }
         let mut agents = p.reviewers.iter().filter(|a| is_reviewer(a));
         // Series: an unavailable first reviewer holds the later ones back too.
-        if let Some(agent) = agents.next().filter(|a| !unavailable.contains(*a)) {
-            out.push((&p.created, Runnable { repo: &p.repo, number: p.number, title: &p.title, url: &p.url, agent, trigger: "review", later: agents.count(), branch: &p.branch }));
+        if let Some(agent) = agents.next().filter(|a| !unavailable.contains(*a) && changed_by_others(marks, &p.repo, p.number, a, &p.events)) {
+            out.push((&p.created, Runnable { repo: &p.repo, number: p.number, title: &p.title, url: &p.url, agent, trigger: "review", later: agents.count(), branch: &p.branch, seen: seen(&p.events) }));
         }
     }
     out.sort_by(|a, b| a.0.cmp(b.0));
@@ -97,11 +123,11 @@ mod tests {
     use super::*;
 
     fn issue(number: i64) -> Issue {
-        Issue { repo: "o/r".into(), number, title: "t".into(), url: "u".into(), created: format!("2026-01-0{number}T00:00:00Z"), open: true, assignees: vec!["dev".into()], open_blockers: 0, closing_pulls: 0 }
+        Issue { repo: "o/r".into(), number, title: "t".into(), url: "u".into(), created: format!("2026-01-0{number}T00:00:00Z"), open: true, assignees: vec!["dev".into()], open_blockers: 0, closing_pulls: 0, events: vec![] }
     }
 
     fn pull(number: i64) -> Pull {
-        Pull { repo: "o/r".into(), number, title: "t".into(), url: "u".into(), created: format!("2026-01-0{number}T00:00:00Z"), draft: false, reviewers: vec!["rev".into()], assignees: vec![], branch: "feat".into(), changes_requested: None }
+        Pull { repo: "o/r".into(), number, title: "t".into(), url: "u".into(), created: format!("2026-01-0{number}T00:00:00Z"), draft: false, reviewers: vec!["rev".into()], assignees: vec![], branch: "feat".into(), changes_requested: None, events: vec![] }
     }
 
     fn numbers(issues: &[Issue], claims: &[(&str, i64)]) -> Vec<i64> {
@@ -116,7 +142,7 @@ mod tests {
     fn run(issues: &[Issue], pulls: &[Pull], claims: &[(&str, i64)], unhealthy: &[&str]) -> Vec<(i64, &'static str)> {
         let claims = claims.iter().map(|(r, n)| (r.to_string(), *n)).collect();
         let unhealthy = unhealthy.iter().map(|a| a.to_string()).collect();
-        runnable(issues, pulls, |a| ["dev", "rev", "rev2"].contains(&a), |a| a.starts_with("rev"), |a| a == "dev", &HashMap::new(), &claims, &unhealthy).iter().map(|r| (r.number, r.trigger)).collect()
+        runnable(issues, pulls, |a| ["dev", "rev", "rev2"].contains(&a), |a| a.starts_with("rev"), |a| a == "dev", &HashMap::new(), &HashMap::new(), &claims, &unhealthy).iter().map(|r| (r.number, r.trigger)).collect()
     }
 
     #[test]
@@ -160,7 +186,7 @@ mod tests {
         let mut p = pull(1);
         p.reviewers = reviewers.iter().map(|r| r.to_string()).collect();
         let unavailable = unhealthy.iter().map(|a| a.to_string()).collect();
-        runnable(&[], &[p], |a| a.starts_with("rev"), |a| a.starts_with("rev"), |_| false, &HashMap::new(), &HashSet::new(), &unavailable).iter().map(|r| (r.agent.to_string(), r.later)).collect()
+        runnable(&[], &[p], |a| a.starts_with("rev"), |a| a.starts_with("rev"), |_| false, &HashMap::new(), &HashMap::new(), &HashSet::new(), &unavailable).iter().map(|r| (r.agent.to_string(), r.later)).collect()
     }
 
     #[test]
@@ -183,7 +209,7 @@ mod tests {
         (p.assignees, p.changes_requested, p.reviewers) = (vec!["dev".into()], Some(100), vec![]);
         f(&mut p);
         let last_runs = last.map(|t| (("o/r".to_string(), 1, "dev".to_string()), t)).into_iter().collect();
-        runnable(&[], &[p], |a| ["dev", "rev"].contains(&a), |a| a == "rev", |a| a == "dev", &last_runs, &HashSet::new(), &HashSet::new()).iter().map(|r| (r.number, r.trigger)).collect()
+        runnable(&[], &[p], |a| ["dev", "rev"].contains(&a), |a| a == "rev", |a| a == "dev", &last_runs, &HashMap::new(), &HashSet::new(), &HashSet::new()).iter().map(|r| (r.number, r.trigger)).collect()
     }
 
     #[test]
@@ -206,8 +232,34 @@ mod tests {
     fn rework_waits_for_its_claim_and_agent() {
         let (mut p, claims, unhealthy) = (pull(1), HashSet::from([("o/r".to_string(), 1)]), HashSet::from(["dev".to_string()]));
         (p.assignees, p.changes_requested, p.reviewers) = (vec!["dev".into()], Some(100), vec![]);
-        let go = |claims, unavailable| runnable(&[], std::slice::from_ref(&p), |_| true, |_| false, |a| a == "dev", &HashMap::new(), claims, unavailable).len();
+        let go = |claims, unavailable| runnable(&[], std::slice::from_ref(&p), |_| true, |_| false, |a| a == "dev", &HashMap::new(), &HashMap::new(), claims, unavailable).len();
         assert_eq!((go(&HashSet::new(), &HashSet::new()), go(&claims, &HashSet::new()), go(&HashSet::new(), &unhealthy)), (1, 0, 0), "free, Claimed, unhealthy");
+    }
+
+    /// (number, newest event seen) of what may start for issue 1 (agent `dev`) and pull request 2 (reviewer `rev`), both with `events` and a mark at `mark`.
+    fn marked(mark: Option<i64>, events: &[(i64, &str)]) -> Vec<(i64, i64)> {
+        let events: Vec<_> = events.iter().map(|(id, by)| (*id, by.to_string())).collect();
+        let (mut i, mut p) = (issue(1), pull(2));
+        (i.events, p.events) = (events.clone(), events);
+        let marks = mark.into_iter().flat_map(|m| [(("o/r".to_string(), 1, "dev".to_string()), m), (("o/r".to_string(), 2, "rev".to_string()), m)]).collect();
+        runnable(&[i], &[p], |_| true, |a| a == "rev", |_| false, &HashMap::new(), &marks, &HashSet::new(), &HashSet::new()).iter().map(|r| (r.number, r.seen)).collect()
+    }
+
+    #[test]
+    fn no_progress_rule() {
+        assert_eq!(marked(None, &[(5, "dev")]), [(1, 5), (2, 5)], "no mark: no Run of the Agent has ended here");
+        assert!(marked(Some(5), &[(3, "op"), (5, "dev")]).is_empty(), "nothing since the mark");
+        assert!(marked(Some(5), &[(4, "op"), (5, "dev")]).is_empty(), "someone else's change before the mark was already seen");
+        assert!(marked(Some(5), &[]).is_empty(), "no events");
+        assert_eq!(marked(Some(5), &[(5, "dev"), (6, "dev")]), [(2, 6)], "changed only by dev: not Runnable for dev, but it is a change by someone else to rev");
+        assert_eq!(marked(Some(5), &[(5, "dev"), (6, "rev")]), [(1, 6)], "changed only by rev: not Runnable for rev, but it is a change by someone else to dev");
+        assert_eq!(marked(Some(5), &[(5, "dev"), (6, "op")]), [(1, 6), (2, 6)], "the Operator commented since: both are Runnable again");
+    }
+
+    #[test]
+    fn interrupted_runs_leave_no_mark() {
+        assert!(["succeeded", "failed", "timed_out"].into_iter().all(leaves_mark));
+        assert!(!leaves_mark("interrupted") && !leaves_mark("cancelled"));
     }
 
     #[test]

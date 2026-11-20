@@ -18,12 +18,10 @@ pub async fn sweep(cfg: &Config, db: &PgPool, supervisor: &Arc<Supervisor>, ui: 
     let g = gitea(cfg)?;
     let (issues, pulls) = snapshot(&g, cfg, db).await?;
     let claims: HashSet<(String, i64)> = sqlx::query_as("select repo, issue from claims").fetch_all(db).await?.into_iter().collect();
-    // Paused ones too: the pause lifts by itself once `paused_until` has passed.
-    let unavailable: HashSet<String> = sqlx::query_scalar("select agent from agents_state where not healthy or paused_until > now()").fetch_all(db).await?.into_iter().collect();
-    // When each Agent's latest Run on each item started, whole seconds like Gitea's review times.
-    let last_runs: HashMap<(String, i64, String), i64> = sqlx::query_as("select repo, issue, agent, floor(extract(epoch from max(started_at)))::bigint from runs where repo is not null group by repo, issue, agent")
-        .fetch_all(db).await?.into_iter().map(|(repo, issue, agent, at)| ((repo, issue, agent), at)).collect();
-    for r in runnable::runnable(&issues, &pulls, |a| cfg.has_agent(a), |a| cfg.has_reviewer(a), |a| cfg.has_implementer(a), &last_runs, &claims, &unavailable) {
+    let marks: HashMap<(String, i64, String), i64> = sqlx::query_as("select repo, issue, agent, seen from progress_marks")
+        .fetch_all(db).await?.into_iter().map(|(repo, issue, agent, seen)| ((repo, issue, agent), seen)).collect();
+    let (last_runs, unavailable) = (last_runs(db).await?, unavailable(db).await?);
+    for r in runnable::runnable(&issues, &pulls, |a| cfg.has_agent(a), |a| cfg.has_reviewer(a), |a| cfg.has_implementer(a), &last_runs, &marks, &claims, &unavailable) {
         // Before the Claim, so a Claim always has a Run behind it.
         // Idle Chat Runs end so that a later sweep finds a Workspace; Task Runs end by themselves.
         let Some(ws) = supervisor.try_workspace() else { supervisor.end_idle_chats(); break };
@@ -32,6 +30,38 @@ pub async fn sweep(cfg: &Config, db: &PgPool, supervisor: &Arc<Supervisor>, ui: 
         }
     }
     Ok(())
+}
+
+/// Paused ones too: the pause lifts by itself once `paused_until` has passed.
+async fn unavailable(db: &PgPool) -> Result<HashSet<String>> {
+    Ok(sqlx::query_scalar("select agent from agents_state where not healthy or paused_until > now()").fetch_all(db).await?.into_iter().collect())
+}
+
+/// When each Agent's latest Run on each item started, whole seconds like Gitea's review times.
+async fn last_runs(db: &PgPool) -> Result<HashMap<(String, i64, String), i64>> {
+    Ok(sqlx::query_as("select repo, issue, agent, floor(extract(epoch from max(started_at)))::bigint from runs where repo is not null group by repo, issue, agent")
+        .fetch_all(db).await?.into_iter().map(|(repo, issue, agent, at)| ((repo, issue, agent), at)).collect())
+}
+
+/// A Task Run on `repo#number` has ended in a state that leaves a mark (`runnable::leaves_mark`; the caller checks): when the item is still Runnable for `agent`,
+/// the no-progress rule starts here, recording the newest event the item has. The item is read as a sweep does, but without any earlier mark and the Run's own Claim,
+/// which the caller releases after this so that no sweep starts the item again first. `pull`: the item is a pull request.
+/// ponytail: reads the item's whole repo; a failure leaves no mark (the caller logs it), so the item may run once more.
+pub async fn mark_progress(cfg: &Config, db: &PgPool, repo: &str, number: i64, agent: &str, pull: bool) -> Result<()> {
+    let (issues, pulls) = repo_snapshot(&gitea(cfg)?, cfg, db, repo, !pull).await?;
+    let (last_runs, unavailable) = (last_runs(db).await?, unavailable(db).await?);
+    let runnable = runnable::runnable(&issues, &pulls, |a| cfg.has_agent(a), |a| cfg.has_reviewer(a), |a| cfg.has_implementer(a), &last_runs, &HashMap::new(), &HashSet::new(), &unavailable);
+    if let Some(r) = runnable.iter().find(|r| r.number == number && r.agent == agent) {
+        sqlx::query("insert into progress_marks (agent, repo, issue, seen) values ($1, $2, $3, $4) on conflict (agent, repo, issue) do update set seen = $4")
+            .bind(agent).bind(repo).bind(number).bind(r.seen).execute(db).await?;
+    }
+    Ok(())
+}
+
+/// (id, actor) of each timeline event. Ferro acts as the Operator's Gitea user, so what it does there is the Operator's change as far as this can tell;
+/// it comments on items only through the Agent's own token, which never counts for that Agent.
+fn events(timeline: &[Value]) -> Vec<(i64, String)> {
+    timeline.iter().filter_map(|c| Some((c["id"].as_i64()?, c["user"]["login"].as_str().unwrap_or_default().to_string()))).collect()
 }
 
 /// Every open issue and pull request of the org's repos. Blockers and closing pull requests are fetched only for issues that could be Runnable.
@@ -61,15 +91,15 @@ async fn repo_snapshot(g: &Gitea, cfg: &Config, db: &PgPool, repo: &str, no_pull
     for i in pages(g, &format!("/repos/{repo}/issues?state=open&type=issues&")).await? {
         let number = i["number"].as_i64().ok_or("issue without number")?;
         let assignees: Vec<String> = i["assignees"].as_array().into_iter().flatten().filter_map(|a| Some(a["login"].as_str()?.to_string())).collect();
-        let (open_blockers, closing_pulls) = match assignees.as_slice() {
+        let (open_blockers, closing_pulls, events) = match assignees.as_slice() {
             [agent] if cfg.has_agent(agent) => {
                 let blockers = pages(g, &format!("/repos/{repo}/issues/{number}/dependencies?")).await?.iter().filter(|b| b["state"] == "open").count();
                 // Gitea records `Closes #n` as a `pull_ref` comment on the issue (ref_action "closes", neutered when the pull request drops it),
                 // and the comment's `ref_issue` is the pull request as it is now. A merge closes it, so an open one is still in progress.
                 let timeline = pages(g, &format!("/repos/{repo}/issues/{number}/timeline?")).await?;
-                (blockers, timeline.iter().filter(|c| c["type"] == "pull_ref" && c["ref_action"] == "closes" && c["ref_issue"]["state"] == "open").count())
+                (blockers, timeline.iter().filter(|c| c["type"] == "pull_ref" && c["ref_action"] == "closes" && c["ref_issue"]["state"] == "open").count(), events(&timeline))
             }
-            _ => (0, 0),
+            _ => (0, 0, vec![]),
         };
         issues.push(Issue {
             repo: repo.into(),
@@ -81,6 +111,7 @@ async fn repo_snapshot(g: &Gitea, cfg: &Config, db: &PgPool, repo: &str, no_pull
             assignees,
             open_blockers,
             closing_pulls,
+            events,
         });
     }
     for p in if no_pulls { vec![] } else { pages(g, &format!("/repos/{repo}/pulls?state=open&")).await? } {
@@ -91,7 +122,9 @@ async fn repo_snapshot(g: &Gitea, cfg: &Config, db: &PgPool, repo: &str, no_pull
         // so the position of a reviewer's latest review (the request, while pending) is the request order.
         let mut latest: HashMap<&str, (usize, &str)> = HashMap::new();
         let assignees: Vec<String> = p["assignees"].as_array().into_iter().flatten().filter_map(|a| Some(a["login"].as_str()?.to_string())).collect();
-        let reviews = if requested.is_empty() && !matches!(assignees.as_slice(), [a] if cfg.has_implementer(a)) { vec![] } else { pages(g, &format!("/repos/{repo}/pulls/{number}/reviews?")).await? };
+        let (reviews, events) = if requested.is_empty() && !matches!(assignees.as_slice(), [a] if cfg.has_implementer(a)) { (vec![], vec![]) } else {
+            (pages(g, &format!("/repos/{repo}/pulls/{number}/reviews?")).await?, events(&pages(g, &format!("/repos/{repo}/issues/{number}/timeline?")).await?))
+        };
         for (at, r) in reviews.iter().enumerate().filter(|(_, r)| r["dismissed"] != true) {
             if let (Some(user), Some(state @ ("APPROVED" | "REQUEST_CHANGES" | "REQUEST_REVIEW"))) = (r["user"]["login"].as_str(), r["state"].as_str()) {
                 latest.insert(user, (at, state));
@@ -117,6 +150,7 @@ async fn repo_snapshot(g: &Gitea, cfg: &Config, db: &PgPool, repo: &str, no_pull
             assignees,
             branch: p["head"]["ref"].as_str().unwrap_or_default().into(),
             changes_requested,
+            events,
         });
     }
     Ok((issues, pulls))
