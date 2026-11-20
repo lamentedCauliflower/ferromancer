@@ -1,13 +1,13 @@
 //! The sweep (ADR 0004): reads Gitea, asks the Runnable evaluator what may start, takes Claims and hands Runs to the supervisor.
 use crate::{
     provision::{gitea, Config, Gitea},
-    runnable::{self, Issue, Runnable},
+    runnable::{self, Issue, Pull, Runnable},
     supervisor::{Supervisor, Task, Workspace},
 };
 use reqwest::Method;
 use serde_json::{json, Value};
 use sqlx::PgPool;
-use std::{collections::HashSet, sync::Arc};
+use std::{collections::{HashMap, HashSet}, sync::Arc};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -16,23 +16,23 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 /// `ui` is where the Operator reaches the UI (`FERRO_URL`): Gitea comments link to it.
 pub async fn sweep(cfg: &Config, db: &PgPool, supervisor: &Arc<Supervisor>, ui: &str) -> Result<()> {
     let g = gitea(cfg)?;
-    let issues = snapshot(&g, cfg).await?;
+    let (issues, pulls) = snapshot(&g, cfg).await?;
     let claims: HashSet<(String, i64)> = sqlx::query_as("select repo, issue from claims").fetch_all(db).await?.into_iter().collect();
     let unhealthy: HashSet<String> = sqlx::query_scalar("select agent from agents_state where not healthy").fetch_all(db).await?.into_iter().collect();
-    for r in runnable::runnable(&issues, |a| cfg.has_agent(a), &claims, &unhealthy) {
+    for r in runnable::runnable(&issues, &pulls, |a| cfg.has_agent(a), |a| cfg.has_reviewer(a), &claims, &unhealthy) {
         // Before the Claim, so a Claim always has a Run behind it.
         let Some(ws) = supervisor.try_workspace() else { break };
         if let Err(e) = start(&g, db, supervisor, ws, &r, ui).await {
-            eprintln!("starting a run for {}#{} failed: {e}", r.issue.repo, r.issue.number);
+            eprintln!("starting a run for {}#{} failed: {e}", r.repo, r.number);
         }
     }
     Ok(())
 }
 
-/// Every open issue of the org's repos. Blockers are fetched only for issues that could be Runnable.
+/// Every open issue and pull request of the org's repos. Blockers are fetched only for issues that could be Runnable.
 /// ponytail: lists every repo and issue each sweep; fine for a LAN-sized Ferro.
-async fn snapshot(g: &Gitea, cfg: &Config) -> Result<Vec<Issue>> {
-    let mut issues = vec![];
+async fn snapshot(g: &Gitea, cfg: &Config) -> Result<(Vec<Issue>, Vec<Pull>)> {
+    let (mut issues, mut pulls) = (vec![], vec![]);
     for repo in pages(g, &format!("/orgs/{}/repos?", cfg.org)).await? {
         let repo = repo["full_name"].as_str().ok_or("repo without full_name")?.to_string();
         for i in pages(g, &format!("/repos/{repo}/issues?state=open&type=issues&")).await? {
@@ -55,8 +55,31 @@ async fn snapshot(g: &Gitea, cfg: &Config) -> Result<Vec<Issue>> {
                 open_blockers,
             });
         }
+        for p in pages(g, &format!("/repos/{repo}/pulls?state=open&")).await? {
+            let number = p["number"].as_i64().ok_or("pull request without number")?;
+            let requested: Vec<&str> = p["requested_reviewers"].as_array().into_iter().flatten().filter_map(|u| u["login"].as_str()).collect();
+            // Gitea lists a reviewer as requested until their review is dismissed, so a pending one is whose latest review is still the request.
+            let mut latest: HashMap<&str, &str> = HashMap::new();
+            let reviews = if requested.is_empty() { vec![] } else { pages(g, &format!("/repos/{repo}/pulls/{number}/reviews?")).await? };
+            for r in reviews.iter().filter(|r| r["dismissed"] != true) {
+                if let (Some(user), Some(state @ ("APPROVED" | "REQUEST_CHANGES" | "REQUEST_REVIEW"))) = (r["user"]["login"].as_str(), r["state"].as_str()) {
+                    latest.insert(user, state);
+                }
+            }
+            let reviewers = requested.into_iter().filter(|u| latest.get(u).is_none_or(|s| *s == "REQUEST_REVIEW")).map(String::from).collect();
+            pulls.push(Pull {
+                repo: repo.clone(),
+                number,
+                title: p["title"].as_str().unwrap_or_default().into(),
+                url: p["html_url"].as_str().unwrap_or_default().into(),
+                created: p["created_at"].as_str().unwrap_or_default().into(),
+                draft: p["draft"].as_bool().unwrap_or(false),
+                head: p["head"]["ref"].as_str().ok_or("pull request without head")?.into(),
+                reviewers,
+            });
+        }
     }
-    Ok(issues)
+    Ok((issues, pulls))
 }
 
 /// All pages of a Gitea list as the operator; `path` ends in `?` or `&`.
@@ -73,7 +96,7 @@ async fn pages(g: &Gitea, path: &str) -> Result<Vec<Value>> {
 }
 
 async fn start(g: &Gitea, db: &PgPool, supervisor: &Arc<Supervisor>, ws: Workspace, r: &Runnable<'_>, ui: &str) -> Result<()> {
-    let Issue { repo, number, title, url, .. } = r.issue;
+    let Runnable { repo, number, title, url, .. } = *r;
     // The key makes this atomic: when two sweeps race, exactly one inserts.
     let taken = sqlx::query("insert into claims (repo, issue) values ($1, $2) on conflict do nothing").bind(repo).bind(number).execute(db).await?;
     if taken.rows_affected() == 0 {
@@ -98,9 +121,11 @@ async fn start(g: &Gitea, db: &PgPool, supervisor: &Arc<Supervisor>, ws: Workspa
 
 /// Starts the Run; returns its id and the Agent's token.
 async fn begin(g: &Gitea, db: &PgPool, supervisor: &Arc<Supervisor>, ws: Workspace, r: &Runnable<'_>) -> Result<(i64, String)> {
-    let Issue { repo, number, title, url, .. } = r.issue;
+    let Runnable { repo, number, title, url, .. } = *r;
     let token: String = sqlx::query_scalar("select token from agent_tokens where agent = $1").bind(r.agent).fetch_one(db).await?;
-    let prompt = format!("You were started by the {} trigger on {repo}#{number}: {title}\n{url}\nYour repository is cloned in the current directory.", r.trigger);
-    let task = Task { repo: repo.clone(), issue: *number, token: token.clone(), gitea: g.base.trim_end_matches("/api/v1").into(), trigger: r.trigger };
+    let what = if r.head.is_some() { "pull request" } else { "issue" };
+    let at = r.head.map(|h| format!(" and checked out at its head ({h}, detached)")).unwrap_or_default();
+    let prompt = format!("You were started by the {} trigger on {what} {repo}#{number}: {title}\n{url}\nYour repository is cloned in the current directory{at}.", r.trigger);
+    let task = Task { repo: repo.to_string(), issue: number, token: token.clone(), gitea: g.base.trim_end_matches("/api/v1").into(), trigger: r.trigger, checkout: r.head.map(Into::into) };
     Ok((supervisor.start_in(ws, r.agent, &prompt, Some(task)).await?, token))
 }

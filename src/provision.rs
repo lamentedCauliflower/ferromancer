@@ -31,6 +31,10 @@ impl Config {
         self.agents.contains_key(name)
     }
 
+    pub fn has_reviewer(&self, name: &str) -> bool {
+        self.agents.get(name).is_some_and(|a| a.role == "reviewer")
+    }
+
     pub fn load() -> Result<Config> {
         Ok(serde_json::from_slice(&std::fs::read(std::env::var("FERRO_CONFIG")?)?)?)
     }

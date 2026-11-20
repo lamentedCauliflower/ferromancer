@@ -2,14 +2,33 @@
 let
   inherit (pkgs) lib;
   package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+  # A reviewer's Task Run (the pull request #2 of ferro/r5, checked out at its head): approve, then merge. Gitea answers a
+  # merge with 405 while it re-checks mergeability after a push or a rule change (ticket 71), so retry on that.
+  review = ''
+    echo "head=$(git rev-parse HEAD)"
+    echo "file=$(cat pr.txt)"
+    api=http://127.0.0.1:3000/api/v1/repos/ferro/r5/pulls/2
+    h="Authorization: token $tok"
+    curl -sf -H "$h" -H 'Content-Type: application/json' $api/reviews -d '{"event":"APPROVED"}' >/dev/null
+    for i in $(seq 60); do
+      code=$(curl -s -o /dev/null -w '%{http_code}' -H "$h" -H 'Content-Type: application/json' $api/merge -d '{"Do":"merge"}')
+      [ "$code" = 405 ] || break
+      sleep 1
+    done
+    echo "merge=$code"
+  '';
   # A Task Run only (cwd is the seeded clone): act in it as the Agent, comment, and close the issue, since nothing else
-  # stops the next sweep from starting another Run.
+  # stops the next sweep from starting another Run. The reviewer (`rev`) reviews instead.
   taskRun = ''
     [ -d .git ] || exit 0
     echo "remote=$(git remote get-url origin)"
     echo "branch=$(git rev-parse --abbrev-ref HEAD)"
-    echo hello > fake.txt && git checkout -q -b fake-work && git add fake.txt && git commit -qm fake && git push -q origin fake-work
     tok=$(sed 's|^[^:]*://[^:]*:\([^@]*\)@.*|\1|' ~/.git-credentials)
+    if [ "$(git config user.name)" = rev ]; then
+      ${review}
+      exit 0
+    fi
+    echo hello > fake.txt && git checkout -q -b fake-work && git add fake.txt && git commit -qm fake && git push -q origin fake-work
     api=http://127.0.0.1:3000/api/v1/repos/ferro/r2/issues/2
     h="Authorization: token $tok"
     curl -sf -H "$h" -H 'Content-Type: application/json' $api/comments -d '{"body":"fake pi was here"}'
@@ -591,6 +610,32 @@ pkgs.testers.runNixOSTest {
     ferro.succeed(boss("/repos/ferro/r3/issues/1", '{"state":"closed"}', "PATCH") + " | grep -q 201")  # or it would start again
     ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from runs where ended_at is null') = 0")
     ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from claims') = 0")
+
+    # The review trigger: an implementer opens a pull request that closes an issue and requests the reviewer. The reviewer's
+    # Run starts on the pull request, in a Workspace checked out at its head, comments there, approves and merges.
+    ferro.succeed(boss("/orgs/ferro/repos", '{"name":"r5","auto_init":true,"default_branch":"main"}', "POST") + " | grep -q 201")
+    ferro.succeed(boss("/repos/ferro/r5/issues", '{"title":"ship it"}', "POST") + " | grep -q 201")
+    ferro.succeed(f"cd /tmp && git clone -q http://dev:$({tok.format('dev')})@127.0.0.1/gitea/ferro/r5.git r5 && cd r5 && git checkout -q -b feat && echo from-the-pr > pr.txt && git add pr.txt && {git} commit -qm feat && git push -q origin feat")
+    head = ferro.succeed("git -C /tmp/r5 rev-parse HEAD").strip()
+    ferro.succeed(bot("dev", "/repos/ferro/r5/pulls", '{"head":"feat","base":"main","title":"ship","body":"Closes #1"}') + " | grep -q 201")  # number 2
+    ferro.sleep(5)  # several sweeps: no reviewer is requested yet
+    review_runs = "select count(*) from runs where repo = 'ferro/r5' and issue = 2 and trigger = 'review'"
+    assert ferro.succeed(f"{psql} \"{review_runs}\"").strip() == "0"
+    ferro.succeed(bot("dev", "/repos/ferro/r5/pulls/2/requested_reviewers", '{"reviewers":["rev"]}') + " | grep -q 201")
+    ferro.wait_until_succeeds(f"test $({psql} \"{review_runs} and agent = 'rev' and state = 'succeeded'\") = 1")
+    ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from claims') = 0")
+    pull = json.loads(ferro.succeed(f"curl -sf -u op:hunter2hunter2 {gitea}/repos/ferro/r5/pulls/2"))
+    assert pull["merged"] is True and pull["state"] == "closed", pull
+    ferro.succeed(f"curl -sf -u op:hunter2hunter2 {gitea}/repos/ferro/r5/issues/1 | grep -q '\"state\":\"closed\"'")  # closed by the merge
+    rid5 = ferro.succeed(f"{psql} \"select id from runs where repo = 'ferro/r5'\"").strip()
+    session5 = ferro.succeed(f"cat /state/ferromancer/runs/{rid5}.jsonl")
+    assert "started by the review trigger on pull request ferro/r5#2: ship" in session5 and "/ferro/r5/pulls/2" in session5, session5  # the item, the trigger and the link
+    out = [e["result"]["content"][0]["text"] for e in map(json.loads, session5.splitlines()) if e["type"] == "tool_execution_end"]
+    assert out[5].splitlines()[1:] == ["branch=HEAD", f"head={head}", "file=from-the-pr", "merge=200"], out[5]  # the Workspace was at the head
+    comments = json.loads(ferro.succeed(f"curl -sf -u op:hunter2hunter2 {gitea}/repos/ferro/r5/issues/2/comments"))
+    assert any(c["user"]["login"] == "rev" and f"Run started: [run {rid5}]({ui}/runs/{rid5}) (review for ship)" in c["body"] for c in comments), comments  # on the pull request
+    ferro.sleep(5)  # the pull request is closed, and a second Run would have started during the first
+    assert ferro.succeed(f"{psql} \"select count(*) from runs where repo = 'ferro/r5'\"").strip() == "1"
 
     # The Run list: the Operator's API, filtered and paged by the database. Every answer is compared with the table itself.
     assert sign_in("/tmp/op2", "op", "hunter2hunter2") == f"303 {ui}/"
