@@ -11,3 +11,4 @@
 - [ ] Pool users aren't trusted Nix users, yet the configured substituters are used
 - [ ] Scheduled GC runs and doesn't break a running Run
 - [ ] A VM test covers the above
+- [ ] Decide whether ticket 49's `implement` skill should run `devenv init` in repos without `devenv.nix`: that puts devenv scaffolding into every pull request on such a repo. Either the skill keeps it out of commits (a local, uncommitted devenv) unless the ticket asks for it, or the spec says repos are expected to adopt devenv; update the skill to match (found reviewing ticket 49)
