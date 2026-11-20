@@ -44,6 +44,12 @@ def unhealthy_ghoul():
     ferro.wait_until_succeeds(health("ghoul") + " | grep -q '^false:.'")
 
 
+def paused(*cmds):
+    """Run shell commands with the backend frozen, so no sweep sees what they do half-done: a reviewer list that Gitea builds one reviewer at a time (a sweep in between sees the first alone), or a repo created and then edited (a sweep that listed the org in between reads the edited repo as it was)."""
+    stop = "systemctl kill --kill-who=main -s"
+    ferro.succeed(f"{stop} STOP ferromancer; {' && '.join(cmds)}; r=$?; {stop} CONT ferromancer; exit $r")
+
+
 # The Operator's browser: curl with a cookie jar.
 code = lambda jar, url, more="": ferro.succeed(f"curl -s -b {jar} -c {jar} {more} -o /dev/null -w '%{{http_code}} %{{redirect_url}}' '{url}'").strip()
 

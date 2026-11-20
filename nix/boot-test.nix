@@ -227,8 +227,12 @@ in
       fakehost.wait_for_unit("http.service")
     '';
   };
-  # The sweep: triggers, claims, the review, rework, merge and parking flow, and a repo that cannot be read.
+  # The sweep: claims, parking, a repo that cannot be read, multiple assignees and the no-progress rule.
   sweep = mk "sweep" { };
+  # The review trigger, reviewers in series, Rework (through two reviewers too, with a reviewer that pushes) and merge.
+  review = mk "review" { };
+  # The Rework cap, for an implementer's and an owner's pull request.
+  rework-cap = mk "rework-cap" { };
   # Web auth, sessions and the Operator's UI APIs: the Run list and detail, live SSE, the cost cap and the Agent page.
   web = mk "web" { };
   # Conversations, streaming and the idle timeout.
