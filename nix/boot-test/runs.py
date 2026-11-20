@@ -3,7 +3,9 @@
 up()
 ferro.succeed("test $(" + start("ghost").replace("curl -sf", "curl -s -o /dev/null -w '%{http_code}'") + ") = 404")
 ferro.fail(f"sudo -u pool1 curl -sf {sock} -d '{{}}'")  # a Workspace cannot reach the socket
-ferro.succeed("touch /home/pool1/stale /home/pool2/stale")  # left over: must be gone when the Run starts
+# Left over (by a crash): must be gone when the Run starts, and wiping it must not follow a symlink out of the Workspace.
+ferro.succeed("mkdir -p /state/keep /state/workspaces/pool1/home /state/workspaces/pool2/home && touch /state/keep/f /state/workspaces/pool1/home/stale /state/workspaces/pool2/home/stale")
+ferro.succeed("ln -s /state/keep /state/workspaces/pool1/home/out && ln -s /state/keep /state/workspaces/pool2/out")
 ferro.succeed(f"({start('dev')} & {start('rev')} & wait)")
 ferro.wait_until_succeeds(f"test $({psql} \"select count(*) from runs where state='running'\") = 2")
 ferro.wait_until_succeeds("pgrep -u pool1 fake-pi && pgrep -u pool2 fake-pi")  # two Runs, two users, same time (the row says running once the prompt is queued, slightly before the unit is up)
@@ -37,14 +39,16 @@ for row in ferro.succeed(f"{psql} 'select id, workspace_user, exit_reason, ended
     users.add(user)
 assert users == {"pool1", "pool2"}, users
 for u in ["pool1", "pool2"]:
-    ferro.succeed(f"test -z \"$(ls -A /home/{u})\" && test ! -e /run/{u}")  # wiped at the end
+    ferro.succeed(f"test ! -e /state/workspaces/{u} && test ! -e /run/{u}")  # wiped at the end
+ferro.succeed("test -e /state/keep/f")  # the symlinks in the stale Workspaces were removed, not followed
+ferro.succeed("mkdir -p /state/workspaces/pool1/x && systemd-tmpfiles --create --remove && test ! -e /state/workspaces/pool1")  # and what a crash left goes at boot
 # A Pi that dies mid-Run fails the Run and still releases and wipes its Workspace.
 ferro.succeed(start("dev"))
 ferro.wait_until_succeeds(f"test $({psql} \"select count(*) from runs where state='running'\") = 1")
 ferro.wait_until_succeeds("pkill -KILL fake-pi")
 ferro.wait_until_succeeds(f"{psql} \"select state || ': ' || exit_reason from runs where id = 3\" | grep -qx 'failed: pi exited before settling'")
 for u in ["pool1", "pool2"]:
-    ferro.succeed(f"test -z \"$(ls -A /home/{u})\" && test ! -e /run/{u}")
+    ferro.succeed(f"test ! -e /state/workspaces/{u} && test ! -e /run/{u}")
 ferro.wait_until_fails("pgrep passt")  # pasta went with the unit
 # Stopping the unit takes pasta with it too.
 ferro.succeed("touch /run/hold")  # keeps the Run alive
@@ -70,7 +74,7 @@ ferro.wait_until_succeeds(f"{psql} \"select state || ':' || exit_reason from run
 late = float(sql("select extract(epoch from ended_at - started_at) - 20 from runs where agent = 'timer'"))
 assert 0 <= late < 10, late  # killed at the limit (the row starts a moment before the unit), not after a long stop timeout
 ferro.fail(f"pgrep -u {slow_user}")  # nothing of the Run is left
-ferro.succeed(f"test -z \"$(ls -A /home/{slow_user})\" && test ! -e /run/{slow_user}")
+ferro.succeed(f"test ! -e /state/workspaces/{slow_user} && test ! -e /run/{slow_user}")
 ferro.fail("systemctl list-units --plain --no-legend 'ferro-run-*' | grep -q .")
 assert sql("select count(*) from claims") == "0"
 ferro.succeed("rm /run/hold")

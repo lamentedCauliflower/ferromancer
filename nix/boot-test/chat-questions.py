@@ -52,7 +52,7 @@ assert (q3["kind"], q3["options"]) == ("text", []), q3
 ferro.wait_until_succeeds(f"{psql} \"select state || ':' || exit_reason from runs where id = {r5}\" | grep -qx 'succeeded:idle: a question was never answered'")
 ferro.succeed(f"{psql} \"select r.ended_at - q.asked_at >= interval '30 seconds' from runs r join questions q on q.run = r.id where r.id = {r5} and q.id = '{q3['id']}'\" | grep -qx t")
 ferro.succeed(f"test \"$(systemctl show -p LoadState --value ferro-run-{r5}.service)\" = not-found")
-ferro.succeed(f"test -z \"$(ls -A /home/{u5})\"")
+ferro.succeed(f"test ! -e /state/workspaces/{u5}")
 assert questions() == [] and ans({"value": "Ada"}, q3["id"])[0] == 409  # its Run is over: nobody is left to hear it
 assert ans({"value": "x"}, q3["id"], 99999)[0] == 404
 
@@ -67,7 +67,7 @@ u6 = ferro.succeed(f"{psql} \"select workspace_user from runs where id = {r6}\""
 ferro.wait_until_succeeds(f"{psql} \"select state || ':' || exit_reason from runs where id = {r6}\" | grep -qx 'failed:abort timed out'")
 ferro.succeed(f"{psql} \"select r.ended_at - q.asked_at >= interval '60 seconds' from runs r join questions q on q.run = r.id where r.id = {r6}\" | grep -qx t")
 ferro.succeed(f"test \"$(systemctl show -p LoadState --value ferro-run-{r6}.service)\" = not-found")
-ferro.succeed(f"test -z \"$(ls -A /home/{u6})\"")
+ferro.succeed(f"test ! -e /state/workspaces/{u6}")
 ferro.fail(f"pgrep -u {u6} fake-pi")
 assert json.loads(ferro.succeed(f"curl -sf -b /tmp/op2 {ui}/api/conversations/{cid6}/questions")) == []
 

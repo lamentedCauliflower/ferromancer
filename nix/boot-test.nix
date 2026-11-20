@@ -66,7 +66,7 @@ let
     { bash = "ls -A $HOME | wc -l"; }
     # The Pi at work for a while: Runs stay observable as running, and the two started together overlap.
     { bash = "echo mine > $HOME/mine; sleep 3"; }
-    { bash = ''for d in /home/pool*; do [ "$d" = "$HOME" ] || cat $d/mine; done 2>&1''; }
+    { bash = ''for d in /state/workspaces/pool{1,2}/home; do [ "$d" = "$HOME" ] || cat $d/mine; done 2>&1''; }
     { bash = "echo $XDG_RUNTIME_DIR"; }
     { bash = taskRun; }
     # Each Run serves its own name on 4000, the same port in every Run, and on 4000 + its pool number.
@@ -157,7 +157,7 @@ let
         ferromancer.package = package;
         # Mimic the microVM: tmpfs root, one persistent state disk (vda, as there is no root disk).
         virtualisation.diskImage = null;
-        virtualisation.emptyDiskImages = [ 512 ];
+        virtualisation.emptyDiskImages = [ 4096 ]; # a Run keeps its Workspace here, up to the `workspaces` check's ~1 GB of layers and a file larger than /run
         environment.systemPackages = [ pkgs.git pkgs.curl ];
         virtualisation.fileSystems."/state" = { device = "/dev/vda"; fsType = "ext4"; autoFormat = true; };
       };
@@ -203,6 +203,13 @@ in
       outside.wait_for_unit("http.service")
       fakehost.wait_for_unit("http.service")
     '';
+  };
+  # Workspaces on the state volume's disk: a Run writes more than /run could hold and builds an image of a gigabyte in many files (some owned by subuids); all of it is gone after the Run, however long that takes.
+  workspaces = mk "workspaces" {
+    pi = pkgs.writeText "fake-pi-workspaces.json" (builtins.toJSON [ [
+      { bash = "sh ${./boot-test/workspaces-pi.sh} ${pkgs.pkgsStatic.busybox}"; }
+      { bash = "while [ -e /run/hold ]; do sleep 1; done"; }
+    ] ]);
   };
   # The whole delivery flow, from a Ferro with one Agent per Role: PRD, blocked tickets, pull requests, reviews, merges, back to the planner.
   flow = mk "flow" { only = [ "boss" "plan" "dev" "rev" ]; pi = flowScript; };

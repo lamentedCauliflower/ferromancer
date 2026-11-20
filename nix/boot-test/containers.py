@@ -22,7 +22,7 @@ for n in (1, 2):  # the second pair runs on the same two pool users, after the f
         users.add(user)
     assert users == {"pool1", "pool2"}, users
     for u in ["pool1", "pool2"]:
-        ferro.succeed(f"test -z \"$(ls -A /home/{u})\" && test ! -e /run/{u}")  # wiped at the end
+        ferro.succeed(f"test ! -e /state/workspaces/{u} && test ! -e /run/{u}")  # wiped at the end
         ferro.fail(f"pgrep -u {u}")  # podman, its service and the containers went with the unit
     ferro.fail("grep -q /run/pool /proc/mounts")  # none of the Run's mounts is left in the guest
 
@@ -42,5 +42,5 @@ assert 0 <= late < 15, late
 ferro.fail(f"pgrep -u {user}")
 ferro.fail("pgrep -x 'conmon|httpd|podman'")
 ferro.fail("grep -q /run/pool /proc/mounts")
-ferro.succeed(f"test -z \"$(ls -A /home/{user})\" && test ! -e /run/{user}")
+ferro.succeed(f"test ! -e /state/workspaces/{user} && test ! -e /run/{user}")
 ferro.fail("systemctl list-units --plain --no-legend 'ferro-run-*' | grep -q .")

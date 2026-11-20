@@ -88,6 +88,11 @@ in
       default = 4;
       description = "Global cap on concurrent Runs; also the size of the Workspace pool.";
     };
+    vm.stateSize = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 40;
+      description = "Size in GiB of the state volume (sparse: it takes disk only as it fills). It holds Gitea, Postgres and every running Run's Workspace (clones, build output, container images), so size it for the Runs' workloads.";
+    };
     vm.chatIdleSeconds = lib.mkOption {
       type = lib.types.ints.positive;
       default = 15 * 60;
@@ -131,7 +136,7 @@ in
         volumes = [{
           image = "state.img";
           mountPoint = "/state";
-          size = 10240; # MiB, sparse
+          size = cfg.vm.stateSize * 1024; # MiB, sparse
         }];
       };
     };

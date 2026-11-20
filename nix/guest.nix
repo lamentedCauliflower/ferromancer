@@ -60,7 +60,8 @@ let
   poolUsers = lib.genList (i: "pool${toString (i + 1)}") cfg.maxConcurrentRuns;
   # The Run's own Podman (ticket 20), started inside its namespaces so it ends with the unit: `docker` and `docker compose`
   # talk to this service through DOCKER_HOST. There is no user systemd session, hence cgroupfs and the file events logger.
-  # Podman keeps its state in the Run's runtime directory, which goes with the unit, and so leaves the home and /dev/shm clean (the file lock).
+  # Podman keeps its images and layers in the Workspace's `containers` directory on the state volume (FERRO_CONTAINERS, wiped by ferro-run after
+  # the unit), and its runtime state (sockets, locks, networks) in the Run's runtime directory, which goes with the unit. That leaves the home and /dev/shm clean (the file lock).
   # It stays the Run's parent (not an exec) to take the containers and the service down when Pi ends.
   # `/run/systemd` is masked in runNs, or aardvark-dns looks for a user scope bus (spike 02).
   podmanService = pkgs.writeShellScript "ferro-run-podman" ''
@@ -73,7 +74,7 @@ let
     [network]
     network_config_dir="$XDG_RUNTIME_DIR/networks"
     EOF
-    printf '[storage]\ndriver="overlay"\ngraphroot="%s/storage"\n' "$XDG_RUNTIME_DIR" > "$CONTAINERS_STORAGE_CONF"
+    printf '[storage]\ndriver="overlay"\ngraphroot="%s"\n' "$FERRO_CONTAINERS" > "$CONTAINERS_STORAGE_CONF"
     export DOCKER_HOST=unix://$XDG_RUNTIME_DIR/podman.sock
     XDG_CONFIG_HOME=$XDG_RUNTIME_DIR/config podman system service --time=0 "$DOCKER_HOST" >"$XDG_RUNTIME_DIR/podman.log" 2>&1 &
     svc=$!
@@ -110,11 +111,12 @@ let
     exec "$@"
   '';
   # Root-owned; the backend's only way to start or stop a Run unit (ticket 69).
-  # The unit wipes the home, as root, before and after Pi, so it is empty at start and gone at the end whatever
-  # happens. Recipe proven in spike 02.
+  # A Workspace is /state/workspaces/<pool user>/{home,containers} on the state volume's disk (a Run's clone and images
+  # must not live in the guest's RAM), created empty before the unit and removed, as root, after it: not by the unit,
+  # whose TimeoutStopSec would cut a large wipe short (ticket 83). Recipe proven in spike 02.
   runHelper = pkgs.writeShellApplication {
     name = "ferro-run";
-    runtimeInputs = [ pkgs.systemd pkgs.coreutils ];
+    runtimeInputs = [ pkgs.systemd pkgs.coreutils pkgs.util-linux ];
     text = ''
       # Sets bundle, keyfile and timeout (seconds) for an Agent: the backend only ever names the Agent, never a path or a limit.
       pick() {
@@ -146,14 +148,15 @@ let
           # Workspace. The directory is the pool user's for the Run only (owner while it lasts, the backend's before and after).
           # Pi's working directory is /workspace, the home under a name that is the same for every pool user: Pi records it in
           # the session file and resumes in it, and the next Run may get another user.
-          where=(-p "WorkingDirectory=/home/$user")
+          ws=/state/workspaces/$user
+          where=(-p "WorkingDirectory=$ws/home")
           # Pi's extra arguments. Only a Chat Run's Pi is given ask_operator (`-e`), so a Task Run has no such tool (ticket 55).
           extra=()
           if [ "''${1:-}" = chat ]; then
             [[ ''${2:-} =~ ^[0-9]+$ ]] || exit 64
             dir=/state/ferromancer/conversations/$2
             install -d -m 0700 -o ferromancer -g ferromancer "$dir"
-            where=(-p WorkingDirectory=/workspace -p "BindPaths=$dir:/conversation /home/$user:/workspace"
+            where=(-p WorkingDirectory=/workspace -p "BindPaths=$dir:/conversation $ws/home:/workspace"
                    -p "ExecStartPre=+${pkgs.coreutils}/bin/chown -R $user $dir" -p "ExecStopPost=+${pkgs.coreutils}/bin/chown -R ferromancer:ferromancer $dir")
             extra=(-e ${./extensions/ask-operator})
             shift 2
@@ -163,14 +166,22 @@ let
           # systemd expands `%` specifiers and `$` variables in a command line, so no argument may carry either unescaped.
           args=("''${@//%/%%}")
           args=("''${args[@]//\$/\$\$}" "''${extra[@]}")
-          wipe="+${pkgs.findutils}/bin/find /home/$user -mindepth 1 -delete"
-          exec systemd-run --system --quiet --pipe --wait --collect --unit="ferro-run-$id.service" \
+          # One start per pool user at a time: the lock is held until the wipe is done, so the next Run on this user starts
+          # after it. The wipe stays inside the Workspace: the user is one of the pool's (checked above), /state/workspaces
+          # is root's alone to change, and rm does not follow symlinks. Subuid-owned layers are plain files to root. It runs
+          # before the Run too, for what a crash left. Unlike a unit's ExecStopPost it is bounded by nothing but the disk.
+          exec {lock}>"/run/ferro-run-$user.lock"
+          flock "$lock"
+          wipe() { rm -rf --one-file-system "$ws"; }
+          trap wipe EXIT
+          wipe
+          install -d -m 0700 -o "$user" "$ws" "$ws/home" "$ws/containers"
+          systemd-run --system --quiet --pipe --wait --collect --unit="ferro-run-$id.service" \
             -p "User=$user" -p Delegate=yes -p "RuntimeDirectory=$user" "''${where[@]}" \
-            -p "ExecStartPre=$wipe" -p "ExecStopPost=$wipe" \
             -p "LoadCredential=provider-key:$keyfile" \
             -p "RuntimeMaxSec=$timeout" -p KillMode=control-group -p TimeoutStopSec=5 \
             -p PrivateTmp=yes -p PrivateIPC=yes -p TemporaryFileSystem=/dev/shm:mode=1777 \
-            -E "HOME=/home/$user" -E "XDG_RUNTIME_DIR=/run/$user" -E PATH=/run/wrappers/bin:/run/current-system/sw/bin \
+            -E "HOME=$ws/home" -E "FERRO_CONTAINERS=$ws/containers" -E "XDG_RUNTIME_DIR=/run/$user" -E PATH=/run/wrappers/bin:/run/current-system/sw/bin \
             -E "PI_CODING_AGENT_DIR=/run/$user/pi-agent" -E PI_TELEMETRY=0 -E PI_OFFLINE=1 -E PI_SKIP_VERSION_CHECK=1 \
             -- ${withBundle} "$bundle" ${runNs} "''${args[@]}" ;;
         *) exit 64 ;;
@@ -273,11 +284,13 @@ in
     # Nothing else depends on this unit: Gitea and Postgres stay up if it stops or crashes.
     users.groups.ferromancer = { };
     # Workspace pool: one user per concurrent Run, each with a subuid/subgid range for rootless Podman (ticket 20).
-    # Homes are mode 0700, so a Run cannot read another's. The supervisor wipes a home before and after each Run.
+    # A Workspace (home and container storage, ticket 83) is on the state volume and mode 0700, so a Run cannot read another's. ferro-run wipes it before and after each Run.
     users.users = {
       ferromancer = { isSystemUser = true; group = "ferromancer"; };
     } // lib.listToAttrs (lib.genList (i: lib.nameValuePair "pool${toString (i + 1)}" {
       isNormalUser = true;
+      home = "/state/workspaces/pool${toString (i + 1)}/home";
+      createHome = false; # ferro-run makes it, on the state volume
       autoSubUidGidRange = true;
     }) cfg.maxConcurrentRuns);
 
@@ -319,6 +332,7 @@ in
       "d /state/postgres 0700 postgres postgres -"
       "d /state/ferromancer 0700 ferromancer ferromancer -"
       "d /state/ferromancer/conversations 0700 ferromancer ferromancer -" # Chat Runs' session files, one directory per Conversation
+      "D /state/workspaces 0711 root root -" # Workspaces (one directory per pool user); what a crash left is removed at boot
       "d /state/ferromancer-oauth 2750 gitea ferromancer -" # written by bootstrap, read by the backend
     ];
 

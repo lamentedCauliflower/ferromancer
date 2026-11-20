@@ -29,7 +29,7 @@ comments = json.loads(ferro.succeed(f"curl -sf -u op:hunter2hunter2 {gitea}/repo
 by_dev = [c["body"] for c in comments if c["user"]["login"] == "dev"]
 assert f"Run started: [run {rid}]({ui}/runs/{rid})" in by_dev[0], by_dev  # absolute: Gitea would resolve a relative link inside the repo page
 assert "fake pi was here" in by_dev, by_dev
-ferro.succeed(f"test -z \"$(ls -A /home/{user})\"")
+ferro.succeed(f"test ! -e /state/workspaces/{user}")
 
 # With every Workspace busy the loop still protects and provisions, and the sweep takes no Claim for an item it
 # cannot start. Two held Runs fill the pool; r3's issue is Runnable (and would stall the sweep), then a repo

@@ -89,11 +89,11 @@ cid4 = chat_post("/api/conversations", {"agent": "boss"})[1]["id"]
 status, m = ask(cid4, "$ touch ~/leftover; echo remembered > ~/note")
 r4 = m["run"]
 u4 = ferro.succeed(f"{psql} \"select workspace_user from runs where id = {r4}\"").strip()
-ferro.succeed(f"test -e /home/{u4}/leftover")
+ferro.succeed(f"test -e /state/workspaces/{u4}/home/leftover")
 ferro.succeed(f"(curl -sN -m 120 -b /tmp/op2 {ui}/api/runs/{r4}/events > /tmp/sse-idle &)")
 ferro.wait_until_succeeds(f"{psql} \"select state || ':' || exit_reason from runs where id = {r4}\" | grep -qx 'succeeded:settled'")
 ferro.succeed(f"test \"$(systemctl show -p LoadState --value ferro-run-{r4}.service)\" = not-found")
-ferro.succeed(f"test -z \"$(ls -A /home/{u4})\"")
+ferro.succeed(f"test ! -e /state/workspaces/{u4}")
 ferro.succeed(f"{psql} \"select ended_at - started_at >= interval '30 seconds' from runs where id = {r4}\" | grep -qx t")
 ferro.wait_until_succeeds("grep -q 'event: end' /tmp/sse-idle")
 ferro.succeed("grep -q '^:' /tmp/sse-idle")
