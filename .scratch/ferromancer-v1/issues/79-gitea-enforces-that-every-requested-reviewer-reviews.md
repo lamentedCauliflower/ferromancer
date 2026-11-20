@@ -4,9 +4,9 @@
 
 **Blocked by:** 24 (Reviewers run in series)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] The standard protection rule (ticket 68's `protect()`) sets `block_on_official_review_requests: true`, and drift is corrected as for the other fields
-- [ ] A VM test with two requested reviewers: the first reviewer's merge attempt after approving is refused by Gitea, and the last reviewer's merge succeeds
-- [ ] Merging still works with a single requested reviewer, and the review flow from tickets 23 and 24 passes
-- [ ] Confirm in Gitea's source which reviews count as official here, and record it in the commit
+- [x] The standard protection rule (ticket 68's `protect()`) sets `block_on_official_review_requests: true`, and drift is corrected as for the other fields
+- [x] A VM test with two requested reviewers: the first reviewer's merge attempt after approving is refused by Gitea, and the last reviewer's merge succeeds
+- [x] Merging still works with a single requested reviewer, and the review flow from tickets 23 and 24 passes
+- [x] Confirm in Gitea's source which reviews count as official here, and record it in the commit

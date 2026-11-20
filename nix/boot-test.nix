@@ -3,8 +3,9 @@ let
   inherit (pkgs) lib;
   package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
   # A reviewer's Task Run (the pull request #2 of the repo it was seeded from, checked out at its head): approve, then merge.
-  # `rev2` plays a reviewer that is told others follow it: it approves only. Gitea answers a merge with 405 while it
-  # re-checks mergeability after a push or a rule change (ticket 71), so retry on that.
+  # `rev2` plays a reviewer that is told others follow it, and tries to merge anyway: Gitea refuses (405 "There are
+  # official review requests", ticket 79). Gitea also answers a merge with 405 "Please try again later" while it
+  # re-checks mergeability after a push or a rule change (ticket 71), so retry on that message only.
   review = ''
     echo "head=$(git rev-parse HEAD)"
     echo "file=$(cat pr.txt)"
@@ -12,13 +13,14 @@ let
     api=http://127.0.0.1:3000/api/v1/repos/$(git remote get-url origin | sed 's|.*/\(ferro/.*\)\.git|\1|')/pulls/2
     h="Authorization: token $tok"
     curl -sf -H "$h" -H 'Content-Type: application/json' $api/reviews -d '{"event":"APPROVED"}' >/dev/null
-    [ "$(git config user.name)" = rev2 ] && { echo merge=none; exit 0; }
+    res=$(mktemp)
     for i in $(seq 60); do
-      code=$(curl -s -o /dev/null -w '%{http_code}' -H "$h" -H 'Content-Type: application/json' $api/merge -d '{"Do":"merge"}')
-      [ "$code" = 405 ] || break
+      code=$(curl -s -o $res -w '%{http_code}' -H "$h" -H 'Content-Type: application/json' $api/merge -d '{"Do":"merge"}')
+      msg=$(sed -n 's/.*"message":"\([^"]*\)".*/\1/p' $res)
+      [ "$msg" = "Please try again later" ] || break
       sleep 1
     done
-    echo "merge=$code"
+    echo "merge=$code''${msg:+ $msg}"
   '';
   # A Task Run only (cwd is the seeded clone): act in it as the Agent, comment, and close the issue, since nothing else
   # stops the next sweep from starting another Run. The reviewer (`rev`) reviews instead.
@@ -378,8 +380,8 @@ pkgs.testers.runNixOSTest {
     ferro.succeed(op + f"/teams/{reviewers} -X PATCH -d '{{\"description\":\"drifted\"}}'")
     ferro.wait_until_succeeds(op + f"/teams/{reviewers} | grep -q 'Agents with the reviewer Role'")
     # No rule survives a sweep, whoever changed it. The operator weakening it is undone.
-    std = lambda: op + prot + " | grep -q '\"required_approvals\":1'"
-    ferro.succeed(op + prot + " -X PATCH -d '{\"required_approvals\":2}'")
+    std = lambda: op + prot + " | grep -q '\"required_approvals\":1,.*\"block_on_official_review_requests\":true'"
+    ferro.succeed(op + prot + " -X PATCH -d '{\"required_approvals\":2,\"block_on_official_review_requests\":false}'")
     ferro.wait_until_succeeds(std())
     # An owner Agent that is a repo admin (as Gitea makes a repo's creator) can weaken or delete the rule ...
     collab = "/repos/ferro/r1/collaborators/boss"
@@ -719,7 +721,7 @@ pkgs.testers.runNixOSTest {
     ferro.succeed(f"{psql} \"select count(*) from runs a, runs b where a.repo = 'ferro/r6' and a.agent = 'rev2' and b.repo = 'ferro/r6' and b.agent = 'rev' and b.started_at >= a.ended_at\" | grep -qx 1")  # rev started after rev2 was done
     pull = json.loads(ferro.succeed(f"curl -sf -u op:hunter2hunter2 {gitea}/repos/ferro/r6/pulls/2"))
     assert pull["merged"] is True and pull["state"] == "closed", pull
-    for who, merge, prompt in [("rev2", "merge=none", "1 more reviewer(s) follow you: approve if it is good, but do not merge"), ("rev", "merge=200", "Your approval completes the review: once you approve, merge")]:
+    for who, merge, prompt in [("rev2", "merge=405 There are official review requests", "1 more reviewer(s) follow you: approve if it is good, but do not merge"), ("rev", "merge=200", "Your approval completes the review: once you approve, merge")]:
         rid6 = ferro.succeed(f"{psql} \"select id from runs where repo = 'ferro/r6' and agent = '{who}'\"").strip()
         session6 = ferro.succeed(f"cat /state/ferromancer/runs/{rid6}.jsonl")
         assert prompt in session6, session6

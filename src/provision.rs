@@ -87,7 +87,8 @@ pub fn gitea(cfg: &Config) -> Result<Gitea> {
 
 /// Makes every org repo standard (ADR 0002). Agents act only through their Role team, so any direct collaborator
 /// access is stripped (Gitea makes a repo's creator an admin, who could edit or delete its protection). Every `main`
-/// rule is then reset (or recreated) to: no direct push, one approval from the reviewer team, only the reviewer team
+/// rule is then reset (or recreated) to: no direct push, one approval from the reviewer team and no reviewer still
+/// requested (so reviewers in series all review), only the reviewer team
 /// merges, no admin override, no file patterns that bypass it.
 /// ponytail: lists every repo each sweep; fine for a LAN-sized Ferro, use the repo-created webhook (ticket 31) to narrow.
 pub async fn protect(cfg: &Config) -> Result<()> {
@@ -96,7 +97,7 @@ pub async fn protect(cfg: &Config) -> Result<()> {
     let rule = json!({ "branch_name": "main", "rule_name": "main", "enable_push": false, "enable_push_whitelist": false,
         "push_whitelist_usernames": [], "push_whitelist_teams": [],
         "enable_merge_whitelist": true, "merge_whitelist_usernames": [], "merge_whitelist_teams": [reviewers],
-        "required_approvals": 1, "enable_approvals_whitelist": true, "approvals_whitelist_username": [], "approvals_whitelist_teams": [reviewers],
+        "required_approvals": 1, "block_on_official_review_requests": true, "enable_approvals_whitelist": true, "approvals_whitelist_username": [], "approvals_whitelist_teams": [reviewers],
         "block_admin_merge_override": true, "protected_file_patterns": "", "unprotected_file_patterns": "" });
     for page in 1.. {
         let repos: Vec<Value> = g.as_operator(Method::GET, &format!("/orgs/{}/repos?limit=50&page={page}", cfg.org)).send().await?.error_for_status()?.json().await?;
