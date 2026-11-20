@@ -1,6 +1,7 @@
 mod agents;
 mod auth;
 mod conversations;
+mod memory;
 mod provision;
 mod runnable;
 mod runs;
@@ -27,6 +28,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         cfg.clone(),
         pool.clone(),
         std::env::var("FERRO_RUNS_DIR").unwrap_or_else(|_| "/state/ferromancer/runs".into()).into(),
+        std::env::var("FERRO_MEMORY_DIR").unwrap_or_else(|_| "/state/ferromancer/memory".into()).into(),
     )?;
     // Before a Run can start or a Chat Run be served: the Runs an earlier backend left are interrupted, their units stopped and Claims released.
     let mut interrupted = supervisor.recover().await?;

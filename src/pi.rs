@@ -80,7 +80,7 @@ pub enum Record {
     ToolExecutionStart { tool_call_id: String, tool_name: String, args: Value },
     ToolExecutionEnd { tool_call_id: String, tool_name: String, result: Value, is_error: bool },
     /// A dialog (`select`, `confirm` or `input`) or a notification an extension raised; see `question`.
-    ExtensionUiRequest { id: String, method: String, title: Option<String>, options: Option<Vec<String>> },
+    ExtensionUiRequest { id: String, method: String, title: Option<String>, options: Option<Vec<String>>, prefill: Option<String> },
     /// Not Pi's: the line the backend writes to the session file when it relays the Operator's answer, so the transcript shows it.
     ExtensionUiResponse { id: String, #[serde(flatten)] answer: Answer },
     #[serde(other)]
@@ -107,9 +107,16 @@ impl Record {
     /// The dialog Pi is blocked on until the Operator answers: its id, kind (`choice`, `text` or `confirm`), title and choices.
     /// Notifications and the like are not questions: they expect no response.
     pub fn question(&self) -> Option<(&str, &'static str, &str, &[String])> {
-        let Record::ExtensionUiRequest { id, method, title, options } = self else { return None };
+        let Record::ExtensionUiRequest { id, method, title, options, .. } = self else { return None };
         let kind = match method.as_str() { "select" => "choice", "input" => "text", "confirm" => "confirm", _ => return None };
         Some((id, kind, title.as_deref().unwrap_or_default(), options.as_deref().unwrap_or_default()))
+    }
+
+    /// A Chat Memory update from the `memory` extension (nix/extensions/memory): the request's id, which the backend answers with an
+    /// `extension_ui_response` (`value`: `ok`, or why it was not saved), and the new content. It is an `editor` dialog, which is no question for the Operator.
+    pub fn memory_update(&self) -> Option<(&str, &str)> {
+        let Record::ExtensionUiRequest { id, method, title: Some(title), prefill: Some(content), .. } = self else { return None };
+        (method == "editor" && title == "ferro:memory").then_some((id, content))
     }
 
     /// The usage a finished message reports, if it does.

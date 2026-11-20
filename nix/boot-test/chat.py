@@ -102,3 +102,49 @@ assert status == 202 and m["run"] != r4, m
 assert tool_out(m["run"])[-1] == "lines=2 prior=1 clean\n", tool_out(m["run"])
 ferro.succeed(f"systemctl stop ferro-run-{m['run']}.service")
 ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from runs where ended_at is null') = 0")
+
+# Chat Memory (ticket 57). One file per chatable Agent on the state volume, the backend's alone. A Chat Run's `memory` tool (the fake Pi's
+# `memory <text>` message) sends the new content to the backend over Pi's RPC, which validates and saves it; the next Chat Run is handed
+# the file, and its Pi sees it appended to its APPEND_SYSTEM.md, after the Agent's own text. Over about 16 KB the tool errors and the file stays.
+mem = "/state/ferromancer/memory/boss.md"
+append = "$ cat $PI_CODING_AGENT_DIR/APPEND_SYSTEM.md"
+ferro.fail(f"test -e {mem}")
+ferro.succeed("test \"$(stat -c '%U %a' /state/ferromancer/memory)\" = 'ferromancer 700'")
+cm1 = chat_post("/api/conversations", {"agent": "boss"})[1]["id"]
+status, m1 = ask(cm1, append)
+assert status == 202 and "# Chat Memory" not in tool_out(m1["run"])[-1], tool_out(m1["run"])
+status, m = ask(cm1, "memory Prefers tabs.")
+assert status == 202 and m["run"] == m1["run"] and tool_out(m1["run"])[-1] == "Memory saved.", tool_out(m1["run"])
+assert ferro.succeed(f"cat {mem}") == "Prefers tabs." and ferro.succeed(f"stat -c %U {mem}").strip() == "ferromancer"
+# That Run's prompt was fixed at its start. A new Conversation (so a new Run) gets the memory, under a heading after the Agent's own prompt.
+cm2 = chat_post("/api/conversations", {"agent": "boss"})[1]["id"]
+status, m2 = ask(cm2, append)
+prompt = tool_out(m2["run"])[-1]
+assert m2["run"] != m1["run"] and prompt.count("\n\n# Chat Memory\n\n") == 1 and prompt.endswith("Prefers tabs."), prompt
+assert prompt.startswith(tool_out(m1["run"])[0]), prompt  # the Agent's own prompt as it was, then the memory
+# No pool user reads the file or its directory, from outside a Run or in one.
+for u in ["pool1", "pool2"]:
+    ferro.fail(f"sudo -u {u} cat {mem}")
+status, m3 = ask(cm2, "$ cat /state/ferromancer/memory/boss.md 2>&1")
+assert "Permission denied" in tool_out(m3["run"])[-1], tool_out(m3["run"])
+# The cap: exactly 16384 bytes is saved; one more is a tool error saying so, and the file is as it was. The last write wins.
+assert tool_out(ask(cm2, "memory " + "y" * 16384)[1]["run"])[-1] == "Memory saved." and ferro.succeed(f"wc -c < {mem}").strip() == "16384"
+err = tool_out(ask(cm2, "memory " + "z" * 16385)[1]["run"])[-1]
+assert "limited to 16384 bytes" in err and "is 16385 bytes" in err and "Nothing was saved" in err, err
+assert ferro.succeed(f"cat {mem}") == "y" * 16384
+ask(cm2, "memory Prefers spaces.")
+assert ferro.succeed(f"cat {mem}") == "Prefers spaces."
+for r in (m1["run"], m2["run"]):
+    ferro.succeed(f"systemctl stop ferro-run-{r}.service")
+ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from runs where ended_at is null') = 0")
+# Task Runs have neither: a Task Run of the same Agent (held while its Pi's command line is read) has no extension, and the prompt it prints has no memory.
+ferro.succeed("touch /run/hold")
+tr = int(ferro.succeed(start("boss")))
+ferro.wait_until_succeeds(f"{psql} \"select workspace_user from runs where id = {tr} and state = 'running'\" | grep -q pool")
+ut = ferro.succeed(f"{psql} \"select workspace_user from runs where id = {tr}\"").strip()
+ferro.wait_until_succeeds(f"pgrep -u {ut} fake-pi")
+assert " -e " not in argv(ut), argv(ut)
+ferro.succeed("rm /run/hold")
+ferro.wait_until_succeeds(f"{psql} \"select state from runs where id = {tr}\" | grep -qx succeeded")
+task_out = "".join(tool_out(tr))
+assert "dir=/run/" in task_out and "Chat Memory" not in task_out and "Prefers spaces." not in task_out, task_out

@@ -1,8 +1,8 @@
-// Real Pi (argv: pi, extension) in RPC mode, offline, against a mock OpenAI-compatible model that calls ask_operator
-// once, then answers with what the tool returned. The client answers each extension UI request the way the backend does.
+// Real Pi (argv: pi, ask_operator's extension, memory's extension) in RPC mode, offline, against a mock OpenAI-compatible model that
+// calls ask_operator (or memory) once, then answers with what the tool returned. The client answers each extension UI request the way the backend does.
 const http = require("http"), os = require("os"), fs = require("fs"), path = require("path"), { spawn } = require("child_process"), assert = require("assert");
-const [pi, ext] = process.argv.slice(2);
-let call, tools; // the arguments of the tool call the model makes next; the tool names of its latest request
+const [pi, ext, memExt] = process.argv.slice(2);
+let call, tools, tool = "ask_operator"; // the arguments of the tool call the model makes next; the tool names of its latest request
 const sse = (...chunks) => chunks.map(c => `data: ${JSON.stringify({ id: "1", object: "chat.completion.chunk", usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 }, choices: [c] })}\n\n`).join("") + "data: [DONE]\n\n";
 const server = http.createServer((req, res) => {
   let body = "";
@@ -13,7 +13,7 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { "content-type": "text/event-stream" });
     res.end(last.role === "tool"
       ? sse({ index: 0, delta: { role: "assistant", content: "got: " + last.content } }, { index: 0, delta: {}, finish_reason: "stop" })
-      : sse({ index: 0, delta: { role: "assistant", tool_calls: [{ index: 0, id: "c1", type: "function", function: { name: "ask_operator", arguments: JSON.stringify(call) } }] } }, { index: 0, delta: {}, finish_reason: "tool_calls" }));
+      : sse({ index: 0, delta: { role: "assistant", tool_calls: [{ index: 0, id: "c1", type: "function", function: { name: tool, arguments: JSON.stringify(call) } }] } }, { index: 0, delta: {}, finish_reason: "tool_calls" }));
   });
 });
 
@@ -57,6 +57,19 @@ server.listen(0, "127.0.0.1", async () => {
   // Without -e (a Task Run) the model is not offered the tool.
   await run([], {}, () => assert.fail("no UI request without the extension"));
   assert(!tools.includes("ask_operator"), tools);
-  console.log("ask_operator: ok");
+  // memory: the update is an `editor` request titled ferro:memory with the content as its prefill; `ok` is a saved memory, any other answer a tool error
+  // carrying it, and a dismissal an error too. Without -e there is no such tool.
+  tool = "memory";
+  r = await run(["-e", memExt], { content: "likes tabs" }, answer({ value: "ok" }));
+  assert(tools.includes("memory"), tools);
+  assert.deepStrictEqual({ ...ui(r), id: 0 }, { type: "extension_ui_request", id: 0, method: "editor", title: "ferro:memory", prefill: "likes tabs" });
+  assert.strictEqual(result(r), "Memory saved."); assert(!r.records.find(x => x.type === "tool_execution_end").isError);
+  r = await run(["-e", memExt], { content: "too long" }, answer({ value: "Chat Memory is limited to 16384 bytes" }));
+  assert.strictEqual(result(r), "Chat Memory is limited to 16384 bytes"); assert(r.records.find(x => x.type === "tool_execution_end").isError);
+  r = await run(["-e", memExt], { content: "x" }, answer({ cancelled: true }));
+  assert.strictEqual(result(r), "The memory was not saved."); assert(r.records.find(x => x.type === "tool_execution_end").isError);
+  await run([], {}, () => assert.fail("no UI request without the extension"));
+  assert(!tools.includes("memory"), tools);
+  console.log("ask_operator, memory: ok");
   server.close();
 });

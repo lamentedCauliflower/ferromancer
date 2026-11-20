@@ -124,6 +124,8 @@ pub struct Supervisor {
     db: PgPool,
     pool: Arc<Pool>,
     runs_dir: PathBuf,
+    /// Where Chat Memory files are (`memory`).
+    memory_dir: PathBuf,
     /// Conversation to its live Chat Run. Held across the insert of a new Run, so two messages never start two.
     /// ponytail: one lock for all Conversations.
     chats: tokio::sync::Mutex<std::collections::HashMap<i64, Live>>,
@@ -133,10 +135,11 @@ pub struct Supervisor {
 }
 
 impl Supervisor {
-    pub fn new(cfg: Arc<Config>, db: PgPool, runs_dir: PathBuf) -> Result<Arc<Self>> {
+    pub fn new(cfg: Arc<Config>, db: PgPool, runs_dir: PathBuf, memory_dir: PathBuf) -> Result<Arc<Self>> {
         std::fs::create_dir_all(&runs_dir)?;
+        std::fs::create_dir_all(&memory_dir)?;
         let pool = Pool::new(cfg.max_concurrent_runs);
-        Ok(Arc::new(Self { cfg, db, pool, runs_dir, chats: Default::default(), reclaim: Default::default() }))
+        Ok(Arc::new(Self { cfg, db, pool, runs_dir, memory_dir, chats: Default::default(), reclaim: Default::default() }))
     }
 
     /// Startup recovery (ticket 35), before anything else starts a Run: no Run of an earlier backend is still driven, so every unit is stopped
@@ -304,6 +307,11 @@ impl Supervisor {
                         .bind(id).bind(qid).bind(kind).bind(title).bind(options).execute(&self.db).await?;
                     waiting += 1;
                     deadline = Some(tokio::time::Instant::now() + limit);
+                }
+                // The `memory` tool's update (a Chat Run's Pi only: a Task Run has no such tool). Pi blocks until it gets the answer.
+                if let (true, Some((request, content))) = (chat.is_some(), record.memory_update()) {
+                    let value = crate::memory::replace(&self.memory_dir, agent, content).err().unwrap_or_else(|| "ok".into());
+                    pi.write_raw(&format!("{}\n", serde_json::json!({"type": "extension_ui_response", "id": request, "value": value}))).await?;
                 }
                 drop(writeln!(file, "{line}"));
                 if let Some(u) = record.usage() {

@@ -96,10 +96,10 @@
           '';
         # A pinned GitHub, built-in and inline skill and a pinned npm and git extension all load in real Pi, offline.
         pi-packages = import ./nix/pi-packages-test.nix { inherit pkgs lib hostWith agent; };
-        # The ask_operator extension in real Pi, offline, against a mock model: the tool is registered with `-e` (a Chat Run) and
+        # The ask_operator and memory extensions in real Pi, offline, against a mock model: the tool is registered with `-e` (a Chat Run) and
         # absent without it (a Task Run), Pi raises the extension UI request, and the answer, a dismissal or an abort reaches the tool.
         ask-operator = pkgs.runCommand "ask-operator" { } ''
-          ${pkgs.nodejs}/bin/node ${./nix/tests/ask-operator.js} ${pkgs.pi-coding-agent}/bin/pi ${./nix/extensions/ask-operator}
+          ${pkgs.nodejs}/bin/node ${./nix/tests/ask-operator.js} ${pkgs.pi-coding-agent}/bin/pi ${./nix/extensions/ask-operator} ${./nix/extensions/memory}
           touch $out
         '';
         # The chat page's question cards in headless Chromium, the built SPA against a mock API: the Run is found after a reload from the

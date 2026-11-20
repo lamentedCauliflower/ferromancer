@@ -17,7 +17,7 @@ pending(1)
 [q] = questions()
 assert q == {"run": r5, "id": q["id"], "kind": "choice", "title": "Which colour?", "options": ["red", "blue"]}, q
 u5 = ferro.succeed(f"{psql} \"select workspace_user from runs where id = {r5}\"").strip()
-assert re.search(r" -e /nix/store/[a-z0-9]+-ask-operator$", argv(u5).strip()) and "--session /conversation/session.jsonl" in argv(u5), argv(u5)
+assert re.search(r" -e /nix/store/[a-z0-9]+-ask-operator -e /nix/store/[a-z0-9]+-memory$", argv(u5).strip()) and "--session /conversation/session.jsonl" in argv(u5), argv(u5)
 ferro.fail(f"grep -q agent_settled /state/ferromancer/runs/{r5}.jsonl")  # Pi is blocked on the question
 ferro.succeed(f"{psql} \"select state from runs where id = {r5}\" | grep -qx running")
 events = lambda: [json.loads(l[5:]) for l in ferro.succeed(f"curl -sN -m 3 -b /tmp/op2 {ui}/api/runs/{r5}/events || true").splitlines() if l.startswith("data: {")]

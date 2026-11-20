@@ -7,6 +7,9 @@
 //! A message `ask <choice|text|confirm> <question>[ | <option>]...` makes it call `ask_operator`, as a Chat Run's Pi can: it
 //! raises the `extension_ui_request` the real Pi does (select, input or confirm; docs/rpc-extension-ui.md), waits for the matching
 //! `extension_ui_response`, then says `got: <answer>` (`yes`/`no` for a confirm, nothing for a dismissed dialog).
+//! A message `memory <text>` makes it call `memory`, as a Chat Run's Pi can: it raises the `editor` request the extension does (titled
+//! `ferro:memory`, the text as its prefill), waits for the response, and the tool's result is `Memory saved.` for the answer `ok`, else
+//! the answer itself as a tool error; then it says `got: <result>`.
 //! A message starting `deaf ` (then any of the above) makes this Pi ignore `abort` from then on, as a hung Pi would.
 //! Every assistant message reports fixed usage (15 tokens, cost 0.001).
 //! Builds its records by hand, not from `ferromancer::pi`, so the client is tested against it.
@@ -23,6 +26,8 @@ enum Action {
     Say(String),
     /// kind, question, options
     Ask(String, String, Vec<String>),
+    /// the new memory
+    Memory(String),
 }
 
 /// The `extension_ui_response`s Pi has read from stdin, for the run that is waiting for one.
@@ -51,6 +56,17 @@ fn assistant(block: Value, stop: &str) {
         out(json!({"type":"message_update","usage":usage(),"assistantMessageEvent":event}));
     }
     out(json!({"type":"message_end","message":msg(stop, json!([block]))}));
+}
+
+/// Raises an `extension_ui_request` (given without its `id` and `type`) and waits for the response to it.
+async fn dialog(responses: &Responses, mut request: Value) -> Value {
+    let ui_id = format!("ui-{}", ASKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed)); // Pi uses a uuid: unique within a Run
+    (request["type"], request["id"]) = ("extension_ui_request".into(), ui_id.clone().into());
+    out(request);
+    loop {
+        let r = responses.lock().await.recv().await.expect("stdin open");
+        if r["id"] == ui_id { return r }
+    }
 }
 
 /// Combined output of a shell command and whether it failed.
@@ -85,16 +101,11 @@ async fn play(prompt: String, actions: Vec<Action>, responses: Responses) {
                 let args = json!({"question":question,"kind":kind,"options":options});
                 assistant(json!({"type":"toolCall","id":id,"name":"ask_operator","arguments":args}), "toolUse");
                 out(json!({"type":"tool_execution_start","toolCallId":id,"toolName":"ask_operator","args":args}));
-                let ui_id = format!("ui-{}", ASKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed)); // Pi uses a uuid: unique within a Run
-                out(match kind.as_str() {
-                    "choice" => json!({"type":"extension_ui_request","id":ui_id,"method":"select","title":question,"options":options}),
-                    "text" => json!({"type":"extension_ui_request","id":ui_id,"method":"input","title":question}),
-                    _ => json!({"type":"extension_ui_request","id":ui_id,"method":"confirm","title":question,"message":""}),
-                });
-                let response = loop {
-                    let r = responses.lock().await.recv().await.expect("stdin open");
-                    if r["id"] == ui_id { break r }
-                };
+                let response = dialog(&responses, match kind.as_str() {
+                    "choice" => json!({"method":"select","title":question,"options":options}),
+                    "text" => json!({"method":"input","title":question}),
+                    _ => json!({"method":"confirm","title":question,"message":""}),
+                }).await;
                 let answer = match (&response["value"], &response["confirmed"]) {
                     (Value::String(v), _) => v.clone(),
                     (_, Value::Bool(b)) => (if *b { "yes" } else { "no" }).into(),
@@ -105,6 +116,23 @@ async fn play(prompt: String, actions: Vec<Action>, responses: Responses) {
                 out(json!({"type":"turn_end","toolResults":[]}));
                 out(json!({"type":"turn_start"}));
                 assistant(json!({"type":"text","text":format!("got: {answer}")}), "stop");
+            }
+            Action::Memory(content) => {
+                let id = format!("call_{i}");
+                let args = json!({"content":content});
+                assistant(json!({"type":"toolCall","id":id,"name":"memory","arguments":args}), "toolUse");
+                out(json!({"type":"tool_execution_start","toolCallId":id,"toolName":"memory","args":args}));
+                let response = dialog(&responses, json!({"method":"editor","title":"ferro:memory","prefill":content})).await;
+                let (text, is_error) = match response["value"].as_str() {
+                    Some("ok") => ("Memory saved.".to_string(), false),
+                    Some(why) => (why.to_string(), true),
+                    None => ("The memory was not saved.".to_string(), true),
+                };
+                let result = json!({"content":[{"type":"text","text":text}],"details":{}});
+                out(json!({"type":"tool_execution_end","toolCallId":id,"toolName":"memory","result":result,"isError":is_error}));
+                out(json!({"type":"turn_end","toolResults":[]}));
+                out(json!({"type":"turn_start"}));
+                assistant(json!({"type":"text","text":format!("got: {text}")}), "stop");
             }
         }
         out(json!({"type":"turn_end","toolResults":[]}));
@@ -138,15 +166,15 @@ async fn main() {
                     Some(path) => {
                         let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path).expect("open --session file");
                         writeln!(file, "{}", json!({"type":"message","role":"user","content":message})).expect("write --session file");
-                        match message.strip_prefix("$ ") {
-                            Some(cmd) => vec![Action::Bash(cmd.into()), Action::Say("done".into())],
-                            None => match message.strip_prefix("ask ").and_then(|a| a.split_once(' ')) {
-                                Some((kind, rest)) => {
-                                    let mut parts = rest.split(" | ").map(String::from);
-                                    vec![Action::Ask(kind.into(), parts.next().unwrap_or_default(), parts.collect())]
-                                }
-                                None => vec![Action::Say(format!("you said: {message}"))],
-                            },
+                        if let Some(cmd) = message.strip_prefix("$ ") {
+                            vec![Action::Bash(cmd.into()), Action::Say("done".into())]
+                        } else if let Some(content) = message.strip_prefix("memory ") {
+                            vec![Action::Memory(content.into())]
+                        } else if let Some((kind, rest)) = message.strip_prefix("ask ").and_then(|a| a.split_once(' ')) {
+                            let mut parts = rest.split(" | ").map(String::from);
+                            vec![Action::Ask(kind.into(), parts.next().unwrap_or_default(), parts.collect())]
+                        } else {
+                            vec![Action::Say(format!("you said: {message}"))]
                         }
                     }
                     None => script.pop_front().unwrap_or_default(),

@@ -101,11 +101,17 @@ let
   '';
   # Gives the Run its Agent's bundle as a writable copy (Pi locks and writes files in its agent directory), then runs
   # the rest. It lives in the Run's runtime directory, which goes with the unit and keeps the home clean.
+  # A Chat Run's Chat Memory (ticket 57) arrives as the credential `memory` (ferro-run only passes it to a Chat Run, and only when
+  # it is not empty): appended to the copy's system prompt, after the Agent's own, under a heading. A Task Run has none.
   # The provider key arrives as a systemd credential (only the unit's user reads it) and is exported only now, so it
   # is in no unit property, argv or file, just the environment of the processes that follow, which Pi's models.json reads.
   withBundle = pkgs.writeShellScript "ferro-run-bundle" ''
     ${pkgs.coreutils}/bin/cp -rL --no-preserve=mode "$1" "$XDG_RUNTIME_DIR/pi-agent"
     shift
+    if [ -s "$CREDENTIALS_DIRECTORY/memory" ]; then
+      { printf '\n# Chat Memory\n\nYour notes from earlier Conversations with the Operator, saved with the `memory` tool:\n\n'
+        ${pkgs.coreutils}/bin/cat "$CREDENTIALS_DIRECTORY/memory"; } >> "$XDG_RUNTIME_DIR/pi-agent/APPEND_SYSTEM.md"
+    fi
     FERRO_API_KEY=$(${pkgs.coreutils}/bin/cat "$CREDENTIALS_DIRECTORY/provider-key") || exit 1
     export FERRO_API_KEY
     exec "$@"
@@ -164,7 +170,7 @@ let
           # the session file and resumes in it, and the next Run may get another user.
           ws=/state/workspaces/$user
           where=(-p "WorkingDirectory=$ws/home")
-          # Pi's extra arguments. Only a Chat Run's Pi is given ask_operator (`-e`), so a Task Run has no such tool (ticket 55).
+          # Pi's extra arguments. Only a Chat Run's Pi is given ask_operator and memory (`-e`), so a Task Run has no such tools (tickets 55, 57).
           extra=()
           if [ "''${1:-}" = chat ]; then
             [[ ''${2:-} =~ ^[0-9]+$ ]] || exit 64
@@ -172,7 +178,9 @@ let
             install -d -m 0700 -o ferromancer -g ferromancer "$dir"
             where=(-p WorkingDirectory=/workspace -p "BindPaths=$dir:/conversation $ws/home:/workspace"
                    -p "ExecStartPre=+${pkgs.coreutils}/bin/chown -R $user $dir" -p "ExecStopPost=+${pkgs.coreutils}/bin/chown -R ferromancer:ferromancer $dir")
-            extra=(-e ${./extensions/ask-operator})
+            extra=(-e ${./extensions/ask-operator} -e ${./extensions/memory})
+            # The Agent's Chat Memory, if it has any: the unit gets a private copy (only the backend writes the file), the pool user reads no other.
+            if [ -s "/state/ferromancer/memory/$agent.md" ]; then where+=(-p "LoadCredential=memory:/state/ferromancer/memory/$agent.md"); fi
             shift 2
           fi
           [ "''${1:-}" = -- ] || exit 64
@@ -320,6 +328,7 @@ in
       wantedBy = [ "multi-user.target" ];
       path = [ runHelper "/run/wrappers" ]; # ferro-run, sudo
       environment.FERRO_RUNS_DIR = "/state/ferromancer/runs"; # session files; the backend's user only
+      environment.FERRO_MEMORY_DIR = "/state/ferromancer/memory"; # Chat Memory, one file per Agent (ticket 57); the backend's user only
       wants = [ "postgresql.target" ];
       after = [ "postgresql.target" ];
       environment.FERRO_CONFIG = configFile;
@@ -345,6 +354,7 @@ in
     systemd.tmpfiles.rules = [
       "d /state/postgres 0700 postgres postgres -"
       "d /state/ferromancer 0700 ferromancer ferromancer -"
+      "d /state/ferromancer/memory 0700 ferromancer ferromancer -" # Chat Memory files, one per chatable Agent
       "d /state/ferromancer/conversations 0700 ferromancer ferromancer -" # Chat Runs' session files, one directory per Conversation
       "D /state/workspaces 0711 root root -" # the Workspaces volume's root (host.nix mounts it here; one directory per pool user); what a crash left is removed at boot
       "d /state/ferromancer-oauth 2750 gitea ferromancer -" # written by bootstrap, read by the backend

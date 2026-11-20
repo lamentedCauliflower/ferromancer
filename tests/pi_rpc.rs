@@ -126,3 +126,31 @@ async fn ask_blocks_on_a_ui_request_until_its_response_arrives() {
         assert!(seen.iter().any(|l| l.contains(&format!("\"text\":\"{said}\""))), "{said}: {seen:?}");
     }
 }
+
+#[tokio::test]
+async fn memory_update_is_an_editor_request_that_blocks_on_its_response() {
+    let session = std::env::temp_dir().join(format!("fake-pi-{}-memory.jsonl", std::process::id()));
+    let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_fake-pi"));
+    cmd.args(["--mode", "rpc", "--session"]).arg(&session);
+    let mut pi = Client::spawn(cmd).unwrap();
+    for (answer, said) in [("ok", "got: Memory saved."), ("too long", "got: too long")] {
+        pi.prompt("memory likes tabs").await.unwrap();
+        let (id, content) = timeout(Duration::from_secs(20), async {
+            loop {
+                let (_, record) = pi.next().await.expect("fake pi alive");
+                assert!(record.question().is_none(), "an editor dialog is no question for the Operator");
+                if let Some((id, content)) = record.memory_update() {
+                    return (id.to_string(), content.to_string());
+                }
+            }
+        })
+        .await
+        .expect("a memory update");
+        assert_eq!(content, "likes tabs");
+        pi.write_raw(&format!("{}\n", serde_json::json!({"type": "extension_ui_response", "id": id, "value": answer}))).await.unwrap();
+        let mut seen = vec![];
+        timeout(Duration::from_secs(20), pi.settled(|l| seen.push(l.to_string()))).await.expect("settled once answered").unwrap();
+        assert!(seen.iter().any(|l| l.contains(&format!("\"text\":\"{said}\""))), "{said}: {seen:?}");
+        assert!(seen.iter().any(|l| l.contains("tool_execution_end") && l.contains(&format!("\"isError\":{}", answer != "ok"))), "{seen:?}");
+    }
+}
