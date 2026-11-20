@@ -28,6 +28,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         pool.clone(),
         std::env::var("FERRO_RUNS_DIR").unwrap_or_else(|_| "/state/ferromancer/runs".into()).into(),
     )?;
+    // Before a Run can start or a Chat Run be served: the Runs an earlier backend left are interrupted, their units stopped and Claims released.
+    let mut interrupted = supervisor.recover().await?;
     // Runs can also be started by hand over a socket only the backend's user can reach (the sweep is the normal way).
     // Never on the TCP listener: nginx publishes that.
     let ctl_path = std::env::var("FERRO_CTL").unwrap_or_else(|_| "/run/ferromancer/ctl.sock".into());
@@ -52,6 +54,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 continue;
             }
             provisioned = true;
+            // Once, with Gitea up and the Agents' tokens in place, before the first sweep starts the items again.
+            if let Err(e) = scheduler::announce_interrupted(&cfg, &pool, &auth::ferro_url(), std::mem::take(&mut interrupted)).await {
+                eprintln!("commenting on interrupted runs failed: {e}");
+            }
             if let Err(e) = provision::protect(&cfg).await {
                 eprintln!("protecting repositories failed: {e}");
             }

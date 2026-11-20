@@ -53,9 +53,9 @@ async fn unavailable(db: &PgPool) -> Result<HashSet<String>> {
     Ok(sqlx::query_scalar("select agent from agents_state where not healthy or paused_until > now()").fetch_all(db).await?.into_iter().collect())
 }
 
-/// When each Agent's latest Run on each item started, whole seconds like Gitea's review times.
+/// When each Agent's latest Run on each item started, whole seconds like Gitea's review times. An interrupted Run (ticket 35) does not count: it was cut short, so a Rework it was started for is still owed.
 async fn last_runs(db: &PgPool) -> Result<HashMap<(String, i64, String), i64>> {
-    Ok(sqlx::query_as("select repo, issue, agent, floor(extract(epoch from max(started_at)))::bigint from runs where repo is not null group by repo, issue, agent")
+    Ok(sqlx::query_as("select repo, issue, agent, floor(extract(epoch from max(started_at)))::bigint from runs where repo is not null and state <> 'interrupted' group by repo, issue, agent")
         .fetch_all(db).await?.into_iter().map(|(repo, issue, agent, at)| ((repo, issue, agent), at)).collect())
 }
 
@@ -209,11 +209,32 @@ async fn start(g: &Gitea, db: &PgPool, supervisor: &Arc<Supervisor>, ws: Workspa
     let (id, token) = started?;
     // The Run is already under way: a missing comment is logged, not fatal.
     // Absolute: Gitea resolves a relative link inside the repo page.
-    let comment = format!("Run started: [run {id}]({ui}/runs/{id}) ({} for {title})", r.trigger);
-    let posted = g.http.post(format!("{}/repos/{repo}/issues/{number}/comments", g.base)).header("Authorization", format!("token {token}"))
-        .json(&json!({ "body": comment })).send().await.and_then(|r| r.error_for_status());
-    if let Err(e) = posted {
+    if let Err(e) = comment(g, &token, repo, number, format!("Run started: [run {id}]({ui}/runs/{id}) ({} for {title})", r.trigger)).await {
         eprintln!("commenting on {url} failed: {e}");
+    }
+    Ok(())
+}
+
+/// Posts `body` on the issue or pull request as the Agent that owns `token`.
+async fn comment(g: &Gitea, token: &str, repo: &str, number: i64, body: String) -> reqwest::Result<()> {
+    g.http.post(format!("{}/repos/{repo}/issues/{number}/comments", g.base)).header("Authorization", format!("token {token}"))
+        .json(&json!({ "body": body })).send().await?.error_for_status().map(drop)
+}
+
+/// One comment on the item of each Task Run that startup interrupted (`Supervisor::recover`), as its Agent like the "Run started" one. Called once Gitea is
+/// up and the Agents are provisioned, before the first sweep; a comment that fails is logged, never retried. The Agent's own comment is no change that
+/// holds the item back (`events`), and an interrupted Run leaves no progress mark, so the item is Runnable again as soon as its Claim is gone.
+pub async fn announce_interrupted(cfg: &Config, db: &PgPool, ui: &str, runs: Vec<(i64, String, String, i64)>) -> Result<()> {
+    let g = gitea(cfg)?;
+    for (id, agent, repo, number) in runs {
+        let said = async {
+            let token: String = sqlx::query_scalar("select token from agent_tokens where agent = $1").bind(&agent).fetch_one(db).await?;
+            let body = format!("Run interrupted: [run {id}]({ui}/runs/{id}) was cut short because Ferromancer stopped. This item is Runnable again.");
+            comment(&g, &token, &repo, number, body).await.map_err(Into::into) as Result<()>
+        };
+        if let Err(e) = said.await {
+            eprintln!("commenting on {repo}#{number} about interrupted run {id} failed: {e}");
+        }
     }
     Ok(())
 }

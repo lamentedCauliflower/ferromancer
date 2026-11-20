@@ -211,6 +211,8 @@ in
       { bash = "while [ -e /run/hold ]; do sleep 1; done"; }
     ] ]);
   };
+  # Recovery after the backend stops under live Runs (restart, SIGKILL): interrupted Runs, their units and Claims, the comment, Chat Runs, and `ferro-run start` never reusing a pool user under a live unit.
+  recovery = mk "recovery" { };
   # The whole delivery flow, from a Ferro with one Agent per Role: PRD, blocked tickets, pull requests, reviews, merges, back to the planner.
   flow = mk "flow" { only = [ "boss" "plan" "dev" "rev" ]; pi = flowScript; };
 }

@@ -45,7 +45,7 @@
 
       packages.${system}.default = pkgs.callPackage ./nix/package.nix { };
 
-      # boot, runs, sweep, web, chat, chat-questions, flow, containers and workspaces: the VM test, split into themed checks (nix/boot-test.nix).
+      # boot, runs, sweep, web, chat, chat-questions, flow, containers, workspaces and recovery: the VM test, split into themed checks (nix/boot-test.nix).
       checks.${system} = import ./nix/boot-test.nix { inherit self pkgs; } // {
         # Builds the real microVM runner from a host config with the required options only.
         runner = host.config.microvm.vms.ferro.config.config.microvm.declaredRunner;

@@ -4,9 +4,9 @@
 
 **Blocked by:** 14 (Sweep starts a Task Run from an assigned issue)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] A VM test: restart the service mid-Run, the Run is marked interrupted, the item gets a comment, and a new Run starts
-- [ ] The no-progress rule doesn't block re-running an interrupted item
-- [ ] No stale Claims remain after startup
-- [ ] A Run's unit that outlives its `ferro-run start` (the backend killed or restarted; `systemd-run --wait` dying doesn't stop the unit, and no EXIT trap runs on SIGKILL) is stopped before its pool user is reused: `ferro-run start` refuses or stops any live `ferro-run-*` unit running as that user before it wipes the Workspace, so two Runs never share a uid and a wipe never runs under a live Run (found reviewing ticket 83)
+- [x] A VM test: restart the service mid-Run, the Run is marked interrupted, the item gets a comment, and a new Run starts
+- [x] The no-progress rule doesn't block re-running an interrupted item
+- [x] No stale Claims remain after startup
+- [x] A Run's unit that outlives its `ferro-run start` (the backend killed or restarted; `systemd-run --wait` dying doesn't stop the unit, and no EXIT trap runs on SIGKILL) is stopped before its pool user is reused: `ferro-run start` refuses or stops any live `ferro-run-*` unit running as that user before it wipes the Workspace, so two Runs never share a uid and a wipe never runs under a live Run (found reviewing ticket 83)

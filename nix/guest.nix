@@ -126,7 +126,21 @@ let
           *) return 64 ;;
         esac
       }
-      verb=$1 id=$2
+      # Stops the Run units still alive, as a pool user's ($1) or, with no argument, all of them. A unit outlives its `start` when the backend is
+      # killed: systemd-run --wait dying does not stop it, and no trap runs on SIGKILL. Ferromancer stops them all at startup (ticket 35);
+      # `start` stops its own user's before it wipes, so two Runs never share a uid and a wipe never runs under a live Run.
+      reap() {
+        local u
+        for u in $(systemctl list-units --plain --no-legend --state=active,activating,deactivating 'ferro-run-*.service' | cut -d' ' -f1); do
+          if [ -z "''${1:-}" ] || [ "$(systemctl show -p User --value "$u")" = "''${1:-}" ]; then systemctl stop "$u" || true; fi
+        done
+      }
+      verb=$1 id=''${2:-}
+      if [ "$verb" = stop-all ]; then
+        [ $# = 1 ] || exit 64
+        reap
+        exit 0
+      fi
       # Whether the Agent's provider key file is in the share and not empty (only root reads it).
       if [ "$verb" = check-key ]; then
         pick "$id" || exit 64
@@ -169,10 +183,10 @@ let
           # One start per pool user at a time: the lock is held until the wipe is done, so the next Run on this user starts
           # after it. The wipe stays inside the Workspace: the user is one of the pool's (checked above), /state/workspaces
           # is root's alone to change, and rm does not follow symlinks. Subuid-owned layers are plain files to root. It runs
-          # before the Run too, for what a crash left. Unlike a unit's ExecStopPost it is bounded by nothing but the disk.
+          # before the Run too, for what a crash left, and first stops any unit of this user still alive (also on SIGTERM, when the backend stops under a Run). Unlike a unit's ExecStopPost it is bounded by nothing but the disk.
           exec {lock}>"/run/ferro-run-$user.lock"
           flock "$lock"
-          wipe() { rm -rf --one-file-system "$ws"; }
+          wipe() { reap "$user"; rm -rf --one-file-system "$ws"; }
           trap wipe EXIT
           wipe
           install -d -m 0700 -o "$user" "$ws" "$ws/home" "$ws/containers"

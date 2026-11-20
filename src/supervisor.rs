@@ -139,6 +139,24 @@ impl Supervisor {
         Ok(Arc::new(Self { cfg, db, pool, runs_dir, chats: Default::default(), reclaim: Default::default() }))
     }
 
+    /// Startup recovery (ticket 35), before anything else starts a Run: no Run of an earlier backend is still driven, so every unit is stopped
+    /// (ones whose Run had ended too), every Run still `starting` or `running` is marked interrupted, and every Claim is released.
+    /// Returns the Task Runs it interrupted as (Run, Agent, repo, item number), for the comment on each item (`scheduler::announce_interrupted`).
+    /// A Chat Run is interrupted like any other and has no item. Its pending questions stay as they are: those of a Run that is not
+    /// live are not offered and cannot be answered (`conversations`). The Workspace pool starts out free, and `ferro-run` wipes a Workspace before its next Run.
+    pub async fn recover(&self) -> Result<Vec<(i64, String, String, i64)>> {
+        // A failure is logged, not fatal: `ferro-run start` stops its pool user's units itself before it reuses the user.
+        match Command::new("sudo").args(["-n", "ferro-run", "stop-all"]).status().await {
+            Ok(s) if s.success() => {}
+            other => eprintln!("stopping the units of earlier Runs failed: {other:?}"),
+        }
+        let rows: Vec<(i64, String, Option<String>, Option<i64>)> = sqlx::query_as(
+            "update runs set state = 'interrupted', ended_at = now(), exit_reason = 'interrupted: Ferromancer stopped while it ran'
+             where state in ('starting', 'running') returning id, agent, repo, issue").fetch_all(&self.db).await?;
+        sqlx::query("delete from claims").execute(&self.db).await?;
+        Ok(rows.into_iter().filter_map(|(id, agent, repo, issue)| Some((id, agent, repo?, issue?))).collect())
+    }
+
     /// Waits for a free Workspace, then starts the Run. Only for callers nothing else waits on (the ctl socket).
     pub async fn start(self: &Arc<Self>, agent: &str, prompt: &str, task: Option<Task>) -> Result<i64> {
         self.start_in(self.pool.acquire().await, agent, prompt, task).await
