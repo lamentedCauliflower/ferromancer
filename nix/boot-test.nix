@@ -12,6 +12,24 @@ let
     echo "head=$(git rev-parse HEAD)"
     echo "file=$(cat pr.txt)"
     [ -e pwned ] && echo pwned=yes || echo pwned=no
+    # rw2: two reviewers in series (rev2 is asked first) working by the code-review skill's own command blocks, run as they stand in its SKILL.md. rev2 asks for changes until
+    # fix1.txt is there, then pushes a small fix of its own, approves, and tries a merge anyway (Gitea refuses: rev still has to review). rev asks for changes until fix2.txt
+    # is there, then approves and merges. The request for changes is the skill's approve command with its other flag.
+    if [ "$repo" = ferro/rw2 ]; then
+      rblk() { awk -v n="$1" '/^```sh$/{b="";f=1;next} /^```$/{if(f&&index(b,n)){printf "%s",b;exit};f=0;next} f{b=b $0 "\n"}' ${./skills/code-review/SKILL.md}; }
+      cr() { REPO=$repo N=2 TICKET=1 bash -ec "$(rblk "$1")"; }
+      me=$(git config user.name)
+      cr 'TICKET=$(' | grep -x 'ticket #1' && cr 'LAST=$(' && cr 'gt pr diff' | grep -m1 '^diff --git'
+      if { [ "$me" = rev2 ] && [ ! -e fix1.txt ]; } || { [ "$me" = rev ] && [ ! -e fix2.txt ]; }; then
+        REPO=$repo N=2 bash -ec "$(rblk '--approve' | sed 's/--approve/--request-changes/')" && echo requested-changes
+      elif [ "$me" = rev2 ]; then
+        echo tidy > tidy.txt && git add tidy.txt && git commit -qm tidy && cr 'git push origin' && echo pushed
+        cr '--approve' && cr 'gt pr merge'
+      else
+        cr '--approve' && cr 'gt pr merge'
+      fi
+      exit 0
+    fi
     api=http://127.0.0.1:3000/api/v1/repos/$repo/pulls/2
     # In rw the first review asks for changes (the branch has no fixed.txt yet, the Rework adds it); the next approves. In cap every review asks for changes.
     if [ "$repo" = ferro/cap ] || { [ "$repo" = ferro/rw ] && [ ! -e fixed.txt ]; }; then
@@ -43,10 +61,11 @@ let
     fi
     # The implement skill's command block that has $1 in it, as it stands in its SKILL.md.
     blk() { awk -v n="$1" '/^```sh$/{b="";f=1;next} /^```$/{if(f&&index(b,n)){printf "%s",b;exit};f=0;next} f{b=b $0 "\n"}' ${./skills/implement/SKILL.md}; }
-    if [ "$repo" = ferro/rw ]; then  # a Rework: the detached head gets the fix, pushed to the pull request's branch, and the skill's own commands ask the reviewer again
-      echo fixed > fixed.txt && git add fixed.txt && git commit -qm fix && git push -q origin HEAD:feat \
+    if [ "$repo" = ferro/rw ] || [ "$repo" = ferro/rw2 ]; then  # a Rework: the detached head gets the fix, pushed to the pull request's branch, and the skill's own commands ask the reviewer again (rw2: the first Rework's fix1.txt, then fix2.txt)
+      f=fixed.txt; [ "$repo" != ferro/rw2 ] || { f=fix1.txt; [ ! -e fix1.txt ] || f=fix2.txt; }
+      echo fixed > $f && git add $f && git commit -qm fix && git push -q origin HEAD:feat \
         && REPO=$repo N=2 bash -ec "$(blk 'AGAIN=$(')
-      echo again=\$AGAIN" && echo reworked
+      echo again=\$AGAIN; echo pending=\$PENDING" && echo reworked
       exit 0
     fi
     if [ "$repo" = ferro/cap ]; then  # a Rework that changes nothing but the head, and asks the reviewer again
@@ -123,7 +142,7 @@ let
     environment.systemPackages = [ pkgs.curl ];
   };
   # The `flow` check's fake Pi script: every Run plays the same one, which does what its Agent (git's user.name) would at this point.
-  flowScript = pkgs.writeText "fake-pi-flow.json" (builtins.toJSON [ [ { bash = "${py} ${./boot-test/flow-pi.py} ${./skills/to-spec/SKILL.md} ${./skills/to-tickets/SKILL.md} ${./skills/implement/SKILL.md}"; } ] ]);
+  flowScript = pkgs.writeText "fake-pi-flow.json" (builtins.toJSON [ [ { bash = "${py} ${./boot-test/flow-pi.py} ${./skills/to-spec/SKILL.md} ${./skills/to-tickets/SKILL.md} ${./skills/implement/SKILL.md} ${./skills/code-review/SKILL.md}"; } ] ]);
   # The `containers` check's fake Pi script: every Run builds an image and brings a compose stack up (./boot-test/containers-pi.sh), waits while /run/hold exists, and answers once more.
   containersScript = pkgs.writeText "fake-pi-containers.json" (builtins.toJSON [ [
     { bash = "sh ${./boot-test/containers-pi.sh} ${pkgs.pkgsStatic.busybox}"; }

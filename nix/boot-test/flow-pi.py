@@ -1,6 +1,6 @@
 # What every Run of the `flow` check does (nix/boot-test.nix plays this one script for every Agent): act through Gitea's API
 # as the Agent running it (git's user.name), choosing by the state of Gitea, since a script cannot tell which item it was started on.
-import json, os, re, subprocess, sys, time, urllib.error, urllib.request  # argv[1], argv[2], argv[3]: the to-spec, to-tickets and implement skills, whose commands the owner, the planner and the implementer run
+import json, os, re, subprocess, sys, urllib.error, urllib.request  # argv[1] to argv[4]: the to-spec, to-tickets, implement and code-review skills, whose commands the owner, the planner, the implementer and the reviewer run
 
 sh = lambda *a: subprocess.check_output(a, text=True, stderr=subprocess.DEVNULL).strip()  # git push chatters on stderr
 who = sh("git", "config", "user.name")
@@ -101,13 +101,30 @@ elif who == "dev":  # the first ticket that is open and no longer blocked: do wh
     assert any(f"#{pull}" in c["body"] for c in ok("GET", f"/issues/{t}/comments"))
     print(f"ticket=#{t} pull=#{pull}")
 
-elif who == "rev":  # the pull request that asks me: approve, merge, retrying only while Gitea re-checks mergeability (405 "Please try again later")
+elif who == "rev":  # the pull request that asks me: do what the code-review skill says, its command blocks as they stand
     pull = next(p["number"] for p in ok("GET", "/pulls?state=open") if any(r["login"] == "rev" for r in p["requested_reviewers"] or []))
-    ok("POST", f"/pulls/{pull}/reviews", {"event": "APPROVED"})
-    for _ in range(60):
-        status, data = call("POST", f"/pulls/{pull}/merge", {"Do": "merge"})
-        if (status, (data or {}).get("message")) != (405, "Please try again later"):
-            break
-        time.sleep(1)
-    print(f"pull=#{pull} merge={status}")
-    sys.exit(status != 200)
+    cr = lambda needle, **env: skill(sys.argv[4], needle, setup=None, REPO=repo, N=str(pull), **env)
+    ticket = re.match(r"Closes #(\d+)", ok("GET", f"/pulls/{pull}")["body"]).group(1)
+    read = cr("TICKET=$(")  # the pull request with its comments, then the ticket it closes
+    assert f"ticket #{ticket}" in read.splitlines() and "## Reviewers" in read, read
+    assert "diff --git" in cr("gt pr diff")
+    cr("--approve")  # the formal review, its body as the skill's template has it
+    review = next(r for r in ok("GET", f"/pulls/{pull}/reviews") if r["user"]["login"] == "rev")
+    assert review["state"] == "APPROVED" and review["body"].startswith("## Standards"), review
+    assert cr("LAST=$(", TICKET=ticket) == "last"  # I am the last of the ticket's Reviewers
+    # The skill's merge block with a gt that answers 405 "Please try again later" twice (as gt words it once its own retry has run out), then is the real one.
+    stub = os.path.expanduser("~/stub")
+    os.makedirs(stub)
+    open(f"{stub}/gt", "w").write(f"""#!/bin/sh
+n=$(cat {stub}/n 2>/dev/null || echo 0)
+if [ "$1 $2" = "pr merge" ] && [ "$n" -lt 2 ]; then
+  echo $((n + 1)) > {stub}/n
+  echo "pull request #{pull} cannot be merged yet: Gitea is still checking whether it can be merged; retry in a moment: Gitea API returned HTTP 405 for POST /repos/{repo}/pulls/{pull}/merge: Please try again later" >&2
+  exit 1
+fi
+exec {sh("bash", "-c", "command -v gt")} "$@"
+""")
+    os.chmod(f"{stub}/gt", 0o755)
+    assert cr("gt pr merge", PATH=f"{stub}:{os.environ['PATH']}").splitlines() == ["Gitea is re-checking: try 1", "Gitea is re-checking: try 2", "merged"]
+    assert ok("GET", f"/pulls/{pull}")["merged"] is True
+    print(f"pull=#{pull} merged")

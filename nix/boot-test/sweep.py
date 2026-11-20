@@ -127,6 +127,43 @@ assert out[5].splitlines()[1] == "branch=HEAD" and "reworked" in out[5].splitlin
 assert {"rev", "again=rev", "reworked"} <= set(out[5].splitlines()), out[5]  # the implement skill's re-request found who asked for changes, and rev is pending again
 assert ferro.succeed("git -C /tmp/rw ls-remote origin refs/pull/2/head").split()[0] != headw  # the fix is in the pull request
 
+# Two reviewers in series through a Rework, by the code-review and implement skills' own commands (ticket 50). The ticket names rev2 then rev. rev2 asks for changes, so the
+# implementer's Rework asks again with rev2 first and rev, still pending, withdrawn and asked after it (`cancel-request`, then `request`). rev2 reviews again, pushes a small fix of its
+# own, approves and tries to merge (Gitea refuses: rev is still to review), then rev asks for changes, the Rework asks rev alone, and rev, the last, approves and merges.
+ferro.succeed(boss("/orgs/ferro/repos", '{"name":"rw2","auto_init":true,"default_branch":"main"}', "POST") + " | grep -q 201")
+ferro.succeed(boss("/repos/ferro/rw2/issues", json.dumps({"title": "two reviewers", "body": "## What to build\n\nA file.\n\n## Reviewers\n\n1. rev2\n2. rev\n"}), "POST") + " | grep -q 201")  # number 1
+ferro.succeed(f"cd /tmp && git clone -q http://dev:$({tok.format('dev')})@127.0.0.1/gitea/ferro/rw2.git rw2 && cd rw2 && git checkout -q -b feat && echo from-the-pr > pr.txt && git add pr.txt && {git} commit -qm feat && git push -q origin feat")
+ferro.succeed(bot("dev", "/repos/ferro/rw2/pulls", json.dumps({"head": "feat", "base": "main", "title": "two in series", "body": "Closes #1", "assignees": ["dev"]})) + " | grep -q 201")  # number 2
+ferro.succeed(bot("dev", "/repos/ferro/rw2/pulls/2/requested_reviewers", '{"reviewers":["rev2","rev"]}') + " | grep -q 201")
+runs2 = "select agent || ':' || trigger from runs where repo = 'ferro/rw2' and issue = 2 and state = 'succeeded' order by started_at"
+ferro.wait_until_succeeds(f"test \"$({psql} \"{runs2}\" | tr '\\n' ' ')\" = 'rev2:review dev:rework rev2:review rev:review dev:rework rev:review '", timeout=300)
+ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from claims') = 0")
+pull = json.loads(ferro.succeed(f"curl -sf -u op:hunter2hunter2 {gitea}/repos/ferro/rw2/pulls/2"))
+assert pull["merged"] is True and pull["state"] == "closed", pull
+ferro.succeed(f"curl -sf -u op:hunter2hunter2 {gitea}/repos/ferro/rw2/issues/1 | grep -q '\"state\":\"closed\"'")  # the ticket, closed by the merge
+ferro.sleep(5)  # two sweeps go by: nothing more starts
+assert ferro.succeed(f"{psql} \"select count(*) from runs where repo = 'ferro/rw2'\"").strip() == "6"
+reviews = [(r["user"]["login"], r["state"]) for r in json.loads(ferro.succeed(f"curl -sf -u op:hunter2hunter2 {gitea}/repos/ferro/rw2/pulls/2/reviews")) if r["state"] in ("APPROVED", "REQUEST_CHANGES")]
+assert reviews == [("rev2", "REQUEST_CHANGES"), ("rev2", "APPROVED"), ("rev", "REQUEST_CHANGES"), ("rev", "APPROVED")], reviews
+by_run = lambda agent, trigger, nth: ferro.succeed(f"{psql} \"select id from runs where repo = 'ferro/rw2' and agent = '{agent}' and trigger = '{trigger}' order by started_at limit 1 offset {nth}\"").strip()
+lines = lambda rid: [e["result"]["content"][0]["text"] for e in map(json.loads, ferro.succeed(f"cat /state/ferromancer/runs/{rid}.jsonl").splitlines()) if e["type"] == "tool_execution_end"][5].splitlines()
+# rev2's first review: the ticket found, the skill's request-changes, nobody else yet.
+first = lines(by_run("rev2", "review", 0))
+assert {"ticket #1", "not last: rev", "requested-changes"} <= set(first), first
+# The first Rework asked again in the ticket's order: rev2, who asked for changes, and rev, withdrawn and asked after it.
+rework1 = lines(by_run("dev", "rework", 0))
+assert {"again=rev2", "pending=rev", "reworked"} <= set(rework1), rework1
+# rev2's second review: its own small fix pushed to the pull request's branch (a reviewer may push), approved, and the merge it should not have tried is left to rev.
+second = lines(by_run("rev2", "review", 1))
+assert {"pushed", "others still review"} <= set(second), second
+# rev asked for changes, and the second Rework asked rev alone.
+assert "requested-changes" in lines(by_run("rev", "review", 0))
+rework2 = lines(by_run("dev", "rework", 1))
+assert {"again=rev", "pending=", "reworked"} <= set(rework2), rework2
+final = lines(by_run("rev", "review", 1))
+assert {"last", "merged"} <= set(final), final
+ferro.succeed("git -C /tmp/rw2 fetch -q origin main && git -C /tmp/rw2 show origin/main:tidy.txt | grep -qx tidy")  # rev2's fix is on main
+
 # The Rework cap: a reviewer that always requests changes and an implementer that only pushes an empty commit go three rounds. The fourth request-changes
 # starts no Run: Ferromancer assigns the pull request to the Operator alone with one comment, however many sweeps go by. When the Operator then assigns it
 # to the implementer again, a Rework Run starts as usual (a fresh count of cycles).

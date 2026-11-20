@@ -20,7 +20,7 @@ for f in sorted(pathlib.Path(sys.argv[1]).rglob("*.md")):
                 path = []
             seen += 1
             for flag in re.findall(r"(?<=\s)--[a-z][a-z-]*", seg):
-                if not re.search(rf"{flag}\b", help_):
+                if not re.search(rf"{flag}(?![\w-])", help_):
                     errors.append(f"{f.name}: `gt {' '.join(path)}` has no {flag} in: {seg}")
             for fields in re.findall(r"--json (\S+)", seg):
                 for field in fields.split(","):
