@@ -66,6 +66,9 @@ pub struct Task {
     pub checkout: Option<String>,
 }
 
+/// How long Pi gets to settle after an abort before the Run is failed and its unit stopped.
+const ABORT_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Where Pi finds the Conversation's directory in a Chat Run (ferro-run binds it there), and so its session file.
 const SESSION: &str = "/conversation/session.jsonl";
 
@@ -242,6 +245,7 @@ impl Supervisor {
         // reclaim for Task Runs leaves it be. At the timeout the turn is aborted, which ends the dialog, and the Run ends cleanly.
         let limit = std::time::Duration::from_secs(self.cfg.chat_idle_seconds);
         let (mut waiting, mut deadline, mut abandoned) = (0u32, None::<tokio::time::Instant>, false);
+        let mut abort_deadline = None::<tokio::time::Instant>;
         let aborted = 'chat: loop {
             pi.prompt(&text).await?;
             sqlx::query("update runs set state = 'running' where id = $1").bind(id).execute(&self.db).await?;
@@ -256,11 +260,12 @@ impl Supervisor {
                         continue;
                     }
                     () = async { match deadline { Some(d) => tokio::time::sleep_until(d).await, None => std::future::pending().await } } => {
-                        // ponytail: waits for Pi to settle after the abort, which a Pi that ignores it never does; bound that if one does.
                         pi.abort().await?;
-                        (abandoned, deadline) = (true, None);
+                        (abandoned, deadline, abort_deadline) = (true, None, Some(tokio::time::Instant::now() + ABORT_GRACE));
                         continue;
                     }
+                    // A Pi that ignores the abort never settles: fail the Run, and the caller stops its unit.
+                    () = async { match abort_deadline { Some(d) => tokio::time::sleep_until(d).await, None => std::future::pending().await } } => return Err("abort timed out".into()),
                 };
                 let Some((line, record)) = next else { return Err(pi::EXITED.into()) };
                 // A Task Run has no ask_operator, so only a Chat Run's Pi raises questions. Recorded before the line is written, which is
@@ -287,6 +292,7 @@ impl Supervisor {
                     break end?;
                 }
             };
+            abort_deadline = None;
             // Pi has settled: a Task Run is over, a Chat Run waits for the next message. While it waits, a Pi that has
             // exited ends the Run now, not at the next message.
             let Some(c) = chat.as_mut().filter(|_| !aborted && !abandoned) else { break aborted };

@@ -7,6 +7,7 @@
 //! A message `ask <choice|text|confirm> <question>[ | <option>]...` makes it call `ask_operator`, as a Chat Run's Pi can: it
 //! raises the `extension_ui_request` the real Pi does (select, input or confirm; docs/rpc-extension-ui.md), waits for the matching
 //! `extension_ui_response`, then says `got: <answer>` (`yes`/`no` for a confirm, nothing for a dismissed dialog).
+//! A message starting `deaf ` (then any of the above) makes this Pi ignore `abort` from then on, as a hung Pi would.
 //! Every assistant message reports fixed usage (15 tokens, cost 0.001).
 //! Builds its records by hand, not from `ferromancer::pi`, so the client is tested against it.
 
@@ -123,12 +124,16 @@ async fn main() {
     let mut run: Option<Pin<Box<dyn Future<Output = ()>>>> = None;
     let mut busy = false; // from an accepted prompt until agent_settled
     let mut aborted = false;
+    let mut deaf = false; // ignores abort
     let (responses_tx, responses) = mpsc::unbounded_channel();
     let responses: Responses = Rc::new(Mutex::new(responses));
 
     loop {
         if run.is_none() {
-            if let Some(message) = pending.pop_front() {
+            if let Some(mut message) = pending.pop_front() {
+                if let Some(rest) = message.strip_prefix("deaf ") {
+                    (deaf, message) = (true, rest.into());
+                }
                 let actions = match &session {
                     Some(path) => {
                         let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path).expect("open --session file");
@@ -177,7 +182,7 @@ async fn main() {
                         reply(true, json!({"disposition": if started { "started" } else { "queued" }}), "");
                     }
                     "abort" => {
-                        if run.take().is_some() {
+                        if !deaf && run.take().is_some() {
                             out(json!({"type":"agent_end","messages":[],"willRetry":false}));
                             (pending.clear(), aborted = true);
                         }

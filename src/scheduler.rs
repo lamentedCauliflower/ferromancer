@@ -41,10 +41,11 @@ pub async fn sweep(cfg: &Config, db: &PgPool, supervisor: &Arc<Supervisor>, ui: 
 async fn snapshot(g: &Gitea, cfg: &Config, db: &PgPool) -> Result<(Vec<Issue>, Vec<Pull>)> {
     let (mut issues, mut pulls) = (vec![], vec![]);
     for repo in pages(g, &format!("/orgs/{}/repos?", cfg.org)).await? {
-        // Gitea answers 404 to a pull request listing of an empty repo (a chatting Agent may create one), which would fail every sweep.
-        let empty = repo["empty"] == true;
+        // Gitea answers 404 to a pull request listing of an empty repo (a chatting Agent may create one) or one with pull requests disabled,
+        // which would fail every sweep: such a repo has no pull requests, and its issues are still read.
+        let no_pulls = repo["empty"] == true || repo["has_pull_requests"] == false;
         let repo = repo["full_name"].as_str().ok_or("repo without full_name")?.to_string();
-        match repo_snapshot(g, cfg, db, &repo, empty).await {
+        match repo_snapshot(g, cfg, db, &repo, no_pulls).await {
             Ok((i, p)) => {
                 issues.extend(i);
                 pulls.extend(p);
@@ -55,7 +56,7 @@ async fn snapshot(g: &Gitea, cfg: &Config, db: &PgPool) -> Result<(Vec<Issue>, V
     Ok((issues, pulls))
 }
 
-async fn repo_snapshot(g: &Gitea, cfg: &Config, db: &PgPool, repo: &str, empty: bool) -> Result<(Vec<Issue>, Vec<Pull>)> {
+async fn repo_snapshot(g: &Gitea, cfg: &Config, db: &PgPool, repo: &str, no_pulls: bool) -> Result<(Vec<Issue>, Vec<Pull>)> {
     let (mut issues, mut pulls) = (vec![], vec![]);
     for i in pages(g, &format!("/repos/{repo}/issues?state=open&type=issues&")).await? {
         let number = i["number"].as_i64().ok_or("issue without number")?;
@@ -82,7 +83,7 @@ async fn repo_snapshot(g: &Gitea, cfg: &Config, db: &PgPool, repo: &str, empty: 
             closing_pulls,
         });
     }
-    for p in if empty { vec![] } else { pages(g, &format!("/repos/{repo}/pulls?state=open&")).await? } {
+    for p in if no_pulls { vec![] } else { pages(g, &format!("/repos/{repo}/pulls?state=open&")).await? } {
         let number = p["number"].as_i64().ok_or("pull request without number")?;
         let requested: Vec<&str> = p["requested_reviewers"].as_array().into_iter().flatten().filter_map(|u| u["login"].as_str()).collect();
         // Gitea lists a reviewer as requested until their review is dismissed, so a pending one is whose latest review is still the request.

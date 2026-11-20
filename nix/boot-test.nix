@@ -787,24 +787,33 @@ pkgs.testers.runNixOSTest {
     ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from runs where ended_at is null') = 0")
     ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from claims') = 0")
 
-    # One repo that cannot be read never stops the sweep. With pull requests disabled Gitea answers 404 to `bad`'s pull request listing,
-    # every time. Its assigned issue would be Runnable, but the sweep skips the whole repo, logs it, and still starts a Run in `ok`
-    # and protects `late`, created after it.
+    # One repo that cannot be read never stops the sweep. With issues and pull requests both disabled Gitea answers 404 to `bad`'s issue
+    # listing (the route needs either unit), every time. Its assigned issue is unreachable, so the sweep skips the whole repo, logs it,
+    # and still starts a Run in `ok` and protects `late`, created after it. A repo with only pull requests disabled (`nopr`) is no
+    # such failure: its pull request listing 404s too, but it has none, so its issue gets its Run and nothing is logged for it.
     ferro.succeed(boss("/orgs/ferro/repos", '{"name":"bad","auto_init":true,"default_branch":"main"}', "POST") + " | grep -q 201")
-    ferro.succeed(op + "/repos/ferro/bad -X PATCH -d '{\"has_pull_requests\":false}'")
-    ferro.succeed(f"test $(curl -s -o /dev/null -w '%{{http_code}}' -u op:hunter2hunter2 {gitea}/repos/ferro/bad/pulls) = 404")
     ferro.succeed(boss("/repos/ferro/bad/issues", '{"title":"unreadable","assignees":["dev"]}', "POST") + " | grep -q 201")
+    ferro.succeed(op + "/repos/ferro/bad -X PATCH -d '{\"has_issues\":false,\"has_pull_requests\":false}'")
+    ferro.succeed(f"test $(curl -s -o /dev/null -w '%{{http_code}}' -u op:hunter2hunter2 {gitea}/repos/ferro/bad/issues) = 404")
+    ferro.succeed(boss("/orgs/ferro/repos", '{"name":"nopr","auto_init":true,"default_branch":"main"}', "POST") + " | grep -q 201")
+    ferro.succeed(op + "/repos/ferro/nopr -X PATCH -d '{\"has_pull_requests\":false}'")
+    ferro.succeed(f"test $(curl -s -o /dev/null -w '%{{http_code}}' -u op:hunter2hunter2 {gitea}/repos/ferro/nopr/pulls) = 404")
+    ferro.succeed(boss("/repos/ferro/nopr/issues", '{"title":"no pulls here","assignees":["dev"]}', "POST") + " | grep -q 201")
     ferro.succeed(boss("/orgs/ferro/repos", '{"name":"ok","auto_init":true,"default_branch":"main"}', "POST") + " | grep -q 201")
     ferro.succeed(boss("/repos/ferro/ok/issues", '{"title":"readable","assignees":["dev"]}', "POST") + " | grep -q 201")
     ferro.succeed(boss("/orgs/ferro/repos", '{"name":"late","auto_init":true,"default_branch":"main"}', "POST") + " | grep -q 201")
     ferro.wait_until_succeeds(f"test $({psql} \"select count(*) from runs where repo = 'ferro/ok'\") = 1")
+    ferro.wait_until_succeeds(f"test $({psql} \"select count(*) from runs where repo = 'ferro/nopr' and issue = 1 and trigger = 'issue'\") = 1")
     ferro.wait_until_succeeds(op + "/repos/ferro/late/branch_protections/main | grep -q '\"required_approvals\":1'")
-    ferro.succeed("journalctl -u ferromancer --no-pager | grep -q 'reading ferro/bad failed, skipping it this sweep: .*/repos/ferro/bad/pulls'")
+    ferro.succeed("journalctl -u ferromancer --no-pager | grep -q 'reading ferro/bad failed, skipping it this sweep: .*/repos/ferro/bad/issues'")
+    ferro.fail("journalctl -u ferromancer --no-pager | grep -q 'reading ferro/nopr failed'")
     ferro.succeed(boss("/repos/ferro/ok/issues/1", '{"state":"closed"}', "PATCH") + " | grep -q 201")  # or it would start again
+    ferro.succeed(boss("/repos/ferro/nopr/issues/1", '{"state":"closed"}', "PATCH") + " | grep -q 201")
     ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from runs where ended_at is null') = 0")
     ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from claims') = 0")
     assert ferro.succeed(f"{psql} \"select count(*) from runs where repo = 'ferro/bad'\"").strip() == "0"
     ferro.succeed(op + "/repos/ferro/bad -X DELETE")
+    ferro.succeed(op + "/repos/ferro/nopr -X DELETE")
 
     # The Run list: the Operator's API, filtered and paged by the database. Every answer is compared with the table itself.
     assert sign_in("/tmp/op2", "op", "hunter2hunter2") == f"303 {ui}/"
@@ -1125,6 +1134,21 @@ pkgs.testers.runNixOSTest {
     ferro.succeed(f"test -z \"$(ls -A /home/{u5})\"")
     assert questions() == [] and ans({"value": "Ada"}, q3["id"])[0] == 409  # its Run is over: nobody is left to hear it
     assert ans({"value": "x"}, q3["id"], 99999)[0] == 404
+
+    # A Pi that ignores the abort. The idle timeout aborts the turn of a question nobody answers (30 s), and Pi then gets a bounded
+    # grace period (30 s) to settle; this one never does, so the Run is failed, its unit stopped, its Workspace wiped and released.
+    cid6 = chat_post("/api/conversations", {"agent": "boss"})[1]["id"]
+    status, m = chat_post(f"/api/conversations/{cid6}/messages", {"text": "deaf ask text Anyone there?"})
+    r6 = m["run"]
+    assert status == 202
+    ferro.wait_until_succeeds(f"test $(curl -sf -b /tmp/op2 {ui}/api/conversations/{cid6}/questions | grep -o '\"kind\"' | wc -l) = 1")
+    u6 = ferro.succeed(f"{psql} \"select workspace_user from runs where id = {r6}\"").strip()
+    ferro.wait_until_succeeds(f"{psql} \"select state || ':' || exit_reason from runs where id = {r6}\" | grep -qx 'failed:abort timed out'")
+    ferro.succeed(f"{psql} \"select r.ended_at - q.asked_at >= interval '60 seconds' from runs r join questions q on q.run = r.id where r.id = {r6}\" | grep -qx t")
+    ferro.succeed(f"test \"$(systemctl show -p LoadState --value ferro-run-{r6}.service)\" = not-found")
+    ferro.succeed(f"test -z \"$(ls -A /home/{u6})\"")
+    ferro.fail(f"pgrep -u {u6} fake-pi")
+    assert json.loads(ferro.succeed(f"curl -sf -b /tmp/op2 {ui}/api/conversations/{cid6}/questions")) == []
 
     # Chat Runs do not starve Task Runs. Two Chat Runs fill the pool, one idle and one mid-turn, and two issues are assigned to
     # `dev`. The sweep finds no Workspace and so asks the idle Chat Run to end, long before its 30 s are up, and the first issue's
