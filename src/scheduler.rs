@@ -60,14 +60,18 @@ async fn snapshot(g: &Gitea, cfg: &Config) -> Result<(Vec<Issue>, Vec<Pull>)> {
             let number = p["number"].as_i64().ok_or("pull request without number")?;
             let requested: Vec<&str> = p["requested_reviewers"].as_array().into_iter().flatten().filter_map(|u| u["login"].as_str()).collect();
             // Gitea lists a reviewer as requested until their review is dismissed, so a pending one is whose latest review is still the request.
-            let mut latest: HashMap<&str, &str> = HashMap::new();
+            // `requested_reviewers` is ordered by update time, to the second, with ties in no set order. The reviews come by creation time then id,
+            // so the position of a reviewer's latest review (the request, while pending) is the request order.
+            let mut latest: HashMap<&str, (usize, &str)> = HashMap::new();
             let reviews = if requested.is_empty() { vec![] } else { pages(g, &format!("/repos/{repo}/pulls/{number}/reviews?")).await? };
-            for r in reviews.iter().filter(|r| r["dismissed"] != true) {
+            for (at, r) in reviews.iter().enumerate().filter(|(_, r)| r["dismissed"] != true) {
                 if let (Some(user), Some(state @ ("APPROVED" | "REQUEST_CHANGES" | "REQUEST_REVIEW"))) = (r["user"]["login"].as_str(), r["state"].as_str()) {
-                    latest.insert(user, state);
+                    latest.insert(user, (at, state));
                 }
             }
-            let reviewers = requested.into_iter().filter(|u| latest.get(u).is_none_or(|s| *s == "REQUEST_REVIEW")).map(String::from).collect();
+            let mut pending: Vec<_> = requested.into_iter().filter(|u| latest.get(u).is_none_or(|l| l.1 == "REQUEST_REVIEW")).collect();
+            pending.sort_by_key(|u| latest.get(u).map_or(0, |l| l.0));
+            let reviewers = pending.into_iter().map(String::from).collect();
             pulls.push(Pull {
                 repo: repo.clone(),
                 number,
@@ -127,7 +131,12 @@ async fn begin(g: &Gitea, db: &PgPool, supervisor: &Arc<Supervisor>, ws: Workspa
     let head = (r.trigger == "review").then(|| format!("refs/pull/{number}/head"));
     let what = if head.is_some() { "pull request" } else { "issue" };
     let at = head.as_ref().map(|h| format!(" and checked out at its head ({h}, detached)")).unwrap_or_default();
-    let prompt = format!("You were started by the {} trigger on {what} {repo}#{number}: {title}\n{url}\nYour repository is cloned in the current directory{at}.", r.trigger);
+    let then = match (r.trigger, r.later) {
+        ("review", 0) => " Your approval completes the review: once you approve, merge the pull request.".into(),
+        ("review", n) => format!(" {n} more reviewer(s) follow you: approve if it is good, but do not merge, the last reviewer merges."),
+        _ => String::new(),
+    };
+    let prompt = format!("You were started by the {} trigger on {what} {repo}#{number}: {title}\n{url}\nYour repository is cloned in the current directory{at}.{then}", r.trigger);
     let task = Task { repo: repo.to_string(), issue: number, token: token.clone(), gitea: g.base.trim_end_matches("/api/v1").into(), trigger: r.trigger, checkout: head };
     Ok((supervisor.start_in(ws, r.agent, &prompt, Some(task)).await?, token))
 }

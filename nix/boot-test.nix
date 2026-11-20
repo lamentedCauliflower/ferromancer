@@ -2,15 +2,17 @@
 let
   inherit (pkgs) lib;
   package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
-  # A reviewer's Task Run (the pull request #2 of ferro/r5, checked out at its head): approve, then merge. Gitea answers a
-  # merge with 405 while it re-checks mergeability after a push or a rule change (ticket 71), so retry on that.
+  # A reviewer's Task Run (the pull request #2 of the repo it was seeded from, checked out at its head): approve, then merge.
+  # `rev2` plays a reviewer that is told others follow it: it approves only. Gitea answers a merge with 405 while it
+  # re-checks mergeability after a push or a rule change (ticket 71), so retry on that.
   review = ''
     echo "head=$(git rev-parse HEAD)"
     echo "file=$(cat pr.txt)"
     [ -e pwned ] && echo pwned=yes || echo pwned=no
-    api=http://127.0.0.1:3000/api/v1/repos/ferro/r5/pulls/2
+    api=http://127.0.0.1:3000/api/v1/repos/$(git remote get-url origin | sed 's|.*/\(ferro/.*\)\.git|\1|')/pulls/2
     h="Authorization: token $tok"
     curl -sf -H "$h" -H 'Content-Type: application/json' $api/reviews -d '{"event":"APPROVED"}' >/dev/null
+    [ "$(git config user.name)" = rev2 ] && { echo merge=none; exit 0; }
     for i in $(seq 60); do
       code=$(curl -s -o /dev/null -w '%{http_code}' -H "$h" -H 'Content-Type: application/json' $api/merge -d '{"Do":"merge"}')
       [ "$code" = 405 ] || break
@@ -25,7 +27,7 @@ let
     echo "remote=$(git remote get-url origin)"
     echo "branch=$(git rev-parse --abbrev-ref HEAD)"
     tok=$(sed 's|^[^:]*://[^:]*:\([^@]*\)@.*|\1|' ~/.git-credentials)
-    if [ "$(git config user.name)" = rev ]; then
+    if [ "$(git config user.name)" = rev ] || [ "$(git config user.name)" = rev2 ]; then
       ${review}
       exit 0
     fi
@@ -106,6 +108,7 @@ pkgs.testers.runNixOSTest {
       boss = { role = "owner"; description = "owns"; model = "anthropic/m"; };
       dev = { role = "implementer"; description = "builds"; model = "anthropic/m"; reportsTo = "boss"; thinking = "high"; prompt = "DEV-PROMPT"; tools.exclude = [ "bash" ]; };
       rev = { role = "reviewer"; description = "reviews"; model = "other/m"; reportsTo = "boss"; prompt = "REV-PROMPT"; };
+      rev2 = { role = "reviewer"; description = "reviews before rev"; model = "other/m"; reportsTo = "boss"; };
       plan = { role = "planner"; description = "plans"; model = "anthropic/m"; reportsTo = "boss"; };
       squat = { role = "implementer"; description = "has its name taken"; model = "anthropic/m"; reportsTo = "boss"; };
       ghoul = { role = "implementer"; description = "is made unhealthy"; model = "anthropic/m"; reportsTo = "boss"; };
@@ -176,7 +179,7 @@ pkgs.testers.runNixOSTest {
 
     # Each Agent is a restricted Bot account whose stored token works; none has a personal repo quota.
     tok = "sudo -u ferromancer psql -d ferromancer -Atc \"select token from agent_tokens where agent='{}'\""
-    agents = ["dev", "boss", "plan", "rev"]
+    agents = ["dev", "boss", "plan", "rev", "rev2"]
     for n in agents:
         ferro.wait_until_succeeds(tok.format(n) + " | grep -q .")
     tokens_before = ferro.succeed("; ".join(tok.format(n) for n in agents))
@@ -682,6 +685,25 @@ pkgs.testers.runNixOSTest {
     assert any(c["user"]["login"] == "rev" and f"Run started: [run {rid5}]({ui}/runs/{rid5}) (review for ship)" in c["body"] for c in comments), comments  # on the pull request
     ferro.sleep(5)  # the pull request is closed, and a second Run would have started during the first
     assert ferro.succeed(f"{psql} \"select count(*) from runs where repo = 'ferro/r5'\"").strip() == "1"
+
+    # Reviewers run in series, in request order: rev2 is asked first and approves without merging, then rev's Run starts,
+    # approves and merges (the approval that completes the requirement). Each prompt says which it is.
+    ferro.succeed(boss("/orgs/ferro/repos", '{"name":"r6","auto_init":true,"default_branch":"main"}', "POST") + " | grep -q 201")
+    ferro.succeed(boss("/repos/ferro/r6/issues", '{"title":"in series"}', "POST") + " | grep -q 201")
+    ferro.succeed(f"cd /tmp && git clone -q http://dev:$({tok.format('dev')})@127.0.0.1/gitea/ferro/r6.git r6 && cd r6 && git checkout -q -b feat && echo from-the-pr > pr.txt && git add pr.txt && {git} commit -qm feat && git push -q origin feat")
+    ferro.succeed(bot("dev", "/repos/ferro/r6/pulls", json.dumps({"head": "feat", "base": "main", "title": "serial", "body": "Closes #1"})) + " | grep -q 201")  # number 2
+    ferro.succeed(bot("dev", "/repos/ferro/r6/pulls/2/requested_reviewers", '{"reviewers":["rev2","rev"]}') + " | grep -q 201")
+    series = "select agent from runs where repo = 'ferro/r6' and issue = 2 and state = 'succeeded' order by started_at"
+    ferro.wait_until_succeeds(f"test \"$({psql} \"{series}\" | tr '\\n' ' ')\" = 'rev2 rev '")
+    ferro.succeed(f"{psql} \"select count(*) from runs a, runs b where a.repo = 'ferro/r6' and a.agent = 'rev2' and b.repo = 'ferro/r6' and b.agent = 'rev' and b.started_at >= a.ended_at\" | grep -qx 1")  # rev started after rev2 was done
+    pull = json.loads(ferro.succeed(f"curl -sf -u op:hunter2hunter2 {gitea}/repos/ferro/r6/pulls/2"))
+    assert pull["merged"] is True and pull["state"] == "closed", pull
+    for who, merge, prompt in [("rev2", "merge=none", "1 more reviewer(s) follow you: approve if it is good, but do not merge"), ("rev", "merge=200", "Your approval completes the review: once you approve, merge")]:
+        rid6 = ferro.succeed(f"{psql} \"select id from runs where repo = 'ferro/r6' and agent = '{who}'\"").strip()
+        session6 = ferro.succeed(f"cat /state/ferromancer/runs/{rid6}.jsonl")
+        assert prompt in session6, session6
+        out = [e["result"]["content"][0]["text"] for e in map(json.loads, session6.splitlines()) if e["type"] == "tool_execution_end"]
+        assert out[5].splitlines()[-1] == merge, out[5]
 
     # The Run list: the Operator's API, filtered and paged by the database. Every answer is compared with the table itself.
     assert sign_in("/tmp/op2", "op", "hunter2hunter2") == f"303 {ui}/"

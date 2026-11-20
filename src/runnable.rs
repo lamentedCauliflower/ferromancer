@@ -26,7 +26,7 @@ pub struct Pull {
     /// RFC 3339, for oldest-first ordering.
     pub created: String,
     pub draft: bool,
-    /// Requested reviewers who have not reviewed yet: Gitea keeps listing one after an approval or a rejection.
+    /// Requested reviewers who have not reviewed yet, in request order: Gitea keeps listing one after an approval or a rejection.
     pub reviewers: Vec<String>,
 }
 
@@ -38,10 +38,12 @@ pub struct Runnable<'a> {
     pub url: &'a str,
     pub agent: &'a str,
     pub trigger: &'static str,
+    /// A review's reviewer Agents still pending after this one: when none, its approval completes the requirement and it merges.
+    pub later: usize,
 }
 
 /// An open issue with exactly one assignee who is an available (healthy, unpaused) Agent, no open blockers and no Claim; an open, non-draft
-/// pull request with exactly one available reviewer Agent among its requested reviewers and no Claim. Oldest first.
+/// pull request whose first pending reviewer Agent (`Pull::reviewers` is in request order) is available and has no Claim. Oldest first.
 pub fn runnable<'a>(
     issues: &'a [Issue],
     pulls: &'a [Pull],
@@ -55,16 +57,15 @@ pub fn runnable<'a>(
     for i in issues.iter().filter(|i| i.open && i.open_blockers == 0 && free(&i.repo, i.number)) {
         if let [agent] = i.assignees.as_slice() {
             if is_agent(agent) && !unavailable.contains(agent) {
-                out.push((&i.created, Runnable { repo: &i.repo, number: i.number, title: &i.title, url: &i.url, agent, trigger: "issue" }));
+                out.push((&i.created, Runnable { repo: &i.repo, number: i.number, title: &i.title, url: &i.url, agent, trigger: "issue", later: 0 }));
             }
         }
     }
     for p in pulls.iter().filter(|p| !p.draft && free(&p.repo, p.number)) {
         let mut agents = p.reviewers.iter().filter(|a| is_reviewer(a));
-        if let (Some(agent), None) = (agents.next(), agents.next()) {
-            if !unavailable.contains(agent) {
-                out.push((&p.created, Runnable { repo: &p.repo, number: p.number, title: &p.title, url: &p.url, agent, trigger: "review" }));
-            }
+        // Series: an unavailable first reviewer holds the later ones back too.
+        if let Some(agent) = agents.next().filter(|a| !unavailable.contains(*a)) {
+            out.push((&p.created, Runnable { repo: &p.repo, number: p.number, title: &p.title, url: &p.url, agent, trigger: "review", later: agents.count() }));
         }
     }
     out.sort_by(|a, b| a.0.cmp(b.0));
@@ -127,10 +128,31 @@ mod tests {
         assert!(run(&[], &with(|p| p.reviewers = vec!["op".into()]), &[], &[]).is_empty(), "reviewer is not an Agent");
         assert!(run(&[], &with(|p| p.reviewers = vec!["dev".into()]), &[], &[]).is_empty(), "Agent is not a reviewer");
         assert_eq!(run(&[], &with(|p| p.reviewers.push("op".into())), &[], &[]), [(1, "review")], "a human alongside does not count");
-        assert!(run(&[], &with(|p| p.reviewers.push("rev2".into())), &[], &[]).is_empty(), "two reviewer Agents (series is ticket 24)");
         assert!(run(&[], &[pull(1)], &[], &["rev"]).is_empty(), "unhealthy reviewer");
         assert!(run(&[], &[pull(1)], &[("o/r", 1)], &[]).is_empty(), "a Claim blocks a second review Run");
         assert_eq!(run(&[], &[pull(1)], &[("o/r", 2), ("x/r", 1)], &[]), [(1, "review")], "other items' Claims do not count");
+    }
+
+    /// (reviewer, reviewers after it) of the review that may start, for a pull request with these requested reviewers.
+    fn reviewing(reviewers: &[&str], unhealthy: &[&str]) -> Vec<(String, usize)> {
+        let mut p = pull(1);
+        p.reviewers = reviewers.iter().map(|r| r.to_string()).collect();
+        let unavailable = unhealthy.iter().map(|a| a.to_string()).collect();
+        runnable(&[], &[p], |a| a.starts_with("rev"), |a| a.starts_with("rev"), &HashSet::new(), &unavailable).iter().map(|r| (r.agent.to_string(), r.later)).collect()
+    }
+
+    #[test]
+    fn reviewers_run_in_series() {
+        let one = |a: &str, later| vec![(a.to_string(), later)];
+        assert_eq!(reviewing(&["rev", "rev2"], &[]), one("rev", 1), "two: the first, and a later one follows");
+        assert_eq!(reviewing(&["rev2", "rev"], &[]), one("rev2", 1), "request order, not name order");
+        assert_eq!(reviewing(&["rev2"], &[]), one("rev2", 0), "the first approved: the second is next, and merges");
+        assert_eq!(reviewing(&["rev", "rev2", "rev3"], &[]), one("rev", 2), "three");
+        assert_eq!(reviewing(&["rev2", "rev3"], &[]), one("rev2", 1), "three, the first approved");
+        assert_eq!(reviewing(&["rev3"], &[]), one("rev3", 0), "three, two approved");
+        assert_eq!(reviewing(&["op", "rev", "op2", "rev2"], &[]), one("rev", 1), "humans between do not count");
+        assert!(reviewing(&["rev", "rev2"], &["rev"]).is_empty(), "an unavailable first reviewer holds the next back");
+        assert_eq!(reviewing(&["rev", "rev2"], &["rev2"]), one("rev", 1));
     }
 
     #[test]
