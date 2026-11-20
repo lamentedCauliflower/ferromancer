@@ -39,7 +39,7 @@ pub struct Pull {
     /// Timeline events as (id, actor), read only when the pull request can have a review or Rework trigger.
     pub events: Vec<(i64, String)>,
     /// When the Operator last assigned someone to it (Ferro's own Escalation counts), seconds since the epoch, 0 if never, read with `events`.
-    /// The Rework cap counts only the Rework Runs after this, so the Operator handing the pull request back gives the implementer a fresh budget.
+    /// The Rework cap counts only the Rework Runs after this, so the Operator handing the pull request back gives its author a fresh budget.
     pub operator_assigned: i64,
 }
 
@@ -104,11 +104,11 @@ fn last_runs(runs: &[PastRun]) -> HashMap<(String, i64, String), i64> {
     last
 }
 
-/// The Agent a Rework is owed to: the pull request's one assignee, an implementer, when the latest official review requests changes and was submitted after that
-/// Agent's last Run on it. Whether it may start (Claim, availability, the cap) is for the caller.
-fn rework_due<'a>(p: &'a Pull, is_implementer: impl Fn(&str) -> bool, last_runs: &HashMap<(String, i64, String), i64>) -> Option<&'a String> {
+/// The Agent a Rework is owed to: the pull request's one assignee, an Agent of any Role (its author: Agents assign their own pull requests to themselves), when the latest
+/// official review requests changes and was submitted after that Agent's last Run on it. Whether it may start (Claim, availability, the cap) is for the caller.
+fn rework_due<'a>(p: &'a Pull, is_agent: impl Fn(&str) -> bool, last_runs: &HashMap<(String, i64, String), i64>) -> Option<&'a String> {
     match (p.assignees.as_slice(), p.changes_requested) {
-        ([agent], Some(at)) if is_implementer(agent) && last_runs.get(&(p.repo.clone(), p.number, agent.clone())).is_none_or(|&run| at > run) => Some(agent),
+        ([agent], Some(at)) if is_agent(agent) && last_runs.get(&(p.repo.clone(), p.number, agent.clone())).is_none_or(|&run| at > run) => Some(agent),
         _ => None,
     }
 }
@@ -121,9 +121,9 @@ fn reworks(p: &Pull, runs: &[PastRun]) -> usize {
 
 /// The pull requests whose Rework is due but whose cap is reached, and that nothing holds a Claim on: these are Escalated (`scheduler::escalate`) instead of run.
 /// Handing the pull request to the Operator alone ends it, and when the Operator assigns it to an Agent again, `Pull::operator_assigned` starts a fresh count.
-pub fn rework_capped<'a>(pulls: &'a [Pull], is_implementer: impl Fn(&str) -> bool, runs: &[PastRun], claims: &HashSet<(String, i64)>) -> Vec<(&'a str, i64)> {
+pub fn rework_capped<'a>(pulls: &'a [Pull], is_agent: impl Fn(&str) -> bool, runs: &[PastRun], claims: &HashSet<(String, i64)>) -> Vec<(&'a str, i64)> {
     let last_runs = last_runs(runs);
-    pulls.iter().filter(|p| !p.draft && !claims.contains(&(p.repo.clone(), p.number)) && rework_due(p, &is_implementer, &last_runs).is_some() && reworks(p, runs) >= REWORK_CAP)
+    pulls.iter().filter(|p| !p.draft && !claims.contains(&(p.repo.clone(), p.number)) && rework_due(p, &is_agent, &last_runs).is_some() && reworks(p, runs) >= REWORK_CAP)
         .map(|p| (p.repo.as_str(), p.number)).collect()
 }
 
@@ -139,7 +139,7 @@ fn changed_by_others(marks: &HashMap<(String, i64, String), i64>, repo: &str, nu
 
 /// An open issue with exactly one assignee who is an available (healthy, unpaused) Agent, no open blockers, no open closing pull request and no Claim; an open, non-draft
 /// pull request whose first pending reviewer Agent (`Pull::reviewers` is in request order) is available and has no Claim; an open, non-draft pull request
-/// whose one assignee is an available implementer Agent with no Claim, when the latest official review requests changes and was submitted after that Agent's
+/// whose one assignee is an available Agent of any Role with no Claim, when the latest official review requests changes and was submitted after that Agent's
 /// last Run on the pull request (see `last_runs`, over `runs`), which goes before a review of it, unless the pull request has used its `REWORK_CAP` Rework cycles:
 /// then nothing starts on it (see `rework_capped`). Oldest first.
 /// An item with several assignees, one an Agent, starts nothing (see `escalations`).
@@ -150,7 +150,6 @@ pub fn runnable<'a>(
     pulls: &'a [Pull],
     is_agent: impl Fn(&str) -> bool,
     is_reviewer: impl Fn(&str) -> bool,
-    is_implementer: impl Fn(&str) -> bool,
     runs: &[PastRun],
     marks: &HashMap<(String, i64, String), i64>,
     claims: &HashSet<(String, i64)>,
@@ -167,7 +166,7 @@ pub fn runnable<'a>(
         }
     }
     for p in pulls.iter().filter(|p| !p.draft && free(&p.repo, p.number) && !multi(&p.assignees, &is_agent)) {
-        let due = rework_due(p, &is_implementer, &last_runs);
+        let due = rework_due(p, &is_agent, &last_runs);
         if due.is_some() && reworks(p, runs) >= REWORK_CAP {
             continue;
         }
@@ -209,7 +208,7 @@ mod tests {
     fn run(issues: &[Issue], pulls: &[Pull], claims: &[(&str, i64)], unhealthy: &[&str]) -> Vec<(i64, &'static str)> {
         let claims = claims.iter().map(|(r, n)| (r.to_string(), *n)).collect();
         let unhealthy = unhealthy.iter().map(|a| a.to_string()).collect();
-        runnable(issues, pulls, |a| ["dev", "rev", "rev2"].contains(&a), |a| a.starts_with("rev"), |a| a == "dev", &[], &HashMap::new(), &claims, &unhealthy).iter().map(|r| (r.number, r.trigger)).collect()
+        runnable(issues, pulls, |a| ["dev", "rev", "rev2"].contains(&a), |a| a.starts_with("rev"), &[], &HashMap::new(), &claims, &unhealthy).iter().map(|r| (r.number, r.trigger)).collect()
     }
 
     #[test]
@@ -273,7 +272,7 @@ mod tests {
         let mut p = pull(1);
         p.reviewers = reviewers.iter().map(|r| r.to_string()).collect();
         let unavailable = unhealthy.iter().map(|a| a.to_string()).collect();
-        runnable(&[], &[p], |a| a.starts_with("rev"), |a| a.starts_with("rev"), |_| false, &[], &HashMap::new(), &HashSet::new(), &unavailable).iter().map(|r| (r.agent.to_string(), r.later)).collect()
+        runnable(&[], &[p], |a| a.starts_with("rev"), |a| a.starts_with("rev"), &[], &HashMap::new(), &HashSet::new(), &unavailable).iter().map(|r| (r.agent.to_string(), r.later)).collect()
     }
 
     #[test]
@@ -299,7 +298,7 @@ mod tests {
         let mut p = pull(1);
         (p.assignees, p.changes_requested, p.reviewers) = (vec!["dev".into()], Some(100), vec![]);
         f(&mut p);
-        runnable(&[], &[p], |a| ["dev", "rev"].contains(&a), |a| a == "rev", |a| a == "dev", runs, &HashMap::new(), &HashSet::new(), &HashSet::new()).iter().map(|r| (r.number, r.trigger)).collect()
+        runnable(&[], &[p], |a| ["dev", "rev", "own"].contains(&a), |a| a == "rev", runs, &HashMap::new(), &HashSet::new(), &HashSet::new()).iter().map(|r| (r.number, r.trigger)).collect()
     }
 
     /// As `reworking_after`, for a pull request whose last Run of `dev` started at `last`.
@@ -309,16 +308,16 @@ mod tests {
 
     #[test]
     fn rework_rule() {
-        assert_eq!(reworking(None, |_| ()), [(1, "rework")], "changes requested, the implementer never ran on it");
-        assert_eq!(reworking(Some(99), |_| ()), [(1, "rework")], "the review is newer than the implementer's last Run");
+        assert_eq!(reworking(None, |_| ()), [(1, "rework")], "changes requested, the author never ran on it");
+        assert_eq!(reworking(Some(99), |_| ()), [(1, "rework")], "the review is newer than the author's last Run");
         assert!(reworking(Some(100), |_| ()).is_empty(), "stale: the Run started in the review's second");
-        assert!(reworking(Some(101), |_| ()).is_empty(), "stale: the implementer ran after the review, so it does not re-trigger");
+        assert!(reworking(Some(101), |_| ()).is_empty(), "stale: the author ran after the review, so it does not re-trigger");
         assert_eq!(reworking(Some(101), |p| p.reviewers = vec!["rev".into()]), [(1, "review")], "stale, and the reviewer is asked again: a review");
         assert!(reworking(None, |p| p.changes_requested = None).is_empty(), "no review asking for changes, or an approval since");
         assert!(reworking(None, |p| p.draft = true).is_empty(), "draft");
         assert!(reworking(None, |p| p.assignees.clear()).is_empty(), "unassigned");
         assert!(reworking(None, |p| p.assignees = vec!["op".into()]).is_empty(), "assignee is not an Agent");
-        assert!(reworking(None, |p| p.assignees = vec!["rev".into()]).is_empty(), "assignee is not an implementer");
+        assert_eq!(reworking(None, |p| p.assignees = vec!["own".into()]), [(1, "rework")], "an owner's pull request, whichever Role: its author reworks it");
         assert!(reworking(None, |p| p.assignees.push("op".into())).is_empty(), "two assignees");
         assert_eq!(reworking(None, |p| p.reviewers = vec!["rev".into()]), [(1, "rework")], "Rework goes before a review of the same pull request");
     }
@@ -344,9 +343,9 @@ mod tests {
         let mut p = pull(1);
         (p.assignees, p.changes_requested, p.reviewers) = (vec!["dev".into()], Some(100), vec!["rev".into()]);
         f(&mut p);
-        let (claims, is_implementer) = (HashSet::new(), |a: &str| a == "dev");
-        let started = runnable(&[], std::slice::from_ref(&p), |_| true, |a| a == "rev", is_implementer, &runs, &HashMap::new(), &claims, &HashSet::new());
-        let escalated = rework_capped(std::slice::from_ref(&p), is_implementer, &runs, &claims).into_iter().map(|(_, n)| ("o/r", n)).collect();
+        let (claims, is_agent) = (HashSet::new(), |a: &str| a != "op");
+        let started = runnable(&[], std::slice::from_ref(&p), is_agent, |a| a == "rev", &runs, &HashMap::new(), &claims, &HashSet::new());
+        let escalated = rework_capped(std::slice::from_ref(&p), is_agent, &runs, &claims).into_iter().map(|(_, n)| ("o/r", n)).collect();
         (started.iter().map(|r| (r.number, r.trigger)).collect(), escalated)
     }
 
@@ -367,8 +366,10 @@ mod tests {
         assert_eq!(reworks(&pull(1), &runs), 2, "only Rework Runs on this pull request count");
         // Nothing to Escalate when no Rework is due or one cannot start anyway.
         assert!(capped(&["succeeded"; 3], |p| p.changes_requested = None).1.is_empty(), "no request-changes");
-        assert!(capped(&["succeeded"; 3], |p| p.changes_requested = Some(25)).1.is_empty(), "stale: the implementer ran after the review");
+        assert!(capped(&["succeeded"; 3], |p| p.changes_requested = Some(25)).1.is_empty(), "stale: the author ran after the review");
         assert!(capped(&["succeeded"; 3], |p| p.assignees = vec!["op".into()]).1.is_empty(), "already with the Operator");
+        assert_eq!(capped(&["succeeded"; 3], |p| p.assignees = vec!["own".into()]), (vec![], one.clone()), "an owner's pull request is Escalated like an implementer's");
+        assert_eq!(capped(&["succeeded"; 2], |p| p.assignees = vec!["own".into()]), (vec![(1, "rework")], vec![]), "and below the cap it is reworked");
         assert!(capped(&["succeeded"; 3], |p| p.draft = true).1.is_empty(), "draft");
         let runs: Vec<_> = (1..=3).map(|t| past("rework", "succeeded", t)).collect();
         let mut p = pull(1);
@@ -388,7 +389,7 @@ mod tests {
     fn rework_waits_for_its_claim_and_agent() {
         let (mut p, claims, unhealthy) = (pull(1), HashSet::from([("o/r".to_string(), 1)]), HashSet::from(["dev".to_string()]));
         (p.assignees, p.changes_requested, p.reviewers) = (vec!["dev".into()], Some(100), vec![]);
-        let go = |claims, unavailable| runnable(&[], std::slice::from_ref(&p), |_| true, |_| false, |a| a == "dev", &[], &HashMap::new(), claims, unavailable).len();
+        let go = |claims, unavailable| runnable(&[], std::slice::from_ref(&p), |_| true, |_| false, &[], &HashMap::new(), claims, unavailable).len();
         assert_eq!((go(&HashSet::new(), &HashSet::new()), go(&claims, &HashSet::new()), go(&HashSet::new(), &unhealthy)), (1, 0, 0), "free, Claimed, unhealthy");
     }
 
@@ -398,7 +399,7 @@ mod tests {
         let (mut i, mut p) = (issue(1), pull(2));
         (i.events, p.events) = (events.clone(), events);
         let marks = mark.into_iter().flat_map(|m| [(("o/r".to_string(), 1, "dev".to_string()), m), (("o/r".to_string(), 2, "rev".to_string()), m)]).collect();
-        runnable(&[i], &[p], |_| true, |a| a == "rev", |_| false, &[], &marks, &HashSet::new(), &HashSet::new()).iter().map(|r| (r.number, r.seen)).collect()
+        runnable(&[i], &[p], |_| true, |a| a == "rev", &[], &marks, &HashSet::new(), &HashSet::new()).iter().map(|r| (r.number, r.seen)).collect()
     }
 
     #[test]

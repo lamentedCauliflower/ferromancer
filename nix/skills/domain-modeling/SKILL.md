@@ -26,7 +26,37 @@ git switch -c docs/<slug>
 # edit GLOSSARY.md and docs/adr/, then:
 git add GLOSSARY.md docs/adr && git commit -m "docs: <what changed>"
 git push -u origin docs/<slug>
-gt pr create --head docs/<slug> --title "docs: <what changed>" --body "<why>" --reviewer "$REVIEWER" --no-input
+gt pr create --head docs/<slug> --title "docs: <what changed>" --body "<why>" --assignee @me --reviewer "$REVIEWER" --no-input
 ```
 
 Without a repository yet, keep the terms and decisions in the conversation until `to-spec` creates it, then commit them this way. Do not wait for the merge: the PRD names the pull request and spells out any new term, so the planner has the vocabulary before it lands.
+
+## Rework
+
+A reviewer requested changes on your pull request, and your first message names it with the trigger `rework`. Gitea needs you assigned to it, which the command above does. The Workspace is the pull request's head, detached: stay on it, and push with the command your first message gives, which names the branch. Ferro Escalates after three Rework cycles, so settle everything the review raises in this one.
+
+1. Read the review and its inline comments; the latest one that asked for changes is your list. `REPO` is `ORG/NAME`, `N` the pull request's number.
+
+```sh
+gt pr view "$N" --repo "$REPO" --comments
+gt pr review comments "$N" --repo "$REPO"
+```
+
+2. Fix each point in `GLOSSARY.md` or `docs/adr/`, commit and push to the same branch, never a new pull request.
+
+3. Request the review again, or the pull request stalls. Gitea drops a reviewer's request once they review. `AGAIN` is who asked for changes, `PENDING` who still waits behind them; withdraw the waiting ones and request all of them again, `AGAIN` first.
+
+```sh
+AGAIN=$(gt pr review list "$N" --repo "$REPO" --json author,state,dismissed --jq '[.[] | select(.dismissed | not)] | group_by(.author) | map(last) | map(select(.state == "REQUEST_CHANGES") | .author) | join(",")')
+PENDING=$(gt pr view "$N" --repo "$REPO" --json reviewers --jq '.reviewers | join(",")')
+[ -z "$PENDING" ] || gt pr review cancel-request "$N" --repo "$REPO" --reviewer "$PENDING"
+gt pr review request "$N" --repo "$REPO" --reviewer "$AGAIN${PENDING:+,$PENDING}"
+```
+
+4. Comment what you changed for each point, or why you will not (Escalate if the reviewer must be overruled):
+
+```sh
+gt pr comment "$N" --repo "$REPO" --body-file - <<'EOF_REWORK'
+<each review point and what you did about it>
+EOF_REWORK
+```

@@ -31,12 +31,12 @@ pub async fn sweep(cfg: &Config, db: &PgPool, supervisor: &Arc<Supervisor>, ui: 
             eprintln!("escalating {repo}#{number} failed: {e}");
         }
     }
-    for (repo, number) in runnable::rework_capped(&pulls, |a| cfg.has_implementer(a), &runs, &claims) {
-        if let Err(e) = escalate(&g, repo, number, &format!("Rework cap reached ({REWORK_CAP} cycles): the reviewer and the implementer have not converged.")).await {
+    for (repo, number) in runnable::rework_capped(&pulls, |a| cfg.has_agent(a), &runs, &claims) {
+        if let Err(e) = escalate(&g, repo, number, &format!("Rework cap reached ({REWORK_CAP} cycles): the reviewer and the author have not converged.")).await {
             eprintln!("escalating {repo}#{number} failed: {e}");
         }
     }
-    for r in runnable::runnable(&issues, &pulls, |a| cfg.has_agent(a), |a| cfg.has_reviewer(a), |a| cfg.has_implementer(a), &runs, &marks, &claims, &unavailable) {
+    for r in runnable::runnable(&issues, &pulls, |a| cfg.has_agent(a), |a| cfg.has_reviewer(a), &runs, &marks, &claims, &unavailable) {
         // Before the Claim, so a Claim always has a Run behind it.
         // Idle Chat Runs end so that a later sweep finds a Workspace; Task Runs end by themselves.
         let Some(ws) = supervisor.try_workspace() else { supervisor.end_idle_chats(); break };
@@ -77,7 +77,7 @@ async fn past_runs(db: &PgPool) -> Result<Vec<PastRun>> {
 pub async fn mark_progress(cfg: &Config, db: &PgPool, repo: &str, number: i64, agent: &str, pull: bool) -> Result<()> {
     let (issues, pulls) = repo_snapshot(&gitea(cfg)?, cfg, db, repo, !pull).await?;
     let (runs, unavailable) = (past_runs(db).await?, unavailable(db).await?);
-    let runnable = runnable::runnable(&issues, &pulls, |a| cfg.has_agent(a), |a| cfg.has_reviewer(a), |a| cfg.has_implementer(a), &runs, &HashMap::new(), &HashSet::new(), &unavailable);
+    let runnable = runnable::runnable(&issues, &pulls, |a| cfg.has_agent(a), |a| cfg.has_reviewer(a), &runs, &HashMap::new(), &HashSet::new(), &unavailable);
     if let Some(r) = runnable.iter().find(|r| r.number == number && r.agent == agent) {
         sqlx::query("insert into progress_marks (agent, repo, issue, seen) values ($1, $2, $3, $4) on conflict (agent, repo, issue) do update set seen = $4")
             .bind(agent).bind(repo).bind(number).bind(r.seen).execute(db).await?;
@@ -168,7 +168,7 @@ async fn repo_snapshot(g: &Gitea, cfg: &Config, db: &PgPool, repo: &str, no_pull
         // so the position of a reviewer's latest review (the request, while pending) is the request order.
         let mut latest: HashMap<&str, (usize, &str)> = HashMap::new();
         let assignees: Vec<String> = p["assignees"].as_array().into_iter().flatten().filter_map(|a| Some(a["login"].as_str()?.to_string())).collect();
-        let (reviews, events, operator_assigned) = if requested.is_empty() && !matches!(assignees.as_slice(), [a] if cfg.has_implementer(a)) { (vec![], vec![], 0) } else {
+        let (reviews, events, operator_assigned) = if requested.is_empty() && !matches!(assignees.as_slice(), [a] if cfg.has_agent(a)) { (vec![], vec![], 0) } else {
             let timeline = pages(g, &format!("/repos/{repo}/issues/{number}/timeline?")).await?;
             let assigned = match operator_assigned(&timeline, &g.operator) { Some(at) => epoch(db, at).await?, None => 0 };
             (pages(g, &format!("/repos/{repo}/pulls/{number}/reviews?")).await?, events(&timeline), assigned)

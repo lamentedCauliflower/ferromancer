@@ -64,10 +64,6 @@ impl Config {
         self.agents.get(name).is_some_and(|a| a.role == "reviewer")
     }
 
-    pub fn has_implementer(&self, name: &str) -> bool {
-        self.agents.get(name).is_some_and(|a| a.role == "implementer")
-    }
-
     pub fn run_timeout(&self, name: &str) -> std::time::Duration {
         std::time::Duration::from_secs(self.agents.get(name).map_or(u64::MAX, |a| a.run_timeout))
     }

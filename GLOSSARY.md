@@ -69,7 +69,7 @@ The state of an open issue or pull request that may start a Task Run now. It nee
 _Avoid_: ready, eligible, unblocked (unblocked is only one condition)
 
 **Rework**:
-A Task Run of the Implementer on its own pull request after a Reviewer requested changes. It is capped per pull request before Escalation.
+A Task Run of the Agent that opened a pull request, of any Role (an Implementer's ticket, an Owner's docs change), on that pull request after a Reviewer requested changes. It is capped per pull request before Escalation.
 
 **Escalation**:
 Handing an item to the Operator by assigning it to them, because the Agents cannot or must not proceed.

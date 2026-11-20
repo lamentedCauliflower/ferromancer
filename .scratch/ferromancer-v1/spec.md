@@ -108,7 +108,7 @@ The vocabulary used here is defined in GLOSSARY.md. The architectural decisions 
 
 38. As an Agent, I want a Task Run started when an open issue assigned only to me has no open blockers, so that I work on tickets as soon as they become actionable.
 39. As a reviewer Agent, I want a Task Run started when a pull request requests my review and it is my turn, so that reviews happen without the Operator intervening.
-40. As an implementer Agent, I want a Rework Task Run started when a reviewer requests changes on my pull request, so that feedback is acted on promptly.
+40. As an Agent that opened a pull request, of any Role, I want a Rework Task Run started when a reviewer requests changes on it, so that feedback is acted on promptly.
 41. As an Operator, I want at most one Run working on any issue or pull request at a time, so that Agents never duplicate or collide on work.
 42. As an Operator, I want a visible comment posted on an item when a Run starts, linking to that Run in the UI, so that humans and Agents can see the item is being worked on.
 43. As an Operator, I want the scheduler to find Runnable items even if Gitea webhooks are lost, so that no work silently stalls.
@@ -257,7 +257,7 @@ The vocabulary used here is defined in GLOSSARY.md. The architectural decisions 
 - Rules:
   - **Issue trigger:** the issue is open, has exactly one assignee who is an Agent, has zero open blockers, has no open pull request that closes it, and has no Claim.
   - **Review trigger:** the pull request is open, the Agent is the first still-pending entry in `requested_reviewers`, and there is no Claim.
-  - **Rework trigger:** the pull request is open, its single assignee is an implementer Agent, its latest official review is "request changes" and is newer than that Agent's last Run on it, the Rework count is below the cap of 3, and there is no Claim.
+  - **Rework trigger:** the pull request is open, its single assignee is an Agent of any Role (its author: an Agent assigns the pull requests it opens to itself, so an owner's `docs/<slug>` pull request is reworked like an implementer's), its latest official review is "request changes" and is newer than that Agent's last Run on it, the Rework count is below the cap of 3, and there is no Claim.
   - **No progress:** an (Agent, item) pair whose last Run ended is not Runnable until the item has been updated by someone other than that Agent. Interrupted Runs are exempt.
   - **Escalation:** multiple assignees, or the Rework cap being reached, yields an Escalation action (comment once, then assign to the Operator) instead of a Run.
   - **Ordering:** oldest item first, subject to the global cap and per-Agent caps.
