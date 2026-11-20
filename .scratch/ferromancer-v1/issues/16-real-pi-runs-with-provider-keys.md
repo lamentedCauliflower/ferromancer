@@ -31,3 +31,12 @@ Needs a real Ferro on a host and a real provider key. Nothing here is covered by
    - The Run page shows non-zero Tokens and a Cost in line with the provider's price list for that model.
    - The key does not appear in the transcript or the Gitea comments.
 6. Negative checks, one at a time, each followed by a restart and an assigned issue as in step 3: a model id the provider does not have, and an `apiKeyFile` for a file that does not exist. Each time no Run starts for the Agent, the other Agents and the backend stay up, and Ferromancer's journal says `Agent dev is unhealthy: ...` with the reason.
+
+### Partial smoke result (2026-11-20, outside the VM)
+
+Real Pi 1.5.2 (the pinned store path) ran in RPC mode with a hand-made bundle matching `nix/bundle.nix`'s output for a `deepseek/deepseek-flash` implementer (thinking `low`), with `FERRO_API_KEY` set from the Operator's DeepSeek key and the Ferro telemetry env vars. It was asked to create `hello.txt` in a scratch git repo:
+- DeepSeek is a built-in Pi provider. `models.json` `apiKey: "$FERRO_API_KEY"` worked with no `baseUrl` or `DEEPSEEK_API_KEY`.
+- It called the `write` tool, created `hello.txt` containing `hello`, replied "Created hello.txt with the word \"hello\".", and settled (`agent_settled`).
+- Usage was reported on each assistant `message_end` as `totalTokens` and `cost.total` (about 10k tokens, about $0.0017), the shape `runs.rs` sums.
+- The key never appeared in the event stream.
+Still to do on a real Ferro: steps 1-6 above (sweep, Workspace, Gitea comment, UI).

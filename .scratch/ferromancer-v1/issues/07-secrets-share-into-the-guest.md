@@ -6,7 +6,7 @@
 
 **Status:** done
 
-- [x] Provider `apiKeyFile` paths declared in Nix are readable by the Ferromancer service in the guest
+- [x] ~~Provider `apiKeyFile` paths declared in Nix are readable by the Ferromancer service in the guest~~ Superseded by ticket 16: only each Run's own unit reads its provider key, through `LoadCredential`; the backend doesn't
 - [x] Workspace pool users cannot read the secrets
 - [x] Secrets never enter the Nix store
 - [x] A VM test asserts readability for the service and denial for a pool user
