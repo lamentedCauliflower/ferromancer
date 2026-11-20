@@ -4,9 +4,9 @@
 
 **Blocked by:** 15 (Pi bundle builder)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] A pinned GitHub skill, a built-in skill and an inline skill all appear in a Run's skill list
-- [ ] A pinned npm extension and a git extension load in a Run
-- [ ] Build fails if a pinned source hash is wrong
-- [ ] No network install happens at Run time
+- [x] A pinned GitHub skill, a built-in skill and an inline skill all appear in a Run's skill list
+- [x] A pinned npm extension and a git extension load in a Run
+- [x] Build fails if a pinned source hash is wrong
+- [x] No network install happens at Run time

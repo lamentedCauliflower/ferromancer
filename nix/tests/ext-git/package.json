@@ -1,0 +1,1 @@
+{ "name": "ferro-fixture-git", "version": "1.0.0", "pi": { "extensions": ["./index.ts"] } }

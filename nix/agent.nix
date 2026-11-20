@@ -1,6 +1,12 @@
 # The shape of one `agents.<name>`; shared by the host and guest modules.
-# Skills, extensions, limits and the like are added by the tickets that use them.
+# Limits and the like are added by the tickets that use them.
 { lib }:
+let
+  opt = type: lib.mkOption { inherit type; };
+  str = lib.types.str;
+  # A source is one tagged attribute, e.g. `{ npm = { name = ...; version = ...; hash = ...; }; }`.
+  tag = lib.types.attrTag;
+in
 lib.types.submodule {
   options = {
     role = lib.mkOption {
@@ -28,6 +34,27 @@ lib.types.submodule {
       default = [ ];
       example = [ "bash" ];
       description = "Exact names of Pi tools to remove from the default selection (read, bash, edit, write).";
+    };
+    skills = lib.mkOption {
+      type = lib.types.listOf (tag {
+        github = opt (lib.types.submodule { options = {
+          owner = opt str; repo = opt str; rev = opt str; hash = opt str;
+          path = lib.mkOption { type = str; default = ""; description = "The skill's directory in the repository; empty is its root."; };
+        }; });
+        builtin = lib.mkOption { type = str; description = "The name of a skill directory in `nix/skills`."; };
+        inline = opt (lib.types.submodule { options = { name = opt str; text = opt lib.types.lines; }; });
+      });
+      default = [ ];
+      example = [ { builtin = "ferro-placeholder"; } { inline = { name = "hi"; text = "---\nname: hi\ndescription: Say hi\n---\nSay hi."; }; } ];
+      description = "Skills the Agent's Runs can load. `inline.text` is a whole SKILL.md, frontmatter included. Fetched at build time with the given hash; a wrong one fails the build.";
+    };
+    extensions = lib.mkOption {
+      type = lib.types.listOf (tag {
+        npm = opt (lib.types.submodule { options = { name = opt str; version = opt str; hash = opt str; }; });
+        git = opt (lib.types.submodule { options = { url = opt str; rev = opt str; hash = opt str; }; });
+      });
+      default = [ ];
+      description = "Pi packages loaded into every Run, fetched at build time with the given hash (a wrong one fails the build). Runtime `dependencies` are not supported: the build refuses a package that declares any.";
     };
     dailyCostCap = lib.mkOption {
       type = lib.types.nullOr lib.types.number;

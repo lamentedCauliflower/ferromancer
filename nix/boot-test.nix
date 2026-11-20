@@ -72,6 +72,8 @@ let
     ''; }
     # The key of the Agent's provider, in its environment as Pi's models.json reads it.
     { bash = ''echo "key=$FERRO_API_KEY"''; }
+    # The Agent's skills, as files in the writable copy (Pi discovers <agent dir>/skills/*/SKILL.md).
+    { bash = ''ls $PI_CODING_AGENT_DIR/skills; cat $PI_CODING_AGENT_DIR/skills/hi/SKILL.md 2>/dev/null; true''; }
   ] ]);
 in
 pkgs.testers.runNixOSTest {
@@ -109,7 +111,8 @@ pkgs.testers.runNixOSTest {
     ferromancer.operator = { username = "op"; email = "op@example.com"; passwordFile = "/run/host-secrets/op"; };
     ferromancer.agents = {
       boss = { role = "owner"; description = "owns"; model = "anthropic/m"; chat.enable = true; };
-      dev = { role = "implementer"; description = "builds"; model = "anthropic/m"; reportsTo = "boss"; thinking = "high"; prompt = "DEV-PROMPT"; tools.exclude = [ "bash" ]; };
+      dev = { role = "implementer"; description = "builds"; model = "anthropic/m"; reportsTo = "boss"; thinking = "high"; prompt = "DEV-PROMPT"; tools.exclude = [ "bash" ];
+        skills = [ { builtin = "ferro-placeholder"; } { inline = { name = "hi"; text = "---\nname: hi\ndescription: Say hi.\n---\nHi.\n"; }; } ]; };
       rev = { role = "reviewer"; description = "reviews"; model = "other/m"; reportsTo = "boss"; prompt = "REV-PROMPT"; };
       rev2 = { role = "reviewer"; description = "reviews before rev"; model = "other/m"; reportsTo = "boss"; };
       plan = { role = "planner"; description = "plans"; model = "anthropic/m"; reportsTo = "boss"; };
@@ -535,6 +538,7 @@ pkgs.testers.runNixOSTest {
         keys = {"dev": ("anthropic", "sk-test"), "rev": ("other", "sk-other")}
         assert (settings["defaultProvider"], settings["defaultModel"], settings["enableInstallTelemetry"]) == (keys[agent][0], "m", False), settings
         assert out[11].strip() == f"key={keys[agent][1]}", out[11]  # its own Agent's provider key, as Pi's models.json names it
+        assert out[12].splitlines() == (["ferro-placeholder", "hi", "---", "name: hi", "description: Say hi.", "---", "Hi."] if agent == "dev" else []), out[12]  # the Agent's own skills, none for the other
         role = {"dev": "implementer", "rev": "reviewer"}[agent]
         assert "\n".join(prompt) == "\n\n".join([prompts["base"].strip(), prompts[role].strip(), agent.upper() + "-PROMPT"]), prompt  # base, then Role, then the Agent's own
         assert (settings.get("defaultThinkingLevel"), settings.get("defaultTools")) == (("high", ["-bash"]) if agent == "dev" else (None, None)), settings

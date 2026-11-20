@@ -94,6 +94,8 @@
             { cat ${./nix/prompts/base.md}; echo; cat ${./nix/prompts/reviewer.md}; } | diff - ${b.rev}/APPEND_SYSTEM.md
             touch $out
           '';
+        # A pinned GitHub, built-in and inline skill and a pinned npm and git extension all load in real Pi, offline.
+        pi-packages = import ./nix/pi-packages-test.nix { inherit pkgs lib hostWith agent; };
         # src/pi.rs's types are written against one Pi version; fail when nixpkgs' Pi moves off it.
         pi-pin =
           let
