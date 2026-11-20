@@ -142,7 +142,8 @@
         pi-packages = import ./nix/pi-packages-test.nix { inherit pkgs lib hostWith agent; };
         # The default extension set in real Pi, offline, against a mock model (ticket 18): the default bundle offers todo, subagent, web_fetch and
         # web_search with MCP present and idle, a bundle with some excluded lacks them, a Run without a Brave key has no web_search, and a declared
-        # stdio MCP server's tool is offered.
+        # stdio MCP server's tool is offered. A sub-agent that delegates again reports every child's usage in its tool result (ticket 95); the check's
+        # output holds that real result, the sample behind tests/fixtures/subagent-tool-execution-end.json.
         default-extensions =
           let
             bundle = webSearch: n: a:
@@ -156,8 +157,8 @@
           pkgs.runCommand "default-extensions" { } ''
             # A Run's writable copies of the bundles.
             cp -rL --no-preserve=mode ${def} def && cp -rL --no-preserve=mode ${lean} lean && cp -rL --no-preserve=mode ${keyless} keyless && cp -rL --no-preserve=mode ${mcp} mcp
-            ${pkgs.nodejs}/bin/node ${./nix/tests/default-extensions.js} ${pkgs.pi-coding-agent}/bin/pi $PWD/def $PWD/lean $PWD/keyless $PWD/mcp
-            touch $out
+            mkdir $out
+            ${pkgs.nodejs}/bin/node ${./nix/tests/default-extensions.js} ${pkgs.pi-coding-agent}/bin/pi $PWD/def $PWD/lean $PWD/keyless $PWD/mcp $out/subagent-tool-execution-end.json
           '';
         # The ask_operator and memory extensions in real Pi, offline, against a mock model: the tool is registered with `-e` (a Chat Run) and
         # absent without it (a Task Run), Pi raises the extension UI request, and the answer, a dismissal or an abort reaches the tool.

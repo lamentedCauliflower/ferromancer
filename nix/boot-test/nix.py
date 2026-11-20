@@ -54,7 +54,8 @@ assert fod["http://127.0.0.1:3000/api/healthz"].startswith("failed with exit cod
 # while a Run sits in a `devenv shell` collects what nothing holds (the first Run's build) and spares what it does: the profile is held by
 # the links in the Workspace, which the root GC follows, and the shell's processes. The Run goes on and still has its profile.
 held = run("devenv", hold=True)
-ferro.wait_until_succeeds(f"ls /state/workspaces/pool*/home/in-shell || ! {psql} \"select state from runs where id = {held}\" | grep -qx running", timeout=900)
+# Until it is in its shell (the marker), or has ended; a queued Run is neither, so the GC cannot start before the shell exists.
+ferro.wait_until_succeeds(f"ls /state/workspaces/pool*/home/in-shell || {psql} \"select ended_at is not null from runs where id = {held}\" | grep -qx t", timeout=900)
 if ferro.execute("ls /state/workspaces/pool*/home/in-shell")[0] != 0:
     finished(held)  # it ended without reaching the shell: print why
     raise AssertionError("the Run never got into `devenv shell`")

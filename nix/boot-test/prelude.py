@@ -22,7 +22,7 @@ tokens = lambda: ferro.succeed("; ".join(tok.format(n) for n in agents))
 held = lambda: [(n, t["id"]) for n in agents for t in json.loads(ferro.succeed(f"curl -sf -u op:hunter2hunter2 {gitea}/users/{n}/tokens"))]  # tokens, by id
 
 
-def up(healthy=("boss", "dev", "rev", "rev2", "plan", "squat", "ghoul", "capped", "timer"), unhealthy=("nokey", "badmodel")):
+def up(healthy=("boss", "dev", "rev", "rev2", "plan", "squat", "ghoul", "capped", "spender", "timer"), unhealthy=("nokey", "badmodel")):
     """A booted, provisioned Ferro: the stack is up, and every Agent is healthy (or, for nokey and badmodel, unhealthy by design)."""
     ferro.wait_for_unit("gitea.service")
     ferro.wait_for_unit("nginx.service")

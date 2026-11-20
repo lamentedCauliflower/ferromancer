@@ -21,6 +21,7 @@ let
           url = "https://registry.npmjs.org/${n.name}/-/${baseNameOf n.name}-${n.version}.tgz"; inherit (n) hash; };
       src = if e ? git then fetched else pkgs.runCommand "pi-ext-${baseNameOf e.npm.name}-${e.npm.version}" { } ''
         mkdir $out && tar -xzf ${fetched} --strip-components=1 -C $out
+        ${lib.optionalString (e.npm ? patch) "patch -d $out -p1 < ${e.npm.patch}"}
       '';
     in pkgs.runCommand "pi-ext-checked" { nativeBuildInputs = [ pkgs.jq ]; passthru = { inherit fetched; }; } ''
       ! [ -e ${src}/package.json ] || jq -e '(.dependencies // {}) == {}' ${src}/package.json >/dev/null \
@@ -32,7 +33,8 @@ let
   defaultPackages = lib.mapAttrs (_: extension) {
     todo.npm = { name = "@ravshansbox/pi-todo"; version = "2.0.4"; hash = "sha256-4aCEbJMCp8PZW6RVj4ihAsi137BCrBz4vgmMnl+knug="; };
     web-search.npm = { name = "@zeldrisho/pi-web-search"; version = "0.15.2"; hash = "sha256-0ptTfw05BtmjI+etu6pcyOAWOV6jgPSab7ZVS3xTqX8="; };
-    subagent.npm = { name = "@ravshansbox/pi-subagent"; version = "2.13.0"; hash = "sha256-/xzIgQCds33AuPQx37OqHDZb0HK0RNdWnseiR3KojYA="; };
+    # Patched (ticket 95) so a child's usage is always in the tool result, where the backend counts it toward the cost cap.
+    subagent.npm = { name = "@ravshansbox/pi-subagent"; version = "2.13.0"; hash = "sha256-/xzIgQCds33AuPQx37OqHDZb0HK0RNdWnseiR3KojYA="; patch = ./pi-subagent-no-background.patch; };
   } // { web-fetch = ./extensions/web-fetch; };
   json = name: v: pkgs.writeText name (builtins.toJSON v);
   # Each Role's default skills (ticket 47), ahead of the Agent's own `skills`; the planner's is ticket 48, the implementer's ticket 49, the reviewer's ticket 50.

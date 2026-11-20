@@ -1,0 +1,17 @@
+--- a/index.ts
++++ b/index.ts
+@@ -727,11 +727,12 @@
+       'Modes: single (task), parallel (tasks array), chain (sequential with {previous} placeholder).',
+       'Subagents use the current provider, model and thinking level.',
+     ].join(' '),
+-    parameters: depth > 0 ? Type.Omit(SubagentParams, ['background']) : SubagentParams,
++    parameters: Type.Omit(SubagentParams, ['background']), // ferromancer: no background mode (ticket 95)
+ 
+     async execute(_toolCallId, params: Static<typeof SubagentParams>, signal, onUpdate, ctx) {
+       const nesting = getNesting();
+-      if (depth > 0 || !params.background)
++      // ferromancer (ticket 95): always inside the call, so the result's details carry the children's usage; a background job's result is text only.
++      if (true)
+         return runSubagent(params, signal, onUpdate, ctx, nesting);
+ 
+       if (backgroundJobs.size >= MAX_BACKGROUND_JOBS)

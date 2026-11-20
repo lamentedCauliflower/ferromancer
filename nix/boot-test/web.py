@@ -261,9 +261,17 @@ n = ferro.succeed(f"{psql} \"select issue from runs where agent = 'capped' and r
 ferro.succeed(bot("boss", f"/repos/ferro/r1/issues/{n}", '{"state":"closed"}') + " -X PATCH | grep -q 201")
 ferro.succeed("rm /run/hold")
 
+# Sub-agent spend counts toward the cap (ticket 95): `spender` may spend 0.005 USD a UTC day. Its fake Pi (prompt `subagent`) makes one `subagent`
+# call, whose result is a real Pi's, reporting 0.03 USD of child usage; its own message costs 0.001, so only the sub-agent spend crosses the cap.
+ferro.succeed("sudo -u ferromancer curl -sf " + sock + " -d '{\"agent\":\"spender\",\"prompt\":\"subagent\"}'")
+ferro.wait_until_succeeds(f"{psql} \"select state || ':' || exit_reason from runs where agent = 'spender'\" | grep -qx 'failed:cost cap'")
+ferro.succeed(f"{psql} \"select tokens = 60 and abs(cost - 0.031) < 1e-9 from runs where agent = 'spender'\" | grep -qx t")  # its own message and the children's, on the Run
+ferro.succeed(f"{psql} \"select paused_until > now() from agents_state where agent = 'spender'\" | grep -qx t")
+ferro.wait_until_fails("pgrep fake-pi")
+
 # The Agent page: the Operator's API lists every declared Agent; an unhealthy one carries its reason; the capped one's
 # spend, pause and recent Runs equal what the tables hold (queried here, not through the API).
-assert sorted(a["name"] for a in get("")) == sorted(["boss", "dev", "rev", "rev2", "plan", "squat", "ghoul", "capped", "timer", "nokey", "badmodel"])
+assert sorted(a["name"] for a in get("")) == sorted(["boss", "dev", "rev", "rev2", "plan", "squat", "ghoul", "capped", "spender", "timer", "nokey", "badmodel"])
 nokey = get("/nokey")
 assert (nokey["healthy"], nokey["reason"], nokey["role"], nokey["reports_to"], nokey["model"]) == (False, "the API key file of provider gone is missing or empty", "implementer", "boss", "gone/m"), nokey
 boss_agent = get("/boss")

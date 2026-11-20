@@ -124,6 +124,40 @@ impl Record {
         let Record::MessageEnd { message } = self else { return None };
         serde_json::from_value(message.get("usage")?.clone()).ok()
     }
+
+    /// The usage of the child Pis a finished `subagent` call ran (ticket 95), which the parent's own `message_end`s do not show. The extension
+    /// (`nix/bundle.nix` patches out its background mode, whose result carries no usage) puts every child's messages, usage included, in the
+    /// result's `details.results[].messages`, and a grandchild's in the `details` of the child's own `subagent` tool result. Counted even
+    /// when the call failed: the spend happened. A child killed with its parent's abort leaves nothing to count.
+    pub fn subagent_usage(&self) -> Option<Usage> {
+        let Record::ToolExecutionEnd { tool_name, result, .. } = self else { return None };
+        if tool_name != "subagent" { return None }
+        let mut total = Usage::default();
+        add_children(&result["details"], 0, &mut total);
+        Some(total)
+    }
+}
+
+// A message's usage is data a model's process produced, so it is bounded: one outside these (or negative, which `u64` refuses) is not counted.
+const MAX_MESSAGE_TOKENS: u64 = 100_000_000;
+const MAX_MESSAGE_COST: f64 = 1000.0;
+/// The extension stops at depth 2; this bounds the walk should a result claim more.
+const MAX_SUBAGENT_DEPTH: u8 = 4;
+
+fn add_children(details: &Value, depth: u8, total: &mut Usage) {
+    for message in details["results"].as_array().into_iter().flatten().flat_map(|r| r["messages"].as_array().into_iter().flatten()) {
+        match message["role"].as_str() {
+            Some("assistant") => {
+                let Ok(u) = serde_json::from_value::<Usage>(message["usage"].clone()) else { continue };
+                if u.total_tokens <= MAX_MESSAGE_TOKENS && (0.0..=MAX_MESSAGE_COST).contains(&u.cost.total) {
+                    total.total_tokens += u.total_tokens;
+                    total.cost.total += u.cost.total;
+                }
+            }
+            Some("toolResult") if message["toolName"] == "subagent" && depth < MAX_SUBAGENT_DEPTH => add_children(&message["details"], depth + 1, total),
+            _ => {}
+        }
+    }
 }
 
 pub struct Client {
@@ -199,5 +233,45 @@ impl Client {
             }
         }
         Err(EXITED.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A real Pi's `subagent` result (captured by the `default-extensions` check): a child that ran a grandchild, 3 assistant messages in all.
+    const SAMPLE: &str = include_str!("../tests/fixtures/subagent-tool-execution-end.json");
+
+    fn end(line: &str) -> Record {
+        serde_json::from_str(line).unwrap()
+    }
+
+    #[test]
+    fn subagent_usage_sums_children_and_grandchildren() {
+        let u = end(SAMPLE).subagent_usage().expect("a subagent end");
+        assert_eq!(u.total_tokens, 45);
+        assert!((u.cost.total - 0.03).abs() < 1e-9, "{}", u.cost.total);
+        // Not a subagent call, not a tool end, and a failed call with no details count for nothing.
+        assert!(end(&SAMPLE.replace(r#""toolName":"subagent","result""#, r#""toolName":"bash","result""#)).subagent_usage().is_none());
+        assert!(end(r#"{"type":"agent_end"}"#).subagent_usage().is_none());
+        let failed = end(r#"{"type":"tool_execution_end","toolCallId":"c","toolName":"subagent","result":{"content":[]},"isError":true}"#);
+        assert_eq!(failed.subagent_usage().unwrap().total_tokens, 0);
+    }
+
+    #[test]
+    fn subagent_usage_ignores_what_is_out_of_bounds() {
+        let call = |usage: &str| {
+            let message = format!(r#"{{"role":"assistant","usage":{usage}}}"#);
+            end(&format!(r#"{{"type":"tool_execution_end","toolCallId":"c","toolName":"subagent","isError":false,"result":{{"details":{{"results":[{{"messages":[{message}]}}]}}}}}}"#))
+                .subagent_usage().unwrap()
+        };
+        let ok = call(r#"{"totalTokens":7,"cost":{"total":0.5}}"#);
+        assert_eq!((ok.total_tokens, ok.cost.total), (7, 0.5));
+        for bad in [r#"{"totalTokens":-1,"cost":{"total":0.1}}"#, r#"{"totalTokens":1,"cost":{"total":-0.1}}"#, r#"{"totalTokens":1,"cost":{"total":1e300}}"#,
+                    r#"{"totalTokens":1e18,"cost":{"total":0.1}}"#, r#""lots""#, "null"] {
+            let u = call(bad);
+            assert_eq!((u.total_tokens, u.cost.total), (0, 0.0), "{bad}");
+        }
     }
 }

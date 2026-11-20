@@ -196,7 +196,7 @@ ferro.succeed(bot("boss", "/repos/ferro/r1/issues/4", '{"state":"closed"}') + " 
 mirror = "/repos/ferro/config"
 raw = lambda path: ferro.succeed(op + f"{mirror}/raw/{path}?ref=main")
 commits = lambda: len(json.loads(ferro.succeed(op + f"{mirror}/commits?limit=50")))
-everyone = ["boss", "dev", "rev", "rev2", "plan", "squat", "ghoul", "capped", "timer", "nokey", "badmodel"]
+everyone = ["boss", "dev", "rev", "rev2", "plan", "squat", "ghoul", "capped", "spender", "timer", "nokey", "badmodel"]
 ferro.wait_until_succeeds(op + f"{mirror}/raw/AGENTS.md?ref=main")
 index = raw("AGENTS.md")
 for n in everyone:

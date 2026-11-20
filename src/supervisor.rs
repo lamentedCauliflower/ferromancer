@@ -270,7 +270,7 @@ impl Supervisor {
             Some(c) => c.rx.recv().await.ok_or("no message to start the Chat Run with")?,
             None => prompt.to_string(),
         };
-        // Tokens and cost are summed from Pi's usage events as they come, onto the row (none when Pi reports none); an Agent
+        // Tokens and cost are summed from Pi's usage events as they come, and from a `subagent` call's children when it ends (ticket 95), onto the row (none when Pi reports none); an Agent
         // over its cap for the day is paused until the next UTC midnight and this Run is failed, which stops its unit.
         let (mut tokens, mut cost) = (0i64, 0.0);
         // A question Pi is blocked on is the Chat Run waiting for the Operator, so the idle timeout runs from it (a Run that
@@ -315,7 +315,7 @@ impl Supervisor {
                     pi.write_raw(&format!("{}\n", serde_json::json!({"type": "extension_ui_response", "id": request, "value": value}))).await?;
                 }
                 drop(writeln!(file, "{line}"));
-                if let Some(u) = record.usage() {
+                if let Some(u) = record.usage().or_else(|| record.subagent_usage()) {
                     tokens += u.total_tokens as i64;
                     cost += u.cost.total;
                     sqlx::query("update runs set tokens = $2, cost = $3 where id = $1").bind(id).bind(tokens).bind(cost).execute(&self.db).await?;

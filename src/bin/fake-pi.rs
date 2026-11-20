@@ -11,6 +11,8 @@
 //! `ferro:memory`, the text as its prefill), waits for the response, and the tool's result is `Memory saved.` for the answer `ok`, else
 //! the answer itself as a tool error; then it says `got: <result>`.
 //! A message starting `deaf ` (then any of the above) makes this Pi ignore `abort` from then on, as a hung Pi would.
+//! A Task Run whose prompt is `subagent` (not a script action) makes one `subagent` call, whose result is a real Pi's (tests/fixtures/subagent-tool-execution-end.json),
+//! with child usage of 45 tokens and cost 0.03, as the `subagent` extension reports it (ticket 95).
 //! Every assistant message reports fixed usage (15 tokens, cost 0.001).
 //! Builds its records by hand, not from `ferromancer::pi`, so the client is tested against it.
 
@@ -28,6 +30,7 @@ enum Action {
     Ask(String, String, Vec<String>),
     /// the new memory
     Memory(String),
+    Subagent,
 }
 
 /// The `extension_ui_response`s Pi has read from stdin, for the run that is waiting for one.
@@ -95,6 +98,15 @@ async fn play(prompt: String, actions: Vec<Action>, responses: Responses) {
                 let (text, is_error) = shell(&cmd).await;
                 let result = json!({"content":[{"type":"text","text":text}],"details":{}});
                 out(json!({"type":"tool_execution_end","toolCallId":id,"toolName":"bash","result":result,"isError":is_error}));
+            }
+            Action::Subagent => {
+                // The sample's own tool call id is kept: it is the shape that matters, and nothing reads the id.
+                let mut end: Value = serde_json::from_str(include_str!("../../tests/fixtures/subagent-tool-execution-end.json")).expect("sample");
+                let (id, args) = (format!("call_{i}"), end["result"]["details"]["results"][0]["task"].clone());
+                end["toolCallId"] = id.clone().into();
+                assistant(json!({"type":"toolCall","id":id,"name":"subagent","arguments":{"task":args}}), "toolUse");
+                out(json!({"type":"tool_execution_start","toolCallId":id,"toolName":"subagent","args":{"task":args}}));
+                out(end);
             }
             Action::Ask(kind, question, options) => {
                 let id = format!("call_{i}");
@@ -177,6 +189,7 @@ async fn main() {
                             vec![Action::Say(format!("you said: {message}"))]
                         }
                     }
+                    None if message == "subagent" => vec![Action::Subagent],
                     None => script.pop_front().unwrap_or_default(),
                 };
                 run = Some(Box::pin(play(message, actions, responses.clone())));
