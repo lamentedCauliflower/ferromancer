@@ -65,7 +65,7 @@ Ferromancer's exclusive mark that a Run is currently handling a given issue or p
 _Avoid_: lock, checkout
 
 **Runnable**:
-The state of an open issue or pull request that may start a Task Run now. It needs a single Agent assignee or a pending review request, no open blockers, no open pull request that closes it (a merged one counts until Gitea has closed the issue), no Claim, and a change by someone other than that Agent since the Agent's last Run on it.
+The state of an open issue or pull request that may start a Task Run now. It needs a single Agent assignee or a pending review request that has stood quiet for a few seconds (Gitea adds the requests of one call one at a time), no open blockers, no open pull request that closes it (a merged one counts until Gitea has closed the issue), no Claim, and a change by someone other than that Agent since the Agent's last Run on it.
 _Avoid_: ready, eligible, unblocked (unblocked is only one condition)
 
 **Rework**:

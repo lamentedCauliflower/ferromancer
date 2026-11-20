@@ -36,7 +36,8 @@ pub async fn sweep(cfg: &Config, db: &PgPool, supervisor: &Arc<Supervisor>, ui: 
             eprintln!("escalating {repo}#{number} failed: {e}");
         }
     }
-    for r in runnable::runnable(&issues, &pulls, |a| cfg.has_agent(a), |a| cfg.has_reviewer(a), &runs, &marks, &claims, &unavailable) {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs() as i64;
+    for r in runnable::runnable(&issues, &pulls, |a| cfg.has_agent(a), |a| cfg.has_reviewer(a), &runs, &marks, &claims, &unavailable, now) {
         // Before the Claim, so a Claim always has a Run behind it.
         // Idle Chat Runs end so that a later sweep finds a Workspace; Task Runs end by themselves.
         let Some(ws) = supervisor.try_workspace() else { supervisor.end_idle_chats(); break };
@@ -77,7 +78,8 @@ async fn past_runs(db: &PgPool) -> Result<Vec<PastRun>> {
 pub async fn mark_progress(cfg: &Config, db: &PgPool, repo: &str, number: i64, agent: &str, pull: bool) -> Result<()> {
     let (issues, pulls) = repo_snapshot(&gitea(cfg)?, cfg, db, repo, !pull).await?;
     let (runs, unavailable) = (past_runs(db).await?, unavailable(db).await?);
-    let runnable = runnable::runnable(&issues, &pulls, |a| cfg.has_agent(a), |a| cfg.has_reviewer(a), &runs, &HashMap::new(), &HashSet::new(), &unavailable);
+    // Whether it is Runnable at all is the question here, not whether its requests have settled yet.
+    let runnable = runnable::runnable(&issues, &pulls, |a| cfg.has_agent(a), |a| cfg.has_reviewer(a), &runs, &HashMap::new(), &HashSet::new(), &unavailable, i64::MAX);
     if let Some(r) = runnable.iter().find(|r| r.number == number && r.agent == agent) {
         sqlx::query("insert into progress_marks (agent, repo, issue, seen) values ($1, $2, $3, $4) on conflict (agent, repo, issue) do update set seen = $4")
             .bind(agent).bind(repo).bind(number).bind(r.seen).execute(db).await?;
@@ -99,6 +101,11 @@ fn closing_pulls(timeline: &[Value]) -> usize {
 fn operator_assigned<'a>(timeline: &'a [Value], operator: &str) -> Option<&'a str> {
     let by_operator = |c: &&Value| c["type"] == "assignees" && c["user"]["login"] == operator && c["removed_assignee"] != true;
     timeline.iter().filter(by_operator).max_by_key(|c| c["id"].as_i64()).and_then(|c| c["created_at"].as_str())
+}
+
+/// When the newest review request (`review_request` event: a request, or the withdrawal of one) happened, as Gitea's timestamp (`Pull::last_request`).
+fn last_request(timeline: &[Value]) -> Option<&str> {
+    timeline.iter().filter(|c| c["type"] == "review_request").max_by_key(|c| c["id"].as_i64()).and_then(|c| c["created_at"].as_str())
 }
 
 /// Seconds since the epoch of a Gitea timestamp.
@@ -168,10 +175,11 @@ async fn repo_snapshot(g: &Gitea, cfg: &Config, db: &PgPool, repo: &str, no_pull
         // so the position of a reviewer's latest review (the request, while pending) is the request order.
         let mut latest: HashMap<&str, (usize, &str)> = HashMap::new();
         let assignees: Vec<String> = p["assignees"].as_array().into_iter().flatten().filter_map(|a| Some(a["login"].as_str()?.to_string())).collect();
-        let (reviews, events, operator_assigned) = if requested.is_empty() && !matches!(assignees.as_slice(), [a] if cfg.has_agent(a)) { (vec![], vec![], 0) } else {
+        let (reviews, events, operator_assigned, last_request) = if requested.is_empty() && !matches!(assignees.as_slice(), [a] if cfg.has_agent(a)) { (vec![], vec![], 0, 0) } else {
             let timeline = pages(g, &format!("/repos/{repo}/issues/{number}/timeline?")).await?;
             let assigned = match operator_assigned(&timeline, &g.operator) { Some(at) => epoch(db, at).await?, None => 0 };
-            (pages(g, &format!("/repos/{repo}/pulls/{number}/reviews?")).await?, events(&timeline), assigned)
+            let requested_at = match last_request(&timeline) { Some(at) => epoch(db, at).await?, None => 0 };
+            (pages(g, &format!("/repos/{repo}/pulls/{number}/reviews?")).await?, events(&timeline), assigned, requested_at)
         };
         for (at, r) in reviews.iter().enumerate().filter(|(_, r)| r["dismissed"] != true) {
             if let (Some(user), Some(state @ ("APPROVED" | "REQUEST_CHANGES" | "REQUEST_REVIEW"))) = (r["user"]["login"].as_str(), r["state"].as_str()) {
@@ -199,6 +207,7 @@ async fn repo_snapshot(g: &Gitea, cfg: &Config, db: &PgPool, repo: &str, no_pull
             branch: p["head"]["ref"].as_str().unwrap_or_default().into(),
             changes_requested,
             events,
+            last_request,
             operator_assigned,
         });
     }
@@ -303,6 +312,14 @@ mod tests {
         assert_eq!(operator_assigned(&timeline, "op"), Some("t2"), "not an Agent's assignment, a removal or a comment");
         assert_eq!(operator_assigned(&timeline[..1], "op"), None);
         assert_eq!(operator_assigned(&[timeline[1].clone(), assign(5, "op", false, "t5")], "op"), Some("t5"), "the newest");
+    }
+
+    #[test]
+    fn last_request_is_the_newest_review_request_event() {
+        let ev = |id: i64, kind: &str, at: &str| json!({ "id": id, "type": kind, "created_at": at });
+        let timeline = [ev(1, "review_request", "t1"), ev(3, "review_request", "t3"), ev(2, "review_request", "t2"), ev(4, "comment", "t4")];
+        assert_eq!(last_request(&timeline), Some("t3"), "by id, and not a comment");
+        assert_eq!(last_request(&timeline[3..]), None);
     }
 
     #[test]

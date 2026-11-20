@@ -45,7 +45,7 @@ def unhealthy_ghoul():
 
 
 def paused(*cmds):
-    """Run shell commands with the backend frozen, so no sweep sees what they do half-done: a reviewer list that Gitea builds one reviewer at a time (a sweep in between sees the first alone), or a repo created and then edited (a sweep that listed the org in between reads the edited repo as it was)."""
+    """Run shell commands with the backend frozen, so no sweep sees what they do half-done: a repo created and then edited (a sweep that listed the org in between reads the edited repo as it was)."""
     stop = "systemctl kill --kill-who=main -s"
     ferro.succeed(f"{stop} STOP ferromancer; {' && '.join(cmds)}; r=$?; {stop} CONT ferromancer; exit $r")
 

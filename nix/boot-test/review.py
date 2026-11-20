@@ -5,8 +5,8 @@ unhealthy_ghoul()
 
 
 def request_both(repo):
-    """Ask rev2, then rev, for a review of the pull request, with the sweep paused: a sweep that sees rev2 alone would tell it that it completes the review."""
-    paused(bot("dev", f"/repos/ferro/{repo}/pulls/2/requested_reviewers", '{"reviewers":["rev2","rev"]}') + " | grep -q 201")
+    """Ask rev2, then rev, for a review of the pull request in one call, and nothing holds the sweep back: Gitea adds them one at a time, and the sweep waits until the requests have been quiet (ticket 96)."""
+    ferro.succeed(bot("dev", f"/repos/ferro/{repo}/pulls/2/requested_reviewers", '{"reviewers":["rev2","rev"]}') + " | grep -q 201")
 
 
 # The review trigger: an implementer opens a pull request that closes an issue and requests the reviewer. The reviewer's
@@ -45,6 +45,8 @@ ferro.succeed(boss("/repos/ferro/r6/issues", '{"title":"in series"}', "POST") + 
 ferro.succeed(f"cd /tmp && git clone -q http://dev:$({tok.format('dev')})@127.0.0.1/gitea/ferro/r6.git r6 && cd r6 && git checkout -q -b feat && echo from-the-pr > pr.txt && git add pr.txt && {git} commit -qm feat && git push -q origin feat")
 ferro.succeed(bot("dev", "/repos/ferro/r6/pulls", json.dumps({"head": "feat", "base": "main", "title": "serial", "body": "Closes #1"})) + " | grep -q 201")  # number 2
 request_both("r6")
+timeline = json.loads(ferro.succeed(f"curl -sf -u op:hunter2hunter2 {gitea}/repos/ferro/r6/issues/2/timeline"))
+assert [c["assignee"]["login"] for c in timeline if c["type"] == "review_request"] == ["rev2", "rev"], timeline  # the events the sweep's wait reads, in request order
 series = "select agent from runs where repo = 'ferro/r6' and issue = 2 and state = 'succeeded' order by started_at"
 ferro.wait_until_succeeds(f"test \"$({psql} \"{series}\" | tr '\\n' ' ')\" = 'rev2 rev '")
 ferro.succeed(f"{psql} \"select count(*) from runs a, runs b where a.repo = 'ferro/r6' and a.agent = 'rev2' and b.repo = 'ferro/r6' and b.agent = 'rev' and b.started_at >= a.ended_at\" | grep -qx 1")  # rev started after rev2 was done
