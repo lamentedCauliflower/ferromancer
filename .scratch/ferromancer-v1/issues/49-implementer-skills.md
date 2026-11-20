@@ -10,3 +10,4 @@
 - [ ] Reviewers are requested in the order the ticket names them
 - [ ] On Rework, the skill reads the latest review and pushes fixes to the same branch
 - [ ] The skill uses devenv by default to set up the environment
+- [ ] After a Rework push, the implementer skill re-requests the reviewer(s) whose request-changes review triggered it; Gitea deletes the request row when a review is submitted, so without this the PR stalls (found reviewing ticket 25)
