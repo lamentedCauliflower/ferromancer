@@ -58,6 +58,15 @@ pub async fn mark_progress(cfg: &Config, db: &PgPool, repo: &str, number: i64, a
     Ok(())
 }
 
+/// How many pull requests that close the issue are still in progress. Gitea records `Closes #n` as a `pull_ref` comment on the issue
+/// (ref_action "closes", neutered when the pull request drops it), and the comment's `ref_issue` is the pull request as it is now.
+/// A merge closes the issue too, but only after it has marked the pull request merged (and closed), so for that moment, longer on a loaded host,
+/// the issue is open with no open pull request: a merged one counts until the issue is closed and drops out of the listing (ticket 84).
+/// ponytail: a pull request merged into a non-default branch never closes the issue, which then stays unrunnable; look at the base branch if Agents ever do that.
+fn closing_pulls(timeline: &[Value]) -> usize {
+    timeline.iter().filter(|c| c["type"] == "pull_ref" && c["ref_action"] == "closes" && (c["ref_issue"]["state"] == "open" || c["ref_issue"]["pull_request"]["merged"] == true)).count()
+}
+
 /// (id, actor) of each timeline event. Ferro acts as the Operator's Gitea user, so what it does there is the Operator's change as far as this can tell;
 /// it comments on items only through the Agent's own token, which never counts for that Agent.
 fn events(timeline: &[Value]) -> Vec<(i64, String)> {
@@ -94,10 +103,8 @@ async fn repo_snapshot(g: &Gitea, cfg: &Config, db: &PgPool, repo: &str, no_pull
         let (open_blockers, closing_pulls, events) = match assignees.as_slice() {
             [agent] if cfg.has_agent(agent) => {
                 let blockers = pages(g, &format!("/repos/{repo}/issues/{number}/dependencies?")).await?.iter().filter(|b| b["state"] == "open").count();
-                // Gitea records `Closes #n` as a `pull_ref` comment on the issue (ref_action "closes", neutered when the pull request drops it),
-                // and the comment's `ref_issue` is the pull request as it is now. A merge closes it, so an open one is still in progress.
                 let timeline = pages(g, &format!("/repos/{repo}/issues/{number}/timeline?")).await?;
-                (blockers, timeline.iter().filter(|c| c["type"] == "pull_ref" && c["ref_action"] == "closes" && c["ref_issue"]["state"] == "open").count(), events(&timeline))
+                (blockers, closing_pulls(&timeline), events(&timeline))
             }
             _ => (0, 0, vec![]),
         };
@@ -220,4 +227,19 @@ async fn begin(g: &Gitea, db: &PgPool, supervisor: &Arc<Supervisor>, ws: Workspa
     let prompt = format!("You were started by the {} trigger on {what} {repo}#{number}: {title}\n{url}\nYour repository is cloned in the current directory{at}.{then}", r.trigger);
     let task = Task { repo: repo.to_string(), issue: number, token: token.clone(), gitea: g.base.trim_end_matches("/api/v1").into(), trigger: r.trigger, checkout: head };
     Ok((supervisor.start_in(ws, r.agent, &prompt, Some(task)).await?, token))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closing_pulls_counts_open_and_merged_ones() {
+        let pull_ref = |action: &str, state: &str, merged: bool| json!({ "type": "pull_ref", "ref_action": action, "ref_issue": { "state": state, "pull_request": { "merged": merged } } });
+        assert_eq!(closing_pulls(&[pull_ref("closes", "open", false)]), 1);
+        // The merge has marked the pull request merged and closed, and has not yet closed the issue.
+        assert_eq!(closing_pulls(&[pull_ref("closes", "closed", true)]), 1);
+        assert_eq!(closing_pulls(&[pull_ref("closes", "closed", false)]), 0);
+        assert_eq!(closing_pulls(&[pull_ref("neutered", "open", false), json!({ "type": "comment" })]), 0);
+    }
 }

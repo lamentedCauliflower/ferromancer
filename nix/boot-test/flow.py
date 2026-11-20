@@ -9,8 +9,9 @@ ferro.succeed(boss("/orgs/ferro/repos", '{"name":"app","auto_init":true,"default
 ferro.wait_until_succeeds(op + "/repos/ferro/app/branch_protections/main | grep -q '\"required_approvals\":1'")
 ferro.succeed(op + "/repos/ferro/app/issues -d '{\"title\":\"idea\",\"assignees\":[\"boss\"]}'")
 
-ended = "select count(*) from runs where state = 'succeeded'"
-ferro.wait_until_succeeds(f"test $({psql} \"{ended}\") = 7", timeout=600)
+# A Run row says succeeded before its progress mark is recorded and its Claim released, so wait for both.
+ended = "select (select count(*) from runs where state = 'succeeded') || ':' || (select count(*) from claims)"
+ferro.wait_until_succeeds(f"test $({psql} \"{ended}\") = 7:0", timeout=600)
 ferro.sleep(7)  # three sweeps go by: a duplicate Run would have started by now
 runs = "select agent || ':' || trigger || ':' || issue || ':' || state from runs order by started_at"
 assert sql("select count(*) from runs") == "7" and sql("select count(*) from claims") == "0", (sql(runs), sql("select * from claims"))
