@@ -29,6 +29,11 @@ lib.types.submodule {
       example = [ "bash" ];
       description = "Exact names of Pi tools to remove from the default selection (read, bash, edit, write).";
     };
+    dailyCostCap = lib.mkOption {
+      type = lib.types.nullOr lib.types.number;
+      default = 10;
+      description = "USD the Agent's Runs may cost per UTC day. Crossing it stops the Run and pauses the Agent until the next UTC midnight (or the Operator unpauses it); null is no cap.";
+    };
     reportsTo = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = null;

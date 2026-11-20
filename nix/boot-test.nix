@@ -109,6 +109,7 @@ pkgs.testers.runNixOSTest {
       plan = { role = "planner"; description = "plans"; model = "anthropic/m"; reportsTo = "boss"; };
       squat = { role = "implementer"; description = "has its name taken"; model = "anthropic/m"; reportsTo = "boss"; };
       ghoul = { role = "implementer"; description = "is made unhealthy"; model = "anthropic/m"; reportsTo = "boss"; };
+      capped = { role = "implementer"; description = "has a tiny daily cost cap"; model = "anthropic/m"; reportsTo = "boss"; dailyCostCap = 0.0005; };
       nokey = { role = "implementer"; description = "its provider's key file is missing"; model = "gone/m"; reportsTo = "boss"; };
       badmodel = { role = "implementer"; description = "its model is not the provider's"; model = "anthropic/nope"; reportsTo = "boss"; };
     };
@@ -151,7 +152,7 @@ pkgs.testers.runNixOSTest {
     ferro.succeed("test $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1/) = 303")  # served, but behind the login
     count = "sudo -u ferromancer psql -d ferromancer -Atc 'select count(*), max(installed_on) from _sqlx_migrations'"
     before = ferro.succeed(count)
-    assert before.startswith("9|"), before  # 0001 to 0009
+    assert before.startswith("10|"), before  # 0001 to 0010
     ferro.systemctl("restart ferromancer")
     ferro.wait_for_open_port(8080)
     assert ferro.succeed(count) == before
@@ -790,6 +791,28 @@ pkgs.testers.runNixOSTest {
     assert sse(ferro.succeed(f"{stream % live} -H 'Last-Event-ID: {last}'")) == [{"event": "end", "data": "succeeded"}]
     assert code("/tmp/anon", ui + f"/api/runs/{live}/events").startswith("401")
     ferro.succeed(f"test $(curl -s -b /tmp/op2 -o /dev/null -w '%{{http_code}}' '{ui}/api/runs/99999999/events') = 404")
+
+    # The daily cost cap: `capped` may spend 0.0005 USD a UTC day and the fake Pi's first message costs 0.001, so its Run
+    # (held: it would stay alive) is stopped with the reason and the Agent is paused until the next UTC midnight, which
+    # keeps its assigned issue from getting a Run. The pause lifts when its time has passed, with nothing to run for it.
+    ferro.succeed("touch /run/hold")
+    ferro.succeed(start("capped"))
+    ferro.wait_until_succeeds(f"{psql} \"select state || ':' || exit_reason from runs where agent = 'capped'\" | grep -qx 'failed:cost cap'")
+    ferro.succeed(f"{psql} \"select cost >= 0.001 - 1e-9 and tokens >= 15 from runs where agent = 'capped'\" | grep -qx t")  # recorded on the Run
+    ferro.wait_until_fails("pgrep fake-pi")  # its unit is gone
+    ferro.succeed(f"{psql} \"select paused_until = (date_trunc('day', now() at time zone 'utc') + interval '1 day') at time zone 'utc' from agents_state where agent = 'capped'\" | grep -qx t")
+    ferro.succeed(bot("boss", "/repos/ferro/r1/issues", '{"title":"for the capped","assignees":["capped"]}') + " | grep -q 201")
+    capped_runs = f"{psql} \"select count(*) from runs where agent = 'capped' and repo = 'ferro/r1'\""
+    ferro.sleep(6)  # a few sweeps
+    assert ferro.succeed(capped_runs).strip() == "0"
+    ferro.succeed(f"{psql} \"update agents_state set paused_until = now() - interval '1 second' where agent = 'capped'\"")
+    ferro.wait_until_succeeds(f"test $({capped_runs}) -ge 1")  # Runnable again (and capped again at once)
+    ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from runs where ended_at is null') = 0")
+    ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from claims') = 0")
+    ferro.succeed(f"{psql} \"select paused_until > now() from agents_state where agent = 'capped'\" | grep -qx t")
+    n = ferro.succeed(f"{psql} \"select issue from runs where agent = 'capped' and repo = 'ferro/r1' limit 1\"").strip()
+    ferro.succeed(bot("boss", f"/repos/ferro/r1/issues/{n}", '{"state":"closed"}') + " -X PATCH | grep -q 201")
+    ferro.succeed("rm /run/hold")
 
     # The backend's user has no systemd rights of its own: not as root, another system user or no user, not under
     # another unit name, and it cannot touch gitea, postgresql or nginx. Its one way in is the ferro-run helper.

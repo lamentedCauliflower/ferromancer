@@ -4,9 +4,9 @@
 
 **Blocked by:** 14 (Sweep starts a Task Run from an assigned issue)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] A fake-Pi Run emitting usage past the cap is stopped, and the Agent is marked paused
-- [ ] A paused Agent's items aren't Runnable
-- [ ] The pause lifts automatically at the next UTC day
-- [ ] Costs are recorded per Run
+- [x] A fake-Pi Run emitting usage past the cap is stopped, and the Agent is marked paused
+- [x] A paused Agent's items aren't Runnable
+- [x] The pause lifts automatically at the next UTC day
+- [x] Costs are recorded per Run

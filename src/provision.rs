@@ -24,10 +24,13 @@ pub struct Config {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Agent {
     role: String,
     /// `<provider>/<model id>`.
     model: String,
+    /// USD per UTC day; none when null.
+    daily_cost_cap: Option<f64>,
 }
 
 impl Config {
@@ -37,6 +40,10 @@ impl Config {
 
     pub fn has_reviewer(&self, name: &str) -> bool {
         self.agents.get(name).is_some_and(|a| a.role == "reviewer")
+    }
+
+    pub fn daily_cost_cap(&self, name: &str) -> Option<f64> {
+        self.agents.get(name)?.daily_cost_cap
     }
 
     pub fn load() -> Result<Config> {

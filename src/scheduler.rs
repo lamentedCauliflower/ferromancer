@@ -18,8 +18,9 @@ pub async fn sweep(cfg: &Config, db: &PgPool, supervisor: &Arc<Supervisor>, ui: 
     let g = gitea(cfg)?;
     let (issues, pulls) = snapshot(&g, cfg).await?;
     let claims: HashSet<(String, i64)> = sqlx::query_as("select repo, issue from claims").fetch_all(db).await?.into_iter().collect();
-    let unhealthy: HashSet<String> = sqlx::query_scalar("select agent from agents_state where not healthy").fetch_all(db).await?.into_iter().collect();
-    for r in runnable::runnable(&issues, &pulls, |a| cfg.has_agent(a), |a| cfg.has_reviewer(a), &claims, &unhealthy) {
+    // Paused ones too: the pause lifts by itself once `paused_until` has passed.
+    let unavailable: HashSet<String> = sqlx::query_scalar("select agent from agents_state where not healthy or paused_until > now()").fetch_all(db).await?.into_iter().collect();
+    for r in runnable::runnable(&issues, &pulls, |a| cfg.has_agent(a), |a| cfg.has_reviewer(a), &claims, &unavailable) {
         // Before the Claim, so a Claim always has a Run behind it.
         let Some(ws) = supervisor.try_workspace() else { break };
         if let Err(e) = start(&g, db, supervisor, ws, &r, ui).await {

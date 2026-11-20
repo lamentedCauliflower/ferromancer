@@ -2,7 +2,7 @@
 //! `GET /api/runs/{id}`: one Run with its transcript, parsed from the session file the row records.
 //! `GET /api/runs/{id}/events`: the same transcript as SSE while the Run is live.
 use axum::{extract::{Path, Query, State}, http::{HeaderMap, StatusCode}, response::{sse::{Event, KeepAlive, Sse}, IntoResponse}, Json};
-use ferromancer::pi::{Record, Usage};
+use ferromancer::pi::Record;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::PgPool;
@@ -105,13 +105,13 @@ fn parse_with(session: &str, mut changed: impl FnMut(usize, usize, &Item)) -> (V
     for (line, record) in session.lines().enumerate().filter_map(|(n, l)| Some((n + 1, serde_json::from_str::<Record>(l).ok()?))) {
         let before = items.len();
         let mut touched = None;
+        if let Some(u) = record.usage() {
+            let (t, c) = usage.get_or_insert((0, 0.0));
+            *t += u.total_tokens;
+            *c += u.cost.total;
+        }
         match record {
             Record::MessageEnd { message } => {
-                if let Some(u) = message.get("usage").and_then(|u| serde_json::from_value::<Usage>(u.clone()).ok()) {
-                    let (t, c) = usage.get_or_insert((0, 0.0));
-                    *t += u.total_tokens;
-                    *c += u.cost.total;
-                }
                 // Tool results have a role of their own; the tool calls already carry them.
                 let role = message["role"].as_str().unwrap_or("");
                 let text = match &message["content"] {

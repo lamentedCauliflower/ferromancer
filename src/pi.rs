@@ -71,6 +71,30 @@ pub enum Record {
     Other,
 }
 
+/// Why a run that never settled is over.
+pub const EXITED: &str = "pi exited before settling";
+
+impl Record {
+    /// What this record says about the run being over: `Ok(aborted)` once it is, an error when Pi rejects a command.
+    pub fn end(&self) -> Option<Result<bool, Error>> {
+        match self {
+            Record::AgentSettled { aborted } => Some(Ok(*aborted)),
+            Record::Response { success: false, command, error, .. } => {
+                Some(Err(format!("pi rejected {command}: {}", error.as_deref().unwrap_or_default()).into()))
+            }
+            // An extension consumed the prompt: no run starts, so no settle will follow.
+            Record::Response { command, data, .. } if command == "prompt" && data["disposition"] == "handled" => Some(Ok(false)),
+            _ => None,
+        }
+    }
+
+    /// The usage a finished message reports, if it does.
+    pub fn usage(&self) -> Option<Usage> {
+        let Record::MessageEnd { message } = self else { return None };
+        serde_json::from_value(message.get("usage")?.clone()).ok()
+    }
+}
+
 pub struct Client {
     child: Child, // kill_on_drop
     stdin: ChildStdin,
@@ -139,18 +163,10 @@ impl Client {
     pub async fn settled(&mut self, mut sink: impl FnMut(&str)) -> Result<bool, Error> {
         while let Some((raw, record)) = self.next().await {
             sink(&raw);
-            match record {
-                Record::AgentSettled { aborted } => return Ok(aborted),
-                Record::Response { success: false, command, error, .. } => {
-                    return Err(format!("pi rejected {command}: {}", error.unwrap_or_default()).into())
-                }
-                // An extension consumed the prompt: no run starts, so no settle will follow.
-                Record::Response { command, data, .. } if command == "prompt" && data["disposition"] == "handled" => {
-                    return Ok(false)
-                }
-                _ => {}
+            if let Some(end) = record.end() {
+                return end;
             }
         }
-        Err("pi exited before settling".into())
+        Err(EXITED.into())
     }
 }

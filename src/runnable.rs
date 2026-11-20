@@ -40,21 +40,21 @@ pub struct Runnable<'a> {
     pub trigger: &'static str,
 }
 
-/// An open issue with exactly one assignee who is a healthy Agent, no open blockers and no Claim; an open, non-draft
-/// pull request with exactly one healthy reviewer Agent among its requested reviewers and no Claim. Oldest first.
+/// An open issue with exactly one assignee who is an available (healthy, unpaused) Agent, no open blockers and no Claim; an open, non-draft
+/// pull request with exactly one available reviewer Agent among its requested reviewers and no Claim. Oldest first.
 pub fn runnable<'a>(
     issues: &'a [Issue],
     pulls: &'a [Pull],
     is_agent: impl Fn(&str) -> bool,
     is_reviewer: impl Fn(&str) -> bool,
     claims: &HashSet<(String, i64)>,
-    unhealthy: &HashSet<String>,
+    unavailable: &HashSet<String>,
 ) -> Vec<Runnable<'a>> {
     let free = |repo: &String, number| !claims.contains(&(repo.clone(), number));
     let mut out: Vec<(&str, Runnable)> = vec![];
     for i in issues.iter().filter(|i| i.open && i.open_blockers == 0 && free(&i.repo, i.number)) {
         if let [agent] = i.assignees.as_slice() {
-            if is_agent(agent) && !unhealthy.contains(agent) {
+            if is_agent(agent) && !unavailable.contains(agent) {
                 out.push((&i.created, Runnable { repo: &i.repo, number: i.number, title: &i.title, url: &i.url, agent, trigger: "issue" }));
             }
         }
@@ -62,7 +62,7 @@ pub fn runnable<'a>(
     for p in pulls.iter().filter(|p| !p.draft && free(&p.repo, p.number)) {
         let mut agents = p.reviewers.iter().filter(|a| is_reviewer(a));
         if let (Some(agent), None) = (agents.next(), agents.next()) {
-            if !unhealthy.contains(agent) {
+            if !unavailable.contains(agent) {
                 out.push((&p.created, Runnable { repo: &p.repo, number: p.number, title: &p.title, url: &p.url, agent, trigger: "review" }));
             }
         }
@@ -113,7 +113,7 @@ mod tests {
     }
 
     #[test]
-    fn unhealthy_agent_is_skipped() {
+    fn unhealthy_or_paused_agent_is_skipped() { // both are in the scheduler's one `unavailable` set
         assert!(numbers_unhealthy(&[issue(1)], &[], &["dev"]).is_empty());
         assert_eq!(numbers_unhealthy(&[issue(1)], &[], &["other"]), [1]);
     }

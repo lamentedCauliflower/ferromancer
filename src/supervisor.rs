@@ -84,6 +84,14 @@ cd "$3"
 shift 6
 exec "$@""#;
 
+/// The start of the current UTC day, as a timestamp without a zone.
+const DAY_START: &str = "date_trunc('day', now() at time zone 'utc')";
+
+/// Whether `spent` (USD today) has crossed `cap`; no cap, never. Reaching it exactly is not crossing it.
+fn over_cap(spent: f64, cap: Option<f64>) -> bool {
+    cap.is_some_and(|cap| spent > cap)
+}
+
 pub struct Supervisor {
     cfg: Arc<Config>,
     db: PgPool,
@@ -124,10 +132,8 @@ impl Supervisor {
                     ("failed", e.to_string())
                 }
             };
-            // Tokens and cost, summed from Pi's usage events in the transcript; none when Pi reported none.
-            let usage = tokio::fs::read_to_string(this.runs_dir.join(format!("{id}.jsonl"))).await.ok().and_then(|s| crate::runs::parse(&s).1);
-            let r = sqlx::query("update runs set state = $2, exit_reason = $3, ended_at = now(), tokens = $4, cost = $5 where id = $1")
-                .bind(id).bind(state).bind(&reason).bind(usage.map(|u| u.0 as i64)).bind(usage.map(|u| u.1)).execute(&this.db).await;
+            let r = sqlx::query("update runs set state = $2, exit_reason = $3, ended_at = now() where id = $1")
+                .bind(id).bind(state).bind(&reason).execute(&this.db).await;
             if let Err(e) = r {
                 eprintln!("recording the end of run {id} failed: {e}");
             }
@@ -152,7 +158,28 @@ impl Supervisor {
         }
         pi.prompt(prompt).await?;
         sqlx::query("update runs set state = 'running' where id = $1").bind(id).execute(&self.db).await?;
-        let aborted = pi.settled(|line| drop(writeln!(file, "{line}"))).await?;
+        // Tokens and cost are summed from Pi's usage events as they come, onto the row (none when Pi reports none); an Agent
+        // over its cap for the day is paused until the next UTC midnight and this Run is failed, which stops its unit.
+        let (mut tokens, mut cost) = (0i64, 0.0);
+        let aborted = loop {
+            let Some((line, record)) = pi.next().await else { return Err(pi::EXITED.into()) };
+            drop(writeln!(file, "{line}"));
+            if let Some(u) = record.usage() {
+                tokens += u.total_tokens as i64;
+                cost += u.cost.total;
+                sqlx::query("update runs set tokens = $2, cost = $3 where id = $1").bind(id).bind(tokens).bind(cost).execute(&self.db).await?;
+                // ponytail: a Run counts toward the UTC day it started in, so one that crosses midnight is not counted in the next.
+                let spent: f64 = sqlx::query_scalar(&format!("select coalesce(sum(cost), 0) from runs where agent = $1 and started_at >= {DAY_START} at time zone 'utc'"))
+                    .bind(agent).fetch_one(&self.db).await?;
+                if over_cap(spent, self.cfg.daily_cost_cap(agent)) {
+                    sqlx::query(&format!("update agents_state set paused_until = ({DAY_START} + interval '1 day') at time zone 'utc' where agent = $1")).bind(agent).execute(&self.db).await?;
+                    return Err("cost cap".into());
+                }
+            }
+            if let Some(end) = record.end() {
+                break end?;
+            }
+        };
         let status = pi.finish().await?;
         Ok(match (aborted, status.success()) {
             (true, _) => ("failed", "aborted".into()),
@@ -179,6 +206,13 @@ impl Supervisor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cap_is_crossed_only_above_it() {
+        assert!(!over_cap(100.0, None), "null: no cap");
+        assert!(!over_cap(0.0, Some(0.0)) && !over_cap(1.0, Some(1.0)), "at the cap is not over it");
+        assert!(over_cap(1.001, Some(1.0)));
+    }
 
     #[tokio::test]
     async fn pool_hands_out_distinct_users_and_blocks_when_empty() {
