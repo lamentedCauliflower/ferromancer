@@ -25,22 +25,29 @@ pub struct Config {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Agent {
-    role: String,
+pub struct Agent {
+    pub role: String,
+    pub description: String,
+    /// Display-only: another Agent's name.
+    pub reports_to: Option<String>,
     /// `<provider>/<model id>`.
-    model: String,
+    pub model: String,
     /// USD per UTC day; none when null.
-    daily_cost_cap: Option<f64>,
+    pub daily_cost_cap: Option<f64>,
     #[serde(default)]
-    chat: Chat,
+    pub chat: Chat,
 }
 
 #[derive(Deserialize, Default)]
-struct Chat {
-    enable: bool,
+pub struct Chat {
+    pub enable: bool,
 }
 
 impl Config {
+    pub fn agents(&self) -> &BTreeMap<String, Agent> {
+        &self.agents
+    }
+
     pub fn has_agent(&self, name: &str) -> bool {
         self.agents.contains_key(name)
     }

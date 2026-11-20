@@ -18,7 +18,7 @@ import { VStack } from "@astryxdesign/core/VStack";
 import { neutralTheme } from "@astryxdesign/theme-neutral/built";
 import "./main.css";
 
-// Two routes, so no router: the server returns this page for every client path.
+// Few routes, so no router: the server returns this page for every client path.
 function useRoute() {
   const [path, setPath] = useState(location.pathname);
   useEffect(() => {
@@ -50,7 +50,7 @@ const duration = (r) => {
 
 const columns = [
   { key: "id", header: "Run", renderCell: (r) => <Nav to={`/runs/${r.id}`}>#{r.id}</Nav> },
-  { key: "agent", header: "Agent" },
+  { key: "agent", header: "Agent", renderCell: (r) => <Nav to={`/agents/${r.agent}`}>{r.agent}</Nav> },
   { key: "trigger", header: "Trigger", renderCell: (r) => r.trigger ?? "manual" },
   {
     key: "item",
@@ -64,7 +64,7 @@ const columns = [
 ];
 
 function RunList() {
-  const [filters, setFilters] = useState({ agent: "", state: "", repo: "", trigger: "" });
+  const [filters, setFilters] = useState({ agent: new URLSearchParams(location.search).get("agent") ?? "", state: "", repo: "", trigger: "" });
   const [runs, setRuns] = useState([]);
   const [next, setNext] = useState(null);
   const [error, setError] = useState(null);
@@ -96,6 +96,78 @@ function RunList() {
       {error && <Banner status="error" title={`Could not load Runs: ${error}`} />}
       <Table data={runs} columns={columns} idKey="id" />
       {next && <Button label="Load more" onClick={() => query(next).then((p) => (setRuns((rs) => [...rs, ...p.runs]), setNext(p.next)))} />}
+    </VStack>
+  );
+}
+
+const usd = (x) => `$${x.toFixed(4)}`;
+
+function Health({ agent }) {
+  return (
+    <HStack gap={2}>
+      <Badge variant={agent.healthy ? "success" : "error"} label={agent.healthy ? "healthy" : "unhealthy"} />
+      {agent.paused && <Badge variant="warning" label="paused" />}
+    </HStack>
+  );
+}
+
+function AgentList() {
+  const [agents, setAgents] = useState([]);
+  const [error, setError] = useState(null);
+  useEffect(() => {
+    fetch("/api/agents").then((r) => (r.ok ? r.json() : Promise.reject(new Error(`${r.status}`)))).then(setAgents, (e) => setError(e.message));
+  }, []);
+  const agentColumns = [
+    { key: "name", header: "Agent", renderCell: (a) => <Nav to={`/agents/${a.name}`}>{a.name}</Nav> },
+    { key: "role", header: "Role" },
+    { key: "description", header: "Description" },
+    { key: "reports_to", header: "Reports to", renderCell: (a) => a.reports_to ?? "-" },
+    { key: "health", header: "Health", renderCell: (a) => <Health agent={a} /> },
+  ];
+  return (
+    <VStack gap={4} padding={4}>
+      <Heading level={1}>Agents</Heading>
+      {error && <Banner status="error" title={`Could not load Agents: ${error}`} />}
+      <Table data={agents} columns={agentColumns} idKey="name" />
+    </VStack>
+  );
+}
+
+function AgentDetail({ name }) {
+  const [agent, setAgent] = useState(null);
+  const [error, setError] = useState(null);
+  useEffect(() => {
+    fetch(`/api/agents/${encodeURIComponent(name)}`)
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(r.status === 404 ? "no such Agent" : `${r.status}`))))
+      .then(setAgent, (e) => setError(e.message));
+  }, [name]);
+  const cap = agent?.limits.daily_cost_cap;
+  return (
+    <VStack gap={4} padding={4}>
+      <Heading level={1}>{name}</Heading>
+      <Nav to="/agents">All Agents</Nav>
+      {error && <Banner status="error" title={`Could not load Agent: ${error}`} />}
+      {agent && (
+        <>
+          {!agent.healthy && <Banner status="error" title={`Unhealthy: ${agent.reason}`} />}
+          {agent.paused && <Banner status="warning" title={`Paused until ${agent.paused_until}`} />}
+          {/* Ticket 44 puts the unpause button here, shown while `agent.paused`. */}
+          <VStack gap={1}>
+            <Text>Role: {agent.role}</Text>
+            <Text>Description: {agent.description}</Text>
+            <Text>Reports to: {agent.reports_to ? <Nav to={`/agents/${agent.reports_to}`}>{agent.reports_to}</Nav> : "-"}</Text>
+            <Text>Model: {agent.model}</Text>
+            <Text>Chatable: {agent.chatable ? "yes" : "no"}</Text>
+            <HStack gap={2}><Text>Health:</Text><Health agent={agent} /></HStack>
+            <Text>Daily cost cap: {cap == null ? "none" : usd(cap)}</Text>
+            <Text>Spent today (UTC): {usd(agent.spent_today)}{cap == null ? "" : ` of ${usd(cap)}`}</Text>
+            <Text>Paused until: {agent.paused_until ? <Timestamp value={agent.paused_until} format="date_time" /> : "-"}</Text>
+          </VStack>
+          <Heading level={2}>Recent Runs</Heading>
+          <Table data={agent.runs} columns={columns} idKey="id" />
+          <Nav to={`/?agent=${encodeURIComponent(name)}`}>All Runs of {name}</Nav>
+        </>
+      )}
     </VStack>
   );
 }
@@ -184,6 +256,7 @@ function App() {
   const path = useRoute();
   const [out, setOut] = useState(false);
   const run = path.match(/^\/runs\/(\d+)\/?$/);
+  const agent = path.match(/^\/agents\/([^/]+)\/?$/);
   const signOut = () => fetch("/auth/logout", { method: "POST" }).then((r) => r.ok && setOut(true));
   return (
     <Theme theme={neutralTheme}>
@@ -191,8 +264,11 @@ function App() {
         <SignedOut />
       ) : (
         <>
-          <HStack padding={4} justify="end"><Button label="Sign out" onClick={signOut} /></HStack>
-          {run ? <RunDetail id={run[1]} /> : <RunList />}
+          <HStack padding={4} justify="between">
+            <HStack gap={4}><Nav to="/">Runs</Nav><Nav to="/agents">Agents</Nav></HStack>
+            <Button label="Sign out" onClick={signOut} />
+          </HStack>
+          {run ? <RunDetail id={run[1]} /> : agent ? <AgentDetail name={decodeURIComponent(agent[1])} /> : /^\/agents\/?$/.test(path) ? <AgentList /> : <RunList />}
         </>
       )}
     </Theme>

@@ -12,15 +12,15 @@ use tokio_stream::wrappers::ReceiverStream;
 const DEFAULT_LIMIT: i64 = 50;
 const MAX_LIMIT: i64 = 200;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 pub struct Filters {
-    agent: Option<String>,
+    pub(crate) agent: Option<String>,
     state: Option<String>,
     repo: Option<String>,
     trigger: Option<String>,
     /// Keyset cursor: only Runs with a smaller id, i.e. the previous page's `next`.
     before: Option<i64>,
-    limit: Option<i64>,
+    pub(crate) limit: Option<i64>,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -45,7 +45,7 @@ const COLUMNS: &str = r#"id, agent, state, trigger, repo, issue,
 
 #[derive(Serialize)]
 pub struct Page {
-    runs: Vec<Run>,
+    pub(crate) runs: Vec<Run>,
     /// Pass as `before` for the next page; null on the last one.
     next: Option<i64>,
 }

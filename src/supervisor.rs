@@ -110,6 +110,11 @@ exec "$@""#;
 /// The start of the current UTC day, as a timestamp without a zone.
 const DAY_START: &str = "date_trunc('day', now() at time zone 'utc')";
 
+/// USD the Agent's Runs have cost today (UTC): what the cap is checked against, and what the Agent page shows.
+pub(crate) async fn spent_today(db: &sqlx::PgPool, agent: &str) -> sqlx::Result<f64> {
+    sqlx::query_scalar(&format!("select coalesce(sum(cost), 0) from runs where agent = $1 and started_at >= {DAY_START} at time zone 'utc'")).bind(agent).fetch_one(db).await
+}
+
 /// Whether `spent` (USD today) has crossed `cap`; no cap, never. Reaching it exactly is not crossing it.
 fn over_cap(spent: f64, cap: Option<f64>) -> bool {
     cap.is_some_and(|cap| spent > cap)
@@ -236,8 +241,7 @@ impl Supervisor {
                     cost += u.cost.total;
                     sqlx::query("update runs set tokens = $2, cost = $3 where id = $1").bind(id).bind(tokens).bind(cost).execute(&self.db).await?;
                     // ponytail: a Run counts toward the UTC day it started in, so one that crosses midnight is not counted in the next.
-                    let spent: f64 = sqlx::query_scalar(&format!("select coalesce(sum(cost), 0) from runs where agent = $1 and started_at >= {DAY_START} at time zone 'utc'"))
-                        .bind(agent).fetch_one(&self.db).await?;
+                    let spent = spent_today(&self.db, agent).await?;
                     if over_cap(spent, self.cfg.daily_cost_cap(agent)) {
                         sqlx::query(&format!("update agents_state set paused_until = ({DAY_START} + interval '1 day') at time zone 'utc' where agent = $1")).bind(agent).execute(&self.db).await?;
                         return Err("cost cap".into());

@@ -859,6 +859,23 @@ pkgs.testers.runNixOSTest {
     ferro.succeed(bot("boss", f"/repos/ferro/r1/issues/{n}", '{"state":"closed"}') + " -X PATCH | grep -q 201")
     ferro.succeed("rm /run/hold")
 
+    # The Agent page: the Operator's API lists every declared Agent; an unhealthy one carries its reason; the capped one's
+    # spend, pause and recent Runs equal what the tables hold (queried here, not through the API).
+    get = lambda path: json.loads(ferro.succeed(f"curl -sf -b /tmp/op2 '{ui}/api/agents{path}'"))
+    assert sorted(a["name"] for a in get("")) == sorted(["boss", "dev", "rev", "rev2", "plan", "squat", "ghoul", "capped", "nokey", "badmodel"])
+    nokey = get("/nokey")
+    assert (nokey["healthy"], nokey["reason"], nokey["role"], nokey["reports_to"], nokey["model"]) == (False, "the API key file of provider gone is missing or empty", "implementer", "boss", "gone/m"), nokey
+    boss = get("/boss")
+    assert (boss["healthy"], boss["reason"], boss["chatable"], boss["reports_to"], boss["description"], boss["paused"], boss["limits"]["daily_cost_cap"]) == (True, None, True, None, "owns", False, 10), boss
+    capped = get("/capped")
+    today = float(ferro.succeed(f"{psql} \"select coalesce(sum(cost), 0) from runs where agent = 'capped' and started_at >= date_trunc('day', now() at time zone 'utc') at time zone 'utc'\""))
+    until = ferro.succeed(f"{psql} \"select to_char(paused_until at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS') from agents_state where agent = 'capped'\"").strip()
+    assert today >= 0.001 and abs(capped["spent_today"] - today) < 1e-9, (capped["spent_today"], today)
+    assert capped["paused"] and capped["paused_until"].replace("T", " ").rstrip("Z") == until and capped["limits"] == {"daily_cost_cap": 0.0005}, capped
+    assert [r["id"] for r in capped["runs"]] == [int(i) for i in ferro.succeed(f"{psql} \"select id from runs where agent = 'capped' order by id desc limit 10\"").split()] and capped["runs"], capped
+    ferro.succeed(f"test $(curl -s -b /tmp/op2 -o /dev/null -w '%{{http_code}}' {ui}/api/agents/nobody) = 404")
+    assert code("/tmp/anon", ui + "/api/agents").startswith("401") and code("/tmp/anon", ui + "/api/agents/capped").startswith("401")
+
     # Chat: only a chatable Agent (boss; dev is not) takes a Conversation. Its Chat Run resumes the Conversation's Pi session file,
     # which lives on the state volume and is the pool user's only while the Run lasts. The fake Pi (given `--session`) appends each
     # prompt to it and runs a message starting with "$ " as a shell command, so the Run's output shows the session and the Workspace.

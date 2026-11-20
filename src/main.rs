@@ -1,3 +1,4 @@
+mod agents;
 mod auth;
 mod conversations;
 mod provision;
@@ -36,6 +37,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     tokio::spawn(async move { axum::serve(ctl, ctl_app).await });
 
     let login = auth::Auth::from_env(pool.clone(), provision::gitea(&cfg)?);
+    let agents = agents::router(pool.clone(), cfg.clone());
     let chats = conversations::router(pool.clone(), cfg.clone(), supervisor.clone(), provision::gitea(&cfg)?.base.trim_end_matches("/api/v1").into());
     let api_pool = pool.clone();
     tokio::spawn(async move {
@@ -71,6 +73,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .fallback_service(ServeDir::new(&web).fallback(ServeFile::new(web.join("index.html"))))
         .with_state(api_pool)
         .merge(chats)
+        .merge(agents)
         .layer(from_fn_with_state(login.clone(), auth::require))
         .merge(auth::router(login))
         // Outermost, so the logout is covered too.
