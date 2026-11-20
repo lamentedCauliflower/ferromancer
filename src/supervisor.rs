@@ -62,14 +62,14 @@ pub struct Task {
     pub gitea: String,
     /// What started it: the Runnable's trigger kind.
     pub trigger: &'static str,
-    /// A ref to fetch and check out after the clone (a pull request's head: its branch, or `refs/pull/N/head` for an AGit one); the default branch when `None`.
+    /// A ref to fetch and check out after the clone (a pull request's `refs/pull/N/head`); the default branch when `None`.
     pub checkout: Option<String>,
 }
 
 /// Runs as the pool user in front of Pi. It reads the token from the first line of stdin, so the token is never in
 /// argv or a world-readable file, stores it for git, and clones the repo (at its default branch) into $HOME/<dir>,
 /// where Pi then starts. $1 is the Agent, $2 the clone URL, $3 the directory, $4 and $5 Gitea's scheme and host, $6 a ref to check out after the clone (or empty), detached;
-/// the rest is Pi's command. No `%` or `${}` in here: systemd expands those in the command line before sh sees it.
+/// the rest is Pi's command.
 /// ponytail: nixpkgs' `gt` is a USB gadget tool, not Gitea's, so only git is configured; add its login here once Gitea's `gt` is packaged.
 const SEED: &str = r#"set -e
 umask 077
@@ -80,7 +80,7 @@ git config --global user.name "$1"
 git config --global user.email "$1@bots.invalid"
 git clone -q "$2" "$3"
 cd "$3"
-[ -z "$6" ] || { git fetch -q origin "$6" && git checkout -q FETCH_HEAD; }
+[ -z "$6" ] || { git fetch -q origin -- "$6" && git checkout -q FETCH_HEAD; }
 shift 6
 exec "$@""#;
 

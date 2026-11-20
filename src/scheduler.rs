@@ -74,7 +74,6 @@ async fn snapshot(g: &Gitea, cfg: &Config) -> Result<(Vec<Issue>, Vec<Pull>)> {
                 url: p["html_url"].as_str().unwrap_or_default().into(),
                 created: p["created_at"].as_str().unwrap_or_default().into(),
                 draft: p["draft"].as_bool().unwrap_or(false),
-                head: p["head"]["ref"].as_str().ok_or("pull request without head")?.into(),
                 reviewers,
             });
         }
@@ -123,9 +122,11 @@ async fn start(g: &Gitea, db: &PgPool, supervisor: &Arc<Supervisor>, ws: Workspa
 async fn begin(g: &Gitea, db: &PgPool, supervisor: &Arc<Supervisor>, ws: Workspace, r: &Runnable<'_>) -> Result<(i64, String)> {
     let Runnable { repo, number, title, url, .. } = *r;
     let token: String = sqlx::query_scalar("select token from agent_tokens where agent = $1").bind(r.agent).fetch_one(db).await?;
-    let what = if r.head.is_some() { "pull request" } else { "issue" };
-    let at = r.head.map(|h| format!(" and checked out at its head ({h}, detached)")).unwrap_or_default();
+    // Only the number: a branch name is the pull request author's string, and Gitea keeps `refs/pull/N/head` for branch and AGit pull requests alike.
+    let head = (r.trigger == "review").then(|| format!("refs/pull/{number}/head"));
+    let what = if head.is_some() { "pull request" } else { "issue" };
+    let at = head.as_ref().map(|h| format!(" and checked out at its head ({h}, detached)")).unwrap_or_default();
     let prompt = format!("You were started by the {} trigger on {what} {repo}#{number}: {title}\n{url}\nYour repository is cloned in the current directory{at}.", r.trigger);
-    let task = Task { repo: repo.to_string(), issue: number, token: token.clone(), gitea: g.base.trim_end_matches("/api/v1").into(), trigger: r.trigger, checkout: r.head.map(Into::into) };
+    let task = Task { repo: repo.to_string(), issue: number, token: token.clone(), gitea: g.base.trim_end_matches("/api/v1").into(), trigger: r.trigger, checkout: head };
     Ok((supervisor.start_in(ws, r.agent, &prompt, Some(task)).await?, token))
 }

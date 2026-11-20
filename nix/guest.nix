@@ -94,6 +94,9 @@ let
           esac
           [ "$5" = -- ] || exit 64
           shift 5
+          # systemd expands `%` specifiers and `$` variables in a command line, so no argument may carry either unescaped.
+          args=("''${@//%/%%}")
+          args=("''${args[@]//\$/\$\$}")
           wipe="+${pkgs.findutils}/bin/find /home/$user -mindepth 1 -delete"
           exec systemd-run --system --quiet --pipe --wait --collect --unit="ferro-run-$id.service" \
             -p "User=$user" -p Delegate=yes -p "RuntimeDirectory=$user" -p "WorkingDirectory=/home/$user" \
@@ -101,7 +104,7 @@ let
             -p PrivateTmp=yes -p PrivateIPC=yes -p TemporaryFileSystem=/dev/shm:mode=1777 \
             -E "HOME=/home/$user" -E "XDG_RUNTIME_DIR=/run/$user" -E PATH=/run/wrappers/bin:/run/current-system/sw/bin \
             -E "PI_CODING_AGENT_DIR=/run/$user/pi-agent" -E PI_TELEMETRY=0 -E PI_OFFLINE=1 -E PI_SKIP_VERSION_CHECK=1 \
-            -- ${withBundle} "$bundle" ${runNs} "$@" ;;
+            -- ${withBundle} "$bundle" ${runNs} "''${args[@]}" ;;
         *) exit 64 ;;
       esac
     '';

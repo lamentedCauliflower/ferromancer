@@ -26,8 +26,6 @@ pub struct Pull {
     /// RFC 3339, for oldest-first ordering.
     pub created: String,
     pub draft: bool,
-    /// The ref the Workspace is seeded at: the head branch, or `refs/pull/N/head` for an AGit pull request.
-    pub head: String,
     /// Requested reviewers who have not reviewed yet: Gitea keeps listing one after an approval or a rejection.
     pub reviewers: Vec<String>,
 }
@@ -38,8 +36,6 @@ pub struct Runnable<'a> {
     pub number: i64,
     pub title: &'a str,
     pub url: &'a str,
-    /// The pull request's head ref; `None` for an issue.
-    pub head: Option<&'a str>,
     pub agent: &'a str,
     pub trigger: &'static str,
 }
@@ -59,7 +55,7 @@ pub fn runnable<'a>(
     for i in issues.iter().filter(|i| i.open && i.open_blockers == 0 && free(&i.repo, i.number)) {
         if let [agent] = i.assignees.as_slice() {
             if is_agent(agent) && !unhealthy.contains(agent) {
-                out.push((&i.created, Runnable { repo: &i.repo, number: i.number, title: &i.title, url: &i.url, head: None, agent, trigger: "issue" }));
+                out.push((&i.created, Runnable { repo: &i.repo, number: i.number, title: &i.title, url: &i.url, agent, trigger: "issue" }));
             }
         }
     }
@@ -67,7 +63,7 @@ pub fn runnable<'a>(
         let mut agents = p.reviewers.iter().filter(|a| is_reviewer(a));
         if let (Some(agent), None) = (agents.next(), agents.next()) {
             if !unhealthy.contains(agent) {
-                out.push((&p.created, Runnable { repo: &p.repo, number: p.number, title: &p.title, url: &p.url, head: Some(&p.head), agent, trigger: "review" }));
+                out.push((&p.created, Runnable { repo: &p.repo, number: p.number, title: &p.title, url: &p.url, agent, trigger: "review" }));
             }
         }
     }
@@ -84,7 +80,7 @@ mod tests {
     }
 
     fn pull(number: i64) -> Pull {
-        Pull { repo: "o/r".into(), number, title: "t".into(), url: "u".into(), created: format!("2026-01-0{number}T00:00:00Z"), draft: false, head: "feat".into(), reviewers: vec!["rev".into()] }
+        Pull { repo: "o/r".into(), number, title: "t".into(), url: "u".into(), created: format!("2026-01-0{number}T00:00:00Z"), draft: false, reviewers: vec!["rev".into()] }
     }
 
     fn numbers(issues: &[Issue], claims: &[(&str, i64)]) -> Vec<i64> {

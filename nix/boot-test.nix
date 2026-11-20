@@ -7,6 +7,7 @@ let
   review = ''
     echo "head=$(git rev-parse HEAD)"
     echo "file=$(cat pr.txt)"
+    [ -e pwned ] && echo pwned=yes || echo pwned=no
     api=http://127.0.0.1:3000/api/v1/repos/ferro/r5/pulls/2
     h="Authorization: token $tok"
     curl -sf -H "$h" -H 'Content-Type: application/json' $api/reviews -d '{"event":"APPROVED"}' >/dev/null
@@ -615,9 +616,12 @@ pkgs.testers.runNixOSTest {
     # Run starts on the pull request, in a Workspace checked out at its head, comments there, approves and merges.
     ferro.succeed(boss("/orgs/ferro/repos", '{"name":"r5","auto_init":true,"default_branch":"main"}', "POST") + " | grep -q 201")
     ferro.succeed(boss("/repos/ferro/r5/issues", '{"title":"ship it"}', "POST") + " | grep -q 201")
-    ferro.succeed(f"cd /tmp && git clone -q http://dev:$({tok.format('dev')})@127.0.0.1/gitea/ferro/r5.git r5 && cd r5 && git checkout -q -b feat && echo from-the-pr > pr.txt && git add pr.txt && {git} commit -qm feat && git push -q origin feat")
+    # The pull request's branch is named to hurt: a leading `-` (an option to git fetch, here one that runs a command, which would leave `pwned`),
+    # and `%` and `$` (which systemd expands in a command line). Only the pull request's number may reach the seed.
+    br = "--upload-pack=touch''${IFS}pwned-%h-%H-''${HOME}-$$"
+    ferro.succeed(f"cd /tmp && git clone -q http://dev:$({tok.format('dev')})@127.0.0.1/gitea/ferro/r5.git r5 && cd r5 && git checkout -q -b feat && echo from-the-pr > pr.txt && git add pr.txt && {git} commit -qm feat && git push -q origin 'HEAD:refs/heads/{br}'")
     head = ferro.succeed("git -C /tmp/r5 rev-parse HEAD").strip()
-    ferro.succeed(bot("dev", "/repos/ferro/r5/pulls", '{"head":"feat","base":"main","title":"ship","body":"Closes #1"}') + " | grep -q 201")  # number 2
+    ferro.succeed(bot("dev", "/repos/ferro/r5/pulls", json.dumps({"head": br, "base": "main", "title": "ship", "body": "Closes #1"})) + " | grep -q 201")  # number 2
     ferro.sleep(5)  # several sweeps: no reviewer is requested yet
     review_runs = "select count(*) from runs where repo = 'ferro/r5' and issue = 2 and trigger = 'review'"
     assert ferro.succeed(f"{psql} \"{review_runs}\"").strip() == "0"
@@ -631,7 +635,7 @@ pkgs.testers.runNixOSTest {
     session5 = ferro.succeed(f"cat /state/ferromancer/runs/{rid5}.jsonl")
     assert "started by the review trigger on pull request ferro/r5#2: ship" in session5 and "/ferro/r5/pulls/2" in session5, session5  # the item, the trigger and the link
     out = [e["result"]["content"][0]["text"] for e in map(json.loads, session5.splitlines()) if e["type"] == "tool_execution_end"]
-    assert out[5].splitlines()[1:] == ["branch=HEAD", f"head={head}", "file=from-the-pr", "merge=200"], out[5]  # the Workspace was at the head
+    assert out[5].splitlines()[1:] == ["branch=HEAD", f"head={head}", "file=from-the-pr", "pwned=no", "merge=200"], out[5]  # the Workspace was at the head
     comments = json.loads(ferro.succeed(f"curl -sf -u op:hunter2hunter2 {gitea}/repos/ferro/r5/issues/2/comments"))
     assert any(c["user"]["login"] == "rev" and f"Run started: [run {rid5}]({ui}/runs/{rid5}) (review for ship)" in c["body"] for c in comments), comments  # on the pull request
     ferro.sleep(5)  # the pull request is closed, and a second Run would have started during the first
@@ -759,6 +763,7 @@ pkgs.testers.runNixOSTest {
     helper = ferro.succeed(be + "sudo -n -l | grep -o '/nix/store/[^ ]*ferro-run$'").strip()
     sudo = be + "sudo -n " + helper
     ferro.succeed(sudo + " start 98 pool1 dev -- true")  # control: the helper does start a pool user's Run
+    ferro.succeed(sudo + " start 98 pool1 dev -- sh -c 'test \"$1\" = \"$2\"' sh '%h ''${HOME} $$ $1' '%h ''${HOME} $$ $1'")  # no specifier or variable is expanded in an argument
     for refused in ["start 98 root dev -- id", "start 98 gitea dev -- id", "start 98 \"\" dev -- id", "start 98 pool9 dev -- id", "start 98 pool1 dev id",
                     "start 98 pool1 ghost -- id", "start 98 pool1 /nix/store -- id", "start 98 pool1 -- id", "start evil pool1 dev -- id", "stop gitea", "stop 1.service", "restart 98"]:
         ferro.fail(sudo + " " + refused)

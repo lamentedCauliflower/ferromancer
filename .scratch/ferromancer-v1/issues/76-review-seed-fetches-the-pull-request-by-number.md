@@ -4,9 +4,9 @@
 
 **Blocked by:** 23 (Review trigger and reviewer merge (single reviewer))
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] The seed's checkout argument is built only from the PR number (`refs/pull/<N>/head`), for both branch and AGit PRs, and no string taken from Gitea reaches the Run's command line except values Ferromancer validated (repo name, Agent name)
-- [ ] `git fetch` is given `--` or an equivalent before the refspec
-- [ ] The reviewer's Workspace still has the PR head checked out, and the boot VM test's review flow still passes
-- [ ] A VM test opens a PR from a branch named with `%`, `$` and a leading `-` where Gitea allows it (or the nearest name Gitea accepts) and shows the review Run checks out the right commit with nothing expanded or run
+- [x] The seed's checkout argument is built only from the PR number (`refs/pull/<N>/head`), for both branch and AGit PRs, and no string taken from Gitea reaches the Run's command line except values Ferromancer validated (repo name, Agent name)
+- [x] `git fetch` is given `--` or an equivalent before the refspec
+- [x] The reviewer's Workspace still has the PR head checked out, and the boot VM test's review flow still passes
+- [x] A VM test opens a PR from a branch named with `%`, `$` and a leading `-` where Gitea allows it (or the nearest name Gitea accepts) and shows the review Run checks out the right commit with nothing expanded or run
