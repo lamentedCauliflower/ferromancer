@@ -10,3 +10,4 @@
 - [x] The failing Agent is recorded as unhealthy with a readable reason, and retried periodically
 - [x] When the cause is fixed, the Agent becomes healthy without a restart
 - [x] A VM test forces one Agent to fail, e.g. a username already taken by a non-Agent user, and asserts the rest are fine
+- [ ] Follow-up (found reviewing ticket 43): an Agent with no `agents_state` row yet reads as unhealthy on the Agent page but isn't in the scheduler's unavailable set; make the two agree (e.g. the scheduler treats a missing row as unavailable)

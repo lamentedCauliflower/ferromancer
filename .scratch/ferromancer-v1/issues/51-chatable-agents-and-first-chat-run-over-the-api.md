@@ -17,3 +17,7 @@
 - Pi 1.5.2: `--session <path>` opens that file, or creates a session at that path when it does not exist (docs/cli.md, docs/sessions.md; `dist/main.js` `createSessionManager`). A Chat Run drops `--no-session` and passes `--session /conversation/session.jsonl`; the file is `/state/ferromancer/conversations/<id>/session.jsonl`. Not run against the real Pi here, only the fake.
 - `ferro-run start <run> <user> <agent> chat <Conversation id> -- ...` binds only that directory (id checked as a number, path built in the helper) at `/conversation`, owned by the pool user for the Run only, and the Workspace home at `/workspace`, because Pi records its cwd in the session file and resumes in it and a later Run may get another pool user.
 - A Chat Run stays up between messages (messages to it queue and are prompted one after another) and ends after 15 minutes idle (fixed constant `CHAT_IDLE`; ticket 53 makes it configurable and tests it), or at once when its Pi exits. The next message starts a new Run that resumes the session file.
+
+### Real Pi resume check (2026-11-20, outside the VM)
+
+Pi 1.5.2 with DeepSeek (`deepseek-flash`), two separate `pi --mode rpc --session <file>` processes from different working directories: the first was told a code word, and the second, a fresh process on the same file, answered it correctly. The session file grew from 6 to 8 lines and never contained the provider key.
