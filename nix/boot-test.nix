@@ -13,8 +13,8 @@ let
     echo "file=$(cat pr.txt)"
     [ -e pwned ] && echo pwned=yes || echo pwned=no
     api=http://127.0.0.1:3000/api/v1/repos/$repo/pulls/2
-    # In rw the first review asks for changes (the branch has no fixed.txt yet, the Rework adds it); the next approves.
-    if [ "$repo" = ferro/rw ] && [ ! -e fixed.txt ]; then
+    # In rw the first review asks for changes (the branch has no fixed.txt yet, the Rework adds it); the next approves. In cap every review asks for changes.
+    if [ "$repo" = ferro/cap ] || { [ "$repo" = ferro/rw ] && [ ! -e fixed.txt ]; }; then
       curl -sf -H "$h" -H 'Content-Type: application/json' $api/reviews -d '{"event":"REQUEST_CHANGES","body":"add fixed.txt"}' >/dev/null && echo requested-changes
       exit 0
     fi
@@ -43,6 +43,11 @@ let
     fi
     if [ "$repo" = ferro/rw ]; then  # a Rework: the detached head gets the fix, pushed to the pull request's branch, and the reviewer is asked again
       echo fixed > fixed.txt && git add fixed.txt && git commit -qm fix && git push -q origin HEAD:feat \
+        && curl -sf -H "$h" -H 'Content-Type: application/json' http://127.0.0.1:3000/api/v1/repos/$repo/pulls/2/requested_reviewers -d '{"reviewers":["rev"]}' >/dev/null && echo reworked
+      exit 0
+    fi
+    if [ "$repo" = ferro/cap ]; then  # a Rework that changes nothing but the head, and asks the reviewer again
+      git commit -q --allow-empty -m again && git push -q origin HEAD:feat \
         && curl -sf -H "$h" -H 'Content-Type: application/json' http://127.0.0.1:3000/api/v1/repos/$repo/pulls/2/requested_reviewers -d '{"reviewers":["rev"]}' >/dev/null && echo reworked
       exit 0
     fi

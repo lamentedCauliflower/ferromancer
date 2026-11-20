@@ -1,7 +1,7 @@
 //! The sweep (ADR 0004): reads Gitea, asks the Runnable evaluator what may start, takes Claims and hands Runs to the supervisor.
 use crate::{
     provision::{gitea, Config, Gitea},
-    runnable::{self, Issue, Pull, Runnable},
+    runnable::{self, Issue, PastRun, Pull, Runnable, REWORK_CAP},
     supervisor::{Supervisor, Task, Workspace},
 };
 use reqwest::Method;
@@ -24,14 +24,19 @@ pub async fn sweep(cfg: &Config, db: &PgPool, supervisor: &Arc<Supervisor>, ui: 
     let claims: HashSet<(String, i64)> = sqlx::query_as("select repo, issue from claims").fetch_all(db).await?.into_iter().collect();
     let marks: HashMap<(String, i64, String), i64> = sqlx::query_as("select repo, issue, agent, seen from progress_marks")
         .fetch_all(db).await?.into_iter().map(|(repo, issue, agent, seen)| ((repo, issue, agent), seen)).collect();
-    let (last_runs, unavailable) = (last_runs(db).await?, unavailable(db).await?);
+    let (runs, unavailable) = (past_runs(db).await?, unavailable(db).await?);
     let (issues, pulls) = snapshot(&g, cfg, db).await?;
     for (repo, number) in runnable::escalations(&issues, &pulls, |a| cfg.has_agent(a)) {
         if let Err(e) = escalate(&g, repo, number, "multiple assignees not allowed: an item has one assignee, so that it is clear who owns it.").await {
             eprintln!("escalating {repo}#{number} failed: {e}");
         }
     }
-    for r in runnable::runnable(&issues, &pulls, |a| cfg.has_agent(a), |a| cfg.has_reviewer(a), |a| cfg.has_implementer(a), &last_runs, &marks, &claims, &unavailable) {
+    for (repo, number) in runnable::rework_capped(&pulls, |a| cfg.has_implementer(a), &runs, &claims) {
+        if let Err(e) = escalate(&g, repo, number, &format!("Rework cap reached ({REWORK_CAP} cycles): the reviewer and the implementer have not converged.")).await {
+            eprintln!("escalating {repo}#{number} failed: {e}");
+        }
+    }
+    for r in runnable::runnable(&issues, &pulls, |a| cfg.has_agent(a), |a| cfg.has_reviewer(a), |a| cfg.has_implementer(a), &runs, &marks, &claims, &unavailable) {
         // Before the Claim, so a Claim always has a Run behind it.
         // Idle Chat Runs end so that a later sweep finds a Workspace; Task Runs end by themselves.
         let Some(ws) = supervisor.try_workspace() else { supervisor.end_idle_chats(); break };
@@ -58,10 +63,11 @@ async fn unavailable(db: &PgPool) -> Result<HashSet<String>> {
     Ok(sqlx::query_scalar("select agent from agents_state where not healthy or paused_until > now()").fetch_all(db).await?.into_iter().collect())
 }
 
-/// When each Agent's latest Run on each item started, whole seconds like Gitea's review times. An interrupted Run (ticket 35) does not count: it was cut short, so a Rework it was started for is still owed.
-async fn last_runs(db: &PgPool) -> Result<HashMap<(String, i64, String), i64>> {
-    Ok(sqlx::query_as("select repo, issue, agent, floor(extract(epoch from max(started_at)))::bigint from runs where repo is not null and state <> 'interrupted' group by repo, issue, agent")
-        .fetch_all(db).await?.into_iter().map(|(repo, issue, agent, at)| ((repo, issue, agent), at)).collect())
+/// Every Task Run, for the evaluator's last Run and Rework count (`runnable::PastRun`).
+/// ponytail: the whole table each sweep, which is fine at a Ferro's volume; fold it in SQL when the table outgrows that.
+async fn past_runs(db: &PgPool) -> Result<Vec<PastRun>> {
+    Ok(sqlx::query_as("select repo, issue, agent, coalesce(trigger, ''), state, floor(extract(epoch from started_at))::bigint from runs where repo is not null")
+        .fetch_all(db).await?.into_iter().map(|(repo, number, agent, trigger, state, started)| PastRun { repo, number, agent, trigger, state, started }).collect())
 }
 
 /// A Task Run on `repo#number` has ended in a state that leaves a mark (`runnable::leaves_mark`; the caller checks): when the item is still Runnable for `agent`,
@@ -70,8 +76,8 @@ async fn last_runs(db: &PgPool) -> Result<HashMap<(String, i64, String), i64>> {
 /// ponytail: reads the item's whole repo; a failure leaves no mark (the caller logs it), so the item may run once more.
 pub async fn mark_progress(cfg: &Config, db: &PgPool, repo: &str, number: i64, agent: &str, pull: bool) -> Result<()> {
     let (issues, pulls) = repo_snapshot(&gitea(cfg)?, cfg, db, repo, !pull).await?;
-    let (last_runs, unavailable) = (last_runs(db).await?, unavailable(db).await?);
-    let runnable = runnable::runnable(&issues, &pulls, |a| cfg.has_agent(a), |a| cfg.has_reviewer(a), |a| cfg.has_implementer(a), &last_runs, &HashMap::new(), &HashSet::new(), &unavailable);
+    let (runs, unavailable) = (past_runs(db).await?, unavailable(db).await?);
+    let runnable = runnable::runnable(&issues, &pulls, |a| cfg.has_agent(a), |a| cfg.has_reviewer(a), |a| cfg.has_implementer(a), &runs, &HashMap::new(), &HashSet::new(), &unavailable);
     if let Some(r) = runnable.iter().find(|r| r.number == number && r.agent == agent) {
         sqlx::query("insert into progress_marks (agent, repo, issue, seen) values ($1, $2, $3, $4) on conflict (agent, repo, issue) do update set seen = $4")
             .bind(agent).bind(repo).bind(number).bind(r.seen).execute(db).await?;
@@ -86,6 +92,18 @@ pub async fn mark_progress(cfg: &Config, db: &PgPool, repo: &str, number: i64, a
 /// A merge closes the issue whatever branch the pull request targets (the `sweep` check merges one into a non-default branch to keep it so), so the base branch does not matter here.
 fn closing_pulls(timeline: &[Value]) -> usize {
     timeline.iter().filter(|c| c["type"] == "pull_ref" && c["ref_action"] == "closes" && (c["ref_issue"]["state"] == "open" || c["ref_issue"]["pull_request"]["merged"] == true)).count()
+}
+
+/// When the Operator last assigned someone to the item (`Pull::operator_assigned`): the newest timeline `assignees` event by them that adds an assignee,
+/// as Gitea's timestamp. Ferro's own Escalation is one, and so is the Operator handing the item back.
+fn operator_assigned<'a>(timeline: &'a [Value], operator: &str) -> Option<&'a str> {
+    let by_operator = |c: &&Value| c["type"] == "assignees" && c["user"]["login"] == operator && c["removed_assignee"] != true;
+    timeline.iter().filter(by_operator).max_by_key(|c| c["id"].as_i64()).and_then(|c| c["created_at"].as_str())
+}
+
+/// Seconds since the epoch of a Gitea timestamp.
+async fn epoch(db: &PgPool, at: &str) -> Result<i64> {
+    Ok(sqlx::query_scalar("select floor(extract(epoch from $1::timestamptz))::bigint").bind(at).fetch_one(db).await?)
 }
 
 /// (id, actor) of each timeline event. Ferro acts as the Operator's Gitea user, so what it does there is the Operator's change as far as this can tell;
@@ -150,8 +168,10 @@ async fn repo_snapshot(g: &Gitea, cfg: &Config, db: &PgPool, repo: &str, no_pull
         // so the position of a reviewer's latest review (the request, while pending) is the request order.
         let mut latest: HashMap<&str, (usize, &str)> = HashMap::new();
         let assignees: Vec<String> = p["assignees"].as_array().into_iter().flatten().filter_map(|a| Some(a["login"].as_str()?.to_string())).collect();
-        let (reviews, events) = if requested.is_empty() && !matches!(assignees.as_slice(), [a] if cfg.has_implementer(a)) { (vec![], vec![]) } else {
-            (pages(g, &format!("/repos/{repo}/pulls/{number}/reviews?")).await?, events(&pages(g, &format!("/repos/{repo}/issues/{number}/timeline?")).await?))
+        let (reviews, events, operator_assigned) = if requested.is_empty() && !matches!(assignees.as_slice(), [a] if cfg.has_implementer(a)) { (vec![], vec![], 0) } else {
+            let timeline = pages(g, &format!("/repos/{repo}/issues/{number}/timeline?")).await?;
+            let assigned = match operator_assigned(&timeline, &g.operator) { Some(at) => epoch(db, at).await?, None => 0 };
+            (pages(g, &format!("/repos/{repo}/pulls/{number}/reviews?")).await?, events(&timeline), assigned)
         };
         for (at, r) in reviews.iter().enumerate().filter(|(_, r)| r["dismissed"] != true) {
             if let (Some(user), Some(state @ ("APPROVED" | "REQUEST_CHANGES" | "REQUEST_REVIEW"))) = (r["user"]["login"].as_str(), r["state"].as_str()) {
@@ -164,7 +184,7 @@ async fn repo_snapshot(g: &Gitea, cfg: &Config, db: &PgPool, repo: &str, no_pull
         // Official reviews only (whitelisted reviewers, ticket 79); the latest one that approved or asked for changes decides.
         let decisive = reviews.iter().rfind(|r| r["official"] == true && r["dismissed"] != true && matches!(r["state"].as_str(), Some("APPROVED" | "REQUEST_CHANGES")));
         let changes_requested = match decisive.filter(|r| r["state"] == "REQUEST_CHANGES").and_then(|r| r["submitted_at"].as_str()) {
-            Some(at) => Some(sqlx::query_scalar("select floor(extract(epoch from $1::timestamptz))::bigint").bind(at).fetch_one(db).await?),
+            Some(at) => Some(epoch(db, at).await?),
             None => None,
         };
         pulls.push(Pull {
@@ -179,6 +199,7 @@ async fn repo_snapshot(g: &Gitea, cfg: &Config, db: &PgPool, repo: &str, no_pull
             branch: p["head"]["ref"].as_str().unwrap_or_default().into(),
             changes_requested,
             events,
+            operator_assigned,
         });
     }
     Ok((issues, pulls))
@@ -274,6 +295,15 @@ async fn begin(g: &Gitea, db: &PgPool, supervisor: &Arc<Supervisor>, ws: Workspa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn operator_assigned_is_the_latest_assignment_by_the_operator() {
+        let assign = |id: i64, by: &str, removed: bool, at: &str| json!({ "id": id, "type": "assignees", "user": { "login": by }, "removed_assignee": removed, "created_at": at });
+        let timeline = [assign(1, "dev", false, "t1"), assign(2, "op", false, "t2"), assign(3, "op", true, "t3"), json!({ "id": 4, "type": "comment", "user": { "login": "op" }, "created_at": "t4" })];
+        assert_eq!(operator_assigned(&timeline, "op"), Some("t2"), "not an Agent's assignment, a removal or a comment");
+        assert_eq!(operator_assigned(&timeline[..1], "op"), None);
+        assert_eq!(operator_assigned(&[timeline[1].clone(), assign(5, "op", false, "t5")], "op"), Some("t5"), "the newest");
+    }
 
     #[test]
     fn closing_pulls_counts_open_and_merged_ones() {
