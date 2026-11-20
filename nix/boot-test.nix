@@ -98,8 +98,11 @@ let
     };
     environment.systemPackages = [ pkgs.curl ];
   };
-  # `net` adds those two machines (and blocks the second from the Runs); `header` is Python that runs before the prelude.
-  mk = name: { net ? false, header ? (_: "") }: pkgs.testers.runNixOSTest {
+  # The `flow` check's fake Pi script: every Run plays the same one, which does what its Agent (git's user.name) would at this point.
+  flowScript = pkgs.writeText "fake-pi-flow.json" (builtins.toJSON [ [ { bash = "${py} ${./boot-test/flow-pi.py}"; } ] ]);
+  # `net` adds those two machines (and blocks the second from the Runs); `header` is Python that runs before the prelude;
+  # `only` keeps just those Agents; `pi` is the fake Pi script.
+  mk = name: { net ? false, header ? (_: ""), only ? null, pi ? script net }: pkgs.testers.runNixOSTest {
     name = "ferro-${name}";
     nodes = lib.optionalAttrs net {
       outside = webNode "hello-internet";
@@ -117,11 +120,11 @@ let
         ];
         ferromancer.maxConcurrentRuns = 2;
         ferromancer.chatIdleSeconds = 30; # long enough for the chat sections to finish a turn and send the next message in time
-        ferromancer.pi.command = [ "${pkgs.coreutils}/bin/env" "FAKE_PI_SCRIPT=${script net}" "${package}/bin/fake-pi" ];
+        ferromancer.pi.command = [ "${pkgs.coreutils}/bin/env" "FAKE_PI_SCRIPT=${pi}" "${package}/bin/fake-pi" ];
         ferromancer.operator = { username = "op"; email = "op@example.com"; passwordFile = "/run/host-secrets/op"; };
         # Every check has them all: a few exist to be unhealthy or capped (squat, nokey, badmodel, capped) or to be made so
         # (ghoul), which is harmless until a check does it.
-        ferromancer.agents = {
+        ferromancer.agents = lib.filterAttrs (n: _: only == null || lib.elem n only) {
           boss = { role = "owner"; description = "owns"; model = "anthropic/m"; chat.enable = true; };
           dev = { role = "implementer"; description = "builds"; model = "anthropic/m"; reportsTo = "boss"; thinking = "high"; prompt = "DEV-PROMPT"; tools.exclude = [ "bash" ];
             skills = [ { builtin = "ferro-placeholder"; } { inline = { name = "hi"; text = "---\nname: hi\ndescription: Say hi.\n---\nHi.\n"; }; } ]; };
@@ -179,4 +182,6 @@ in
   chat = mk "chat" { };
   # ask_operator questions, a Pi that ignores the abort, and Chat Runs not starving Task Runs.
   chat-questions = mk "chat-questions" { };
+  # The whole delivery flow, from a Ferro with one Agent per Role: PRD, blocked tickets, pull requests, reviews, merges, back to the planner.
+  flow = mk "flow" { only = [ "boss" "plan" "dev" "rev" ]; pi = flowScript; };
 }
