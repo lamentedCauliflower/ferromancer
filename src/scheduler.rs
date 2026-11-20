@@ -21,6 +21,11 @@ pub async fn sweep(cfg: &Config, db: &PgPool, supervisor: &Arc<Supervisor>, ui: 
     let marks: HashMap<(String, i64, String), i64> = sqlx::query_as("select repo, issue, agent, seen from progress_marks")
         .fetch_all(db).await?.into_iter().map(|(repo, issue, agent, seen)| ((repo, issue, agent), seen)).collect();
     let (last_runs, unavailable) = (last_runs(db).await?, unavailable(db).await?);
+    for (repo, number) in runnable::escalations(&issues, &pulls, |a| cfg.has_agent(a)) {
+        if let Err(e) = escalate(&g, repo, number, "multiple assignees not allowed: an item has one assignee, so that it is clear who owns it.").await {
+            eprintln!("escalating {repo}#{number} failed: {e}");
+        }
+    }
     for r in runnable::runnable(&issues, &pulls, |a| cfg.has_agent(a), |a| cfg.has_reviewer(a), |a| cfg.has_implementer(a), &last_runs, &marks, &claims, &unavailable) {
         // Before the Claim, so a Claim always has a Run behind it.
         // Idle Chat Runs end so that a later sweep finds a Workspace; Task Runs end by themselves.
@@ -29,6 +34,17 @@ pub async fn sweep(cfg: &Config, db: &PgPool, supervisor: &Arc<Supervisor>, ui: 
             eprintln!("starting a run for {}#{} failed: {e}", r.repo, r.number);
         }
     }
+    Ok(())
+}
+
+/// Escalation: hands `repo#number` (an issue or a pull request) to the Operator alone, then says why in one comment, both as the Operator's Gitea user.
+/// The reassignment goes first and is what stops a repeat: the item no longer qualifies, so a later sweep leaves it be, with no table of Escalations.
+/// A comment that then fails is only logged, never retried; the other order would post it again on every sweep for as long as the reassignment failed.
+/// The Operator's own change is no wake-up for an Agent: nobody else is assigned to the item, and when the Operator hands it to one Agent, that is a change by someone else.
+async fn escalate(g: &Gitea, repo: &str, number: i64, why: &str) -> Result<()> {
+    g.as_operator(Method::PATCH, &format!("/repos/{repo}/issues/{number}")).json(&json!({ "assignees": [g.operator] })).send().await?.error_for_status()?;
+    let body = format!("Escalation: {why} Assigned to {} alone; assign it to a single Agent to hand it back.", g.operator);
+    g.as_operator(Method::POST, &format!("/repos/{repo}/issues/{number}/comments")).json(&json!({ "body": body })).send().await?.error_for_status()?;
     Ok(())
 }
 

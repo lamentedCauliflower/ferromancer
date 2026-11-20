@@ -63,6 +63,18 @@ pub fn leaves_mark(state: &str) -> bool {
     matches!(state, "succeeded" | "failed" | "timed_out")
 }
 
+/// More than one assignee with an Agent among them breaks the single-assignee rule (ticket 28). Several humans are their own business.
+fn multi(assignees: &[String], is_agent: impl Fn(&str) -> bool) -> bool {
+    assignees.len() > 1 && assignees.iter().any(|a| is_agent(a))
+}
+
+/// What the Escalation action applies to (`repo`, number): an open issue or pull request with several assignees, one of them an Agent.
+/// Such an item is not Runnable, whatever else is pending on it. Handing it to the Operator alone (`scheduler::escalate`) ends the Escalation.
+pub fn escalations<'a>(issues: &'a [Issue], pulls: &'a [Pull], is_agent: impl Fn(&str) -> bool) -> Vec<(&'a str, i64)> {
+    let issues = issues.iter().filter(|i| i.open && multi(&i.assignees, &is_agent)).map(|i| (i.repo.as_str(), i.number));
+    issues.chain(pulls.iter().filter(|p| multi(&p.assignees, &is_agent)).map(|p| (p.repo.as_str(), p.number))).collect()
+}
+
 fn seen(events: &[(i64, String)]) -> i64 {
     events.iter().map(|e| e.0).max().unwrap_or(0)
 }
@@ -77,6 +89,7 @@ fn changed_by_others(marks: &HashMap<(String, i64, String), i64>, repo: &str, nu
 /// pull request whose first pending reviewer Agent (`Pull::reviewers` is in request order) is available and has no Claim; an open, non-draft pull request
 /// whose one assignee is an available implementer Agent with no Claim, when the latest official review requests changes and was submitted after that Agent's
 /// last Run on the pull request (`last_runs`: (repo, number, Agent) to when it started, seconds since the epoch), which goes before a review of it. Oldest first.
+/// An item with several assignees, one an Agent, starts nothing (see `escalations`).
 /// None of them starts for an Agent whose progress mark (`marks`, see `changed_by_others`) has not been passed by someone else.
 /// A Run on the pull request's issue does not count: it has another number, and began before the pull request existed.
 pub fn runnable<'a>(
@@ -99,7 +112,7 @@ pub fn runnable<'a>(
             }
         }
     }
-    for p in pulls.iter().filter(|p| !p.draft && free(&p.repo, p.number)) {
+    for p in pulls.iter().filter(|p| !p.draft && free(&p.repo, p.number) && !multi(&p.assignees, &is_agent)) {
         if let ([agent], Some(at)) = (p.assignees.as_slice(), p.changes_requested) {
             if is_implementer(agent) && !unavailable.contains(agent) && last_runs.get(&(p.repo.clone(), p.number, agent.clone())).is_none_or(|&run| at > run)
                 && changed_by_others(marks, &p.repo, p.number, agent, &p.events)
@@ -159,6 +172,26 @@ mod tests {
         assert_eq!(numbers(&with(|i| i.closing_pulls = 0), &[]), [1], "that pull request closed without merging: Runnable again");
         assert!(numbers(&[issue(1)], &[("o/r", 1)]).is_empty(), "Claimed");
         assert_eq!(numbers(&[issue(1)], &[("o/r", 2), ("x/r", 1)]), [1], "other items' Claims do not count");
+    }
+
+    #[test]
+    fn multiple_assignees_are_escalated_not_run() { // Agents here: dev, rev, rev2; `op` and `ann` are humans
+        let issues = |assignees: &[&str]| { let mut i = issue(1); i.assignees = assignees.iter().map(|a| a.to_string()).collect(); [i] };
+        let pulls = |assignees: &[&str]| { let mut p = pull(1); p.assignees = assignees.iter().map(|a| a.to_string()).collect(); [p] };
+        let is_agent = |a: &str| ["dev", "rev", "rev2"].contains(&a);
+        for assignees in [&["dev", "rev2"][..], &["dev", "ann"], &["dev", "op"]] {
+            assert!(numbers(&issues(assignees), &[]).is_empty(), "{assignees:?}: no Run");
+            assert_eq!(escalations(&issues(assignees), &[], is_agent), [("o/r", 1)], "{assignees:?}: an Escalation");
+            assert!(run(&[], &pulls(assignees), &[], &[]).is_empty(), "{assignees:?}: not even the pending review starts");
+            assert_eq!(escalations(&[], &pulls(assignees), is_agent), [("o/r", 1)], "{assignees:?}: a pull request too");
+        }
+        for assignees in [&["dev"][..], &["op"], &[], &["ann", "op"]] {
+            assert!(escalations(&issues(assignees), &pulls(assignees), is_agent).is_empty(), "{assignees:?}: none, or one, or no Agent among them");
+        }
+        assert_eq!(run(&[], &pulls(&["ann", "op"]), &[], &[]), [(1, "review")], "two humans do not hold a review back");
+        let mut closed = issue(1);
+        (closed.open, closed.assignees) = (false, vec!["dev".into(), "rev".into()]);
+        assert!(escalations(&[closed], &[], is_agent).is_empty(), "closed");
     }
 
     #[test]

@@ -188,3 +188,27 @@ ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from claims') = 0")
 ferro.sleep(7)  # three more: dev commented again, and that is not a change by someone else
 assert ferro.succeed(f"{psql} \"{quiet}\"").strip() == "2"
 ferro.succeed(boss("/repos/ferro/quiet/issues/1", '{"state":"closed"}', "PATCH") + " | grep -q 201")
+
+# Multiple-assignee Escalation: an issue and a pull request each assigned to two Agents start no Run. Ferromancer reassigns each to the Operator alone
+# and comments exactly once, however many sweeps go by. When the Operator then assigns the issue to one Agent, it is Runnable as usual.
+ferro.succeed(boss("/orgs/ferro/repos", '{"name":"multi","auto_init":true,"default_branch":"main"}', "POST") + " | grep -q 201")
+ferro.succeed(boss("/repos/ferro/multi/issues", '{"title":"too many","assignees":["dev","boss"]}', "POST") + " | grep -q 201")
+ferro.succeed(f"cd /tmp && git clone -q http://dev:$({tok.format('dev')})@127.0.0.1/gitea/ferro/multi.git multi && cd multi && git checkout -q -b feat && echo x > x.txt && git add x.txt && {git} commit -qm feat && git push -q origin feat")
+ferro.succeed(bot("dev", "/repos/ferro/multi/pulls", json.dumps({"head": "feat", "base": "main", "title": "too many too", "assignees": ["dev", "boss"]})) + " | grep -q 201")  # number 2
+for n in (1, 2):
+    ferro.wait_until_succeeds(f"curl -sf -u op:hunter2hunter2 {gitea}/repos/ferro/multi/issues/{n}/comments | grep -q 'multiple assignees not allowed'")
+ferro.sleep(7)  # three more sweeps go by: the repeat, if there were one, would be a second comment
+for n in (1, 2):
+    item = json.loads(ferro.succeed(f"curl -sf -u op:hunter2hunter2 {gitea}/repos/ferro/multi/issues/{n}"))
+    assert [a["login"] for a in item["assignees"]] == ["op"], item["assignees"]
+    comments = json.loads(ferro.succeed(f"curl -sf -u op:hunter2hunter2 {gitea}/repos/ferro/multi/issues/{n}/comments"))
+    assert [c["user"]["login"] for c in comments] == ["op"] and "multiple assignees not allowed" in comments[0]["body"], comments
+assert ferro.succeed(f"{psql} \"select count(*) from runs where repo = 'ferro/multi'\"").strip() == "0"
+ferro.succeed(boss("/repos/ferro/multi/pulls/2", '{"state":"closed"}', "PATCH") + " | grep -q 201")
+ferro.succeed(op + "/repos/ferro/multi/issues/1 -X PATCH -d '{\"assignees\":[\"dev\"]}'")
+multi = "select count(*) from runs where repo = 'ferro/multi' and issue = 1 and trigger = 'issue'"
+ferro.wait_until_succeeds(f"test $({psql} \"{multi}\") -ge 1")
+ferro.succeed(boss("/repos/ferro/multi/issues/1", '{"state":"closed"}', "PATCH") + " | grep -q 201")  # or it would start again
+ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from runs where ended_at is null') = 0")
+ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from claims') = 0")
+assert ferro.succeed(f"{psql} \"select count(*) from runs where repo = 'ferro/multi'\"").strip() == "1"

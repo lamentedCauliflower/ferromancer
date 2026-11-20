@@ -84,7 +84,8 @@ impl Config {
 pub struct Gitea {
     pub http: Client,
     pub base: String,
-    operator: String,
+    /// The Operator's Gitea user (admin): Ferromancer acts as it, and an Escalation assigns to it.
+    pub operator: String,
     password: String,
 }
 
