@@ -1,6 +1,6 @@
 # What every Run of the `flow` check does (nix/boot-test.nix plays this one script for every Agent): act through Gitea's API
 # as the Agent running it (git's user.name), choosing by the state of Gitea, since a script cannot tell which item it was started on.
-import json, os, re, subprocess, sys, time, urllib.error, urllib.request
+import json, os, re, subprocess, sys, time, urllib.error, urllib.request  # argv[1]: the to-spec skill, whose commands the owner runs
 
 sh = lambda *a: subprocess.check_output(a, text=True, stderr=subprocess.DEVNULL).strip()  # git push chatters on stderr
 who = sh("git", "config", "user.name")
@@ -30,8 +30,22 @@ blockers = lambda n: ok("GET", f"/issues/{n}/dependencies")
 block = lambda n, by: ok("POST", f"/issues/{n}/dependencies", {"owner": "ferro", "repo": repo.split("/")[1], "index": by})
 comment = lambda n, text: ok("POST", f"/issues/{n}/comments", {"body": text})
 
-if who == "boss":  # the idea, as the Operator filed it: turn it into a PRD for the planner, and close the idea
-    prd = ok("POST", "/issues", {"title": "PRD", "body": "Build it in two steps.", "assignees": ["plan"]})
+if who == "boss":  # the idea, as the Operator filed it: do what the to-spec skill says (its own command lines, run as they stand), then close the idea
+    blocks = re.findall(r"```sh\n(.*?)\n```", open(sys.argv[1]).read(), re.S)
+    # An agent runs the skill's blocks in order in one shell: the block that sets ORG, then the one that has the needle.
+    def skill(needle, **env):
+        p = subprocess.run(["bash", "-ec", "\n".join(next(b for b in blocks if n in b) for n in ["ORG=", needle])], env={**os.environ, **env}, capture_output=True, text=True)
+        assert p.returncode == 0, (needle, p.stdout, p.stderr)
+        return p.stdout.strip()
+    make = {"NAME": "spec-new", "DESC": "made by to-spec"}
+    skill("gt repo create", **make)
+    assert sh("gt", "repo", "view", "ferro/spec-new", "--json", "private", "--jq", ".private") == "true"
+    skill("gt repo create", **make)  # the repository exists now: the same line creates nothing and does not fail
+    prd = json.loads(skill("gt issue create", NAME=repo.split("/")[1], TITLE="PRD", PLANNER="plan"))
+    assert skill("gt issue view", NAME=repo.split("/")[1], N=str(prd["number"])) == "1"  # exactly one assignee
+    assert [a["login"] for a in ok("GET", f"/issues/{prd['number']}")["assignees"]] == ["plan"]
+    sh("git", "clone", "-q", f"{os.environ['GITEA_CLI_HOST']}/ferro/spec-new.git", os.path.expanduser("~/c"))  # as the skill clones the Config Mirror (`gt repo clone` refuses: Gitea's root URL is not the Run's loopback)
+    assert os.path.isdir(os.path.expanduser("~/c/.git"))
     idea = issue("idea")["number"]
     comment(idea, f"Filed the PRD as #{prd['number']}.")
     ok("PATCH", f"/issues/{idea}", {"state": "closed"})

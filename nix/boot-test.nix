@@ -116,7 +116,7 @@ let
     environment.systemPackages = [ pkgs.curl ];
   };
   # The `flow` check's fake Pi script: every Run plays the same one, which does what its Agent (git's user.name) would at this point.
-  flowScript = pkgs.writeText "fake-pi-flow.json" (builtins.toJSON [ [ { bash = "${py} ${./boot-test/flow-pi.py}"; } ] ]);
+  flowScript = pkgs.writeText "fake-pi-flow.json" (builtins.toJSON [ [ { bash = "${py} ${./boot-test/flow-pi.py} ${./skills/to-spec/SKILL.md}"; } ] ]);
   # The `containers` check's fake Pi script: every Run builds an image and brings a compose stack up (./boot-test/containers-pi.sh), waits while /run/hold exists, and answers once more.
   containersScript = pkgs.writeText "fake-pi-containers.json" (builtins.toJSON [ [
     { bash = "sh ${./boot-test/containers-pi.sh} ${pkgs.pkgsStatic.busybox}"; }

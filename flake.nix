@@ -107,8 +107,17 @@
             # GLOSSARY.md's "Avoid" terms (and bare "chat" and "memory") do not appear in the prompts.
             ! grep -nwiE 'instance|deployment|node|bot|worker|employee|permissions?|rank|session|job|heartbeat|thread|sandbox|container|home|lock|eligible|handoff|alert|ready|unblocked|admin|user|human|config repo|settings repo|knowledge base' ${./nix/prompts}/*.md
             ! grep -nwP 'chat|Chat(?! (Run|Memory))|(?<!Chat )[Mm]emory(?!`)' ${./nix/prompts}/*.md
+            # An owner's bundle has its Role's default skills (ticket 47), the other Roles none yet, and a skill says nothing of GitHub, local trackers or Claude Code.
+            test "$(ls ${b.boss}/skills)" = "$(printf '%s\n' domain-modeling grill-with-docs to-spec)"
+            test -z "$(ls ${b.plan}/skills)"
+            ! grep -rniE '\bgh\b|github|\.scratch|linear|sub-?agents?|skill tool|slash command|AskUserQuestion' ${./nix/skills}
             touch $out
           '';
+        # Every `gt` command the built-in skills show exists in the pinned gt, with those flags and JSON fields (ticket 47).
+        skills-gt = pkgs.runCommand "skills-gt" { nativeBuildInputs = [ (pkgs.callPackage ./nix/gitea-cli.nix { }) pkgs.python3 ]; } ''
+          python3 -I ${./nix/tests/skills-gt.py} ${./nix/skills}
+          touch $out
+        '';
         # A pinned GitHub, built-in and inline skill and a pinned npm and git extension all load in real Pi, offline.
         pi-packages = import ./nix/pi-packages-test.nix { inherit pkgs lib hostWith agent; };
         # The ask_operator and memory extensions in real Pi, offline, against a mock model: the tool is registered with `-e` (a Chat Run) and

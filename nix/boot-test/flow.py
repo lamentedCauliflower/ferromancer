@@ -34,4 +34,5 @@ assert float(sql("select extract(epoch from started_at) from runs where agent = 
 # What the Agents did, as the fake Pi printed it.
 out = lambda agent, n: tool_out(sql(f"select id from runs where agent = '{agent}' and issue = {n} order by started_at limit 1"))[0].strip()
 assert out("plan", 2) == "planned=#3,#4" and out("dev", 3) == "ticket=#3 pull=#5" and out("dev", 4) == "ticket=#4 pull=#6", (out("plan", 2), out("dev", 3), out("dev", 4))
+assert out("boss", 1) == "prd=#2"  # to-spec's own commands: a repository created, then the PRD filed assigned to the planner alone
 assert out("rev", 5) == "pull=#5 merge=200" and out("rev", 6) == "pull=#6 merge=200"

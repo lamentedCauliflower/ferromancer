@@ -27,6 +27,8 @@ let
       ln -s ${src} $out
     '';
   json = name: v: pkgs.writeText name (builtins.toJSON v);
+  # Each Role's default skills (ticket 47), ahead of the Agent's own `skills`; the planner, implementer and reviewer sets come with tickets 48 to 50.
+  roleSkills = { owner = [ "grill-with-docs" "to-spec" "domain-modeling" ]; planner = [ ]; implementer = [ ]; reviewer = [ ]; };
 in
 lib.mapAttrs (name: a:
   let
@@ -50,6 +52,6 @@ lib.mapAttrs (name: a:
     { name = "models.json"; path = json "models.json" { providers.${provider} = { apiKey = "$FERRO_API_KEY"; }
         // lib.filterAttrs (_: v: v != null) { inherit (p) baseUrl api; }
         // lib.optionalAttrs (p.api != null) { models = [{ id = model; reasoning = !(builtins.elem a.thinking [ null "off" ]); }]; }; }; }
-    { name = "skills"; path = pkgs.linkFarm "ferro-skills-${name}" (map skill a.skills); } # Pi discovers <agent dir>/skills/*/SKILL.md
+    { name = "skills"; path = pkgs.linkFarm "ferro-skills-${name}" (map skill (map (builtin: { inherit builtin; }) roleSkills.${a.role} ++ a.skills)); } # Pi discovers <agent dir>/skills/*/SKILL.md
     { name = "APPEND_SYSTEM.md"; path = pkgs.writeText "APPEND_SYSTEM.md" (prompt a + "\n"); }
   ]) agents
