@@ -223,6 +223,21 @@ for n in ["dev", "boss"]:
     ferro.fail(bot(n, mirror + "/pulls", '{"head":"main","base":"main","title":"t"}') + " | grep -q '^2'")
 ferro.succeed(bot("dev", mirror + "/issues", '{"title":"hire a planner","assignees":["op"]}') + " | grep -q 201")
 ferro.fail("journalctl -u ferromancer --no-pager | grep -q 'ferro/config'")  # the sweep reads the repo without a skip line
+# Tags: only the Operator may push or delete one, on a work repo and on the Config Mirror alike (Gitea has no admin bypass for
+# tags, so the rule names the Operator). The rule is made once and left alone by sweeps and restarts.
+tag_rules = lambda r: ferro.succeed(op + f"/repos/ferro/{r}/tag_protections")
+tag_writes = "journalctl -u gitea --no-pager | grep -cE 'completed (PATCH|PUT|DELETE) /api/v1/repos/ferro/(r1|config)/tag_protections' || true"
+for r, mine in [("r1", "/tmp/agit-dev"), ("config", "/tmp/cfg-dev")]:
+    ferro.wait_until_succeeds(op + f"/repos/ferro/{r}/tag_protections | grep -qF '\"name_pattern\":\"*\",\"whitelist_usernames\":[\"op\"],\"whitelist_teams\":[]'")
+    ferro.succeed(f"cd /tmp && rm -rf optag-{r} && git clone -q http://op:hunter2hunter2@127.0.0.1/gitea/ferro/{r}.git optag-{r} && cd optag-{r} && git tag v1 && git push origin v1")
+    ferro.succeed(op + f"/repos/ferro/{r}/tags | grep -q '\"name\":\"v1\"'")
+    ferro.fail(f"cd {mine} && git tag a1 && git push origin a1")  # an Agent cannot make a tag ...
+    ferro.fail(f"cd {mine} && git push origin :refs/tags/v1")  # ... nor delete one
+    ferro.fail(bot("dev", f"/repos/ferro/{r}/tags", '{"tag_name":"a2","target":"main"}') + " | grep -q '^2'")
+    ferro.fail(bot("dev", f"/repos/ferro/{r}/tags/v1") + " -X DELETE | grep -q '^2'")
+    ferro.fail(op + f"/repos/ferro/{r}/tags | grep -qE '\"name\":\"a[12]\"'")
+    ferro.succeed(op + f"/repos/ferro/{r}/tags | grep -q '\"name\":\"v1\"'")
+rules_before, tag_writes_before = [tag_rules(r) for r in ["r1", "config"]], ferro.succeed(tag_writes)
 # Edited behind Ferromancer's back (a changed file, a stray one), it is put back by one commit on the next start.
 trees = "journalctl -u gitea --no-pager | grep -c 'completed GET /api/v1/repos/ferro/config/git/trees'"
 sha = json.loads(ferro.succeed(op + f"{mirror}/contents/AGENTS.md?ref=main"))["sha"]
@@ -241,6 +256,7 @@ ferro.systemctl("restart ferromancer")
 ferro.wait_until_succeeds(f"test $({trees}) -gt {seen}")
 ferro.sleep(3)
 assert commits() == n_before + 1
+assert [tag_rules(r) for r in ["r1", "config"]] == rules_before and ferro.succeed(tag_writes) == tag_writes_before, "a sweep or restart rewrote a tag rule that was already right"
 
 # Secrets: the service reads its credentials (the Operator's password; provider keys go to Runs alone, so a missing
 # one does not stop it); a pool user can read neither the files nor the service's copies.

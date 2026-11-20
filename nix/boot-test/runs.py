@@ -84,7 +84,8 @@ ferro.wait_until_succeeds(f"{psql} \"select state || ':' || workspace_user from 
 # gt (ticket 89) is on the guest's PATH, offline, and in a Task Run it acts as the Run's Agent against Gitea on the Run's loopback
 # (GITEA_TOKEN and GITEA_CLI_HOST in the environment). The token is in the Run's environment and nowhere else: no file, no argv
 # (git's credential helper reads it from the environment too: the clone worked), no transcript.
-ferro.succeed("gt --version | grep -q 'gt version 2.0.0' && gt schema | grep -q '\"commands\"'")
+ferro.succeed("gt --version | grep -q 'gt version 2.0.0'")
+ferro.succeed("s=$(gt schema) && grep -q '\"commands\"' <<<\"$s\"")  # not `gt schema | grep -q`: grep -q quits early, gt gets SIGPIPE, and pipefail makes that 141
 ferro.succeed("touch /run/hold")
 ferro.succeed(boss("/orgs/ferro/repos", '{"name":"gtr","auto_init":true,"default_branch":"main"}') + " | grep -q 201")
 ferro.succeed(boss("/repos/ferro/gtr/issues", '{"title":"gt","assignees":["dev"]}') + " | grep -q 201")

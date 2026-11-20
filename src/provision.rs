@@ -150,14 +150,29 @@ async fn protect_repo(g: &Gitea, cfg: &Config, name: &str, rule: &Value) -> Resu
     let path = format!("{repo}/branch_protections");
     let path_rule = format!("{path}/{}", rule["rule_name"].as_str().unwrap_or("main"));
     let current = g.as_operator(Method::GET, &path_rule).send().await?;
-    let (method, url) = if current.status() == StatusCode::NOT_FOUND {
-        (Method::POST, path)
-    } else if differs(&current.error_for_status()?.json().await?, rule) {
-        (Method::PATCH, path_rule)
-    } else {
-        return Ok(());
+    let current = if current.status() == StatusCode::NOT_FOUND { None } else { Some(current.error_for_status()?.json().await?) };
+    converge(g, &path, &path_rule, current, rule).await?;
+    // Tag rules are found by pattern, and patched by id.
+    let path = format!("{repo}/tag_protections");
+    let tags: Vec<Value> = g.as_operator(Method::GET, &path).send().await?.error_for_status()?.json().await?;
+    let current = tags.into_iter().find(|t| t["name_pattern"] == "*");
+    let path_rule = format!("{path}/{}", current.as_ref().map_or(0, |t| t["id"].as_i64().unwrap_or(0)));
+    converge(g, &path, &path_rule, current, &tag_rule(&cfg.operator)).await
+}
+
+/// Only the Operator may push or delete a tag, so an Agent cannot fake a release. Gitea has no admin bypass for tags: the Operator is named.
+fn tag_rule(operator: &str) -> Value {
+    json!({ "name_pattern": "*", "whitelist_usernames": [operator], "whitelist_teams": [] })
+}
+
+/// Creates `rule` at `create` when there is no `current` one, and patches it at `patch` only when it differs.
+async fn converge(g: &Gitea, create: &str, patch: &str, current: Option<Value>, rule: &Value) -> Result<()> {
+    let (method, url) = match current {
+        None => (Method::POST, create),
+        Some(c) if differs(&c, rule) => (Method::PATCH, patch),
+        Some(_) => return Ok(()),
     };
-    g.as_operator(method, &url).json(rule).send().await?.error_for_status()?;
+    g.as_operator(method, url).json(rule).send().await?.error_for_status()?;
     Ok(())
 }
 
@@ -403,5 +418,16 @@ mod tests {
         assert!(differs(&json!({ "required_approvals": 2, "merge_whitelist_teams": ["role-reviewer"] }), &wanted));
         assert!(differs(&json!({ "required_approvals": 1, "merge_whitelist_teams": [] }), &wanted));
         assert!(differs(&json!({}), &wanted));
+    }
+
+    #[test]
+    fn a_tag_rule_differs_unless_only_the_operator_is_allowed() {
+        let rule = tag_rule("op");
+        let had = |users: Value, teams: Value, pattern: &str| json!({ "id": 3, "name_pattern": pattern, "whitelist_usernames": users, "whitelist_teams": teams, "updated_at": "x" });
+        assert!(!differs(&had(json!(["op"]), json!([]), "*"), &rule));
+        assert!(differs(&had(json!(["op", "dev"]), json!([]), "*"), &rule));
+        assert!(differs(&had(json!([]), json!([]), "*"), &rule));
+        assert!(differs(&had(json!(["op"]), json!(["role-owner"]), "*"), &rule));
+        assert_eq!(rule["name_pattern"], "*");
     }
 }
