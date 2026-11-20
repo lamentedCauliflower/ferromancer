@@ -9,3 +9,4 @@
 - [ ] A small sample project goes from chat to a merged, closed PRD without Operator intervention beyond the chat
 - [ ] Each Role stays within its permissions throughout
 - [ ] Findings and follow-up issues recorded
+- [ ] The real microVM boots with both volumes: `findmnt /state/workspaces` shows `workspaces.img`, not a directory on `state.img`, and a Run's Workspace lands there (ticket 87 verified this only in the NixOS test driver, not in microvm.nix) (found reviewing ticket 87)
