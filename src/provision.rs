@@ -31,11 +31,22 @@ struct Agent {
     model: String,
     /// USD per UTC day; none when null.
     daily_cost_cap: Option<f64>,
+    #[serde(default)]
+    chat: Chat,
+}
+
+#[derive(Deserialize, Default)]
+struct Chat {
+    enable: bool,
 }
 
 impl Config {
     pub fn has_agent(&self, name: &str) -> bool {
         self.agents.contains_key(name)
+    }
+
+    pub fn is_chatable(&self, name: &str) -> bool {
+        self.agents.get(name).is_some_and(|a| a.chat.enable)
     }
 
     pub fn has_reviewer(&self, name: &str) -> bool {

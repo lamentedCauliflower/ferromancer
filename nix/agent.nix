@@ -34,6 +34,11 @@ lib.types.submodule {
       default = 10;
       description = "USD the Agent's Runs may cost per UTC day. Crossing it stops the Run and pauses the Agent until the next UTC midnight (or the Operator unpauses it); null is no cap.";
     };
+    chat.enable = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Whether the Operator can chat with this Agent: only chatable Agents accept Conversations.";
+    };
     reportsTo = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = null;

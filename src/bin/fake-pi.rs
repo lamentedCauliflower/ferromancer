@@ -2,12 +2,14 @@
 //!
 //! `FAKE_PI_SCRIPT` names a JSON file: an array of runs, one consumed per prompt or follow-up,
 //! each an array of actions: `{"bash": "<shell command>"}` or `{"say": "<text>"}`.
+//! With `--session <file>` (a Chat Run) the script is ignored: each prompt is appended to that file, as Pi's session would be,
+//! and answered by running the text after `$ ` as a shell command (then saying "done"), or else by saying `you said: <text>`.
 //! Every assistant message reports fixed usage (15 tokens, cost 0.001).
 //! Builds its records by hand, not from `ferromancer::pi`, so the client is tested against it.
 
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{collections::VecDeque, future::Future, pin::Pin, process::Stdio};
+use std::{collections::VecDeque, future::Future, io::Write, pin::Pin, process::Stdio};
 use tokio::{io::{AsyncBufReadExt, BufReader}, process::Command};
 
 #[derive(Deserialize)]
@@ -78,6 +80,7 @@ async fn main() {
         .ok()
         .map(|p| serde_json::from_slice(&std::fs::read(p).expect("read FAKE_PI_SCRIPT")).expect("parse FAKE_PI_SCRIPT"))
         .unwrap_or_default();
+    let session = std::env::args().skip_while(|a| a != "--session").nth(1);
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let mut pending: VecDeque<String> = VecDeque::new(); // prompts and follow-ups not yet played
     let mut run: Option<Pin<Box<dyn Future<Output = ()>>>> = None;
@@ -87,7 +90,18 @@ async fn main() {
     loop {
         if run.is_none() {
             if let Some(message) = pending.pop_front() {
-                run = Some(Box::pin(play(message, script.pop_front().unwrap_or_default())));
+                let actions = match &session {
+                    Some(path) => {
+                        let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path).expect("open --session file");
+                        writeln!(file, "{}", json!({"type":"message","role":"user","content":message})).expect("write --session file");
+                        match message.strip_prefix("$ ") {
+                            Some(cmd) => vec![Action::Bash(cmd.into()), Action::Say("done".into())],
+                            None => vec![Action::Say(format!("you said: {message}"))],
+                        }
+                    }
+                    None => script.pop_front().unwrap_or_default(),
+                };
+                run = Some(Box::pin(play(message, actions)));
             } else if busy {
                 out(json!({"type":"agent_settled","aborted":aborted}));
                 (busy, aborted) = (false, false);

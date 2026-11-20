@@ -85,7 +85,7 @@ let
   # happens. Recipe proven in spike 02.
   runHelper = pkgs.writeShellApplication {
     name = "ferro-run";
-    runtimeInputs = [ pkgs.systemd ];
+    runtimeInputs = [ pkgs.systemd pkgs.coreutils ];
     text = ''
       # Sets bundle and keyfile for an Agent: the backend only ever names the Agent, never a path.
       pick() {
@@ -109,14 +109,29 @@ let
           user=$3 agent=$4
           case $user in ${lib.concatStringsSep "|" poolUsers}) ;; *) exit 64 ;; esac
           pick "$agent" || exit 64
-          [ "$5" = -- ] || exit 64
-          shift 5
+          shift 4
+          # A Chat Run (`chat <Conversation id>`) is given that Conversation's directory, nothing else of the state volume: the
+          # id is checked as a number, and the path is built here. Pi's session file lives in it, so it outlasts the Run's
+          # Workspace. The directory is the pool user's for the Run only (owner while it lasts, the backend's before and after).
+          # Pi's working directory is /workspace, the home under a name that is the same for every pool user: Pi records it in
+          # the session file and resumes in it, and the next Run may get another user.
+          where=(-p "WorkingDirectory=/home/$user")
+          if [ "''${1:-}" = chat ]; then
+            [[ ''${2:-} =~ ^[0-9]+$ ]] || exit 64
+            dir=/state/ferromancer/conversations/$2
+            install -d -m 0700 -o ferromancer -g ferromancer "$dir"
+            where=(-p WorkingDirectory=/workspace -p "BindPaths=$dir:/conversation /home/$user:/workspace"
+                   -p "ExecStartPre=+${pkgs.coreutils}/bin/chown -R $user $dir" -p "ExecStopPost=+${pkgs.coreutils}/bin/chown -R ferromancer:ferromancer $dir")
+            shift 2
+          fi
+          [ "''${1:-}" = -- ] || exit 64
+          shift
           # systemd expands `%` specifiers and `$` variables in a command line, so no argument may carry either unescaped.
           args=("''${@//%/%%}")
           args=("''${args[@]//\$/\$\$}")
           wipe="+${pkgs.findutils}/bin/find /home/$user -mindepth 1 -delete"
           exec systemd-run --system --quiet --pipe --wait --collect --unit="ferro-run-$id.service" \
-            -p "User=$user" -p Delegate=yes -p "RuntimeDirectory=$user" -p "WorkingDirectory=/home/$user" \
+            -p "User=$user" -p Delegate=yes -p "RuntimeDirectory=$user" "''${where[@]}" \
             -p "ExecStartPre=$wipe" -p "ExecStopPost=$wipe" \
             -p "LoadCredential=provider-key:$keyfile" \
             -p PrivateTmp=yes -p PrivateIPC=yes -p TemporaryFileSystem=/dev/shm:mode=1777 \
@@ -259,6 +274,7 @@ in
     systemd.tmpfiles.rules = [
       "d /state/postgres 0700 postgres postgres -"
       "d /state/ferromancer 0700 ferromancer ferromancer -"
+      "d /state/ferromancer/conversations 0700 ferromancer ferromancer -" # Chat Runs' session files, one directory per Conversation
       "d /state/ferromancer-oauth 2750 gitea ferromancer -" # written by bootstrap, read by the backend
     ];
 

@@ -72,3 +72,22 @@ async fn rejected_command_is_an_error() {
     let err = timeout(Duration::from_secs(20), pi.settled(|_| {})).await.expect("in time").unwrap_err();
     assert!(err.to_string().contains("pi rejected prompt"), "{err}");
 }
+
+#[tokio::test]
+async fn session_flag_keeps_prompts_in_the_file_and_replies_to_them() {
+    let session = std::env::temp_dir().join(format!("fake-pi-{}-chat.jsonl", std::process::id()));
+    std::fs::write(&session, "{\"earlier\":1}\n").unwrap();
+    let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_fake-pi"));
+    cmd.args(["--mode", "rpc", "--session"]).arg(&session);
+    let mut pi = Client::spawn(cmd).unwrap();
+    pi.prompt("hi").await.unwrap();
+    let mut lines = vec![];
+    timeout(Duration::from_secs(20), pi.settled(|l| lines.push(l.to_string()))).await.expect("settled in time").unwrap();
+    assert!(lines.iter().any(|l| l.contains("you said: hi")));
+    pi.prompt("$ echo ran").await.unwrap();
+    lines.clear();
+    timeout(Duration::from_secs(20), pi.settled(|l| lines.push(l.to_string()))).await.expect("settled in time").unwrap();
+    assert!(lines.iter().any(|l| l.contains("ran\\n")), "the shell command ran");
+    let file = std::fs::read_to_string(&session).unwrap();
+    assert_eq!(file.lines().count(), 3, "the earlier line, then both prompts: {file}");
+}

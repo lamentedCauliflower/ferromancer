@@ -106,7 +106,7 @@ pkgs.testers.runNixOSTest {
     ferromancer.pi.command = [ "${pkgs.coreutils}/bin/env" "FAKE_PI_SCRIPT=${script}" "${package}/bin/fake-pi" ];
     ferromancer.operator = { username = "op"; email = "op@example.com"; passwordFile = "/run/host-secrets/op"; };
     ferromancer.agents = {
-      boss = { role = "owner"; description = "owns"; model = "anthropic/m"; };
+      boss = { role = "owner"; description = "owns"; model = "anthropic/m"; chat.enable = true; };
       dev = { role = "implementer"; description = "builds"; model = "anthropic/m"; reportsTo = "boss"; thinking = "high"; prompt = "DEV-PROMPT"; tools.exclude = [ "bash" ]; };
       rev = { role = "reviewer"; description = "reviews"; model = "other/m"; reportsTo = "boss"; prompt = "REV-PROMPT"; };
       rev2 = { role = "reviewer"; description = "reviews before rev"; model = "other/m"; reportsTo = "boss"; };
@@ -132,6 +132,7 @@ pkgs.testers.runNixOSTest {
   };
   testScript = { nodes, ... }: ''
     import json
+    import shlex
 
     prompts = ${builtins.toJSON (lib.genAttrs [ "base" "owner" "planner" "implementer" "reviewer" ] (n: builtins.readFile ./prompts/${n}.md))}
 
@@ -156,7 +157,7 @@ pkgs.testers.runNixOSTest {
     ferro.succeed("test $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1/) = 303")  # served, but behind the login
     count = "sudo -u ferromancer psql -d ferromancer -Atc 'select count(*), max(installed_on) from _sqlx_migrations'"
     before = ferro.succeed(count)
-    assert before.startswith("10|"), before  # 0001 to 0010
+    assert before.startswith("11|"), before  # 0001 to 0011
     ferro.systemctl("restart ferromancer")
     ferro.wait_for_open_port(8080)
     assert ferro.succeed(count) == before
@@ -856,6 +857,68 @@ pkgs.testers.runNixOSTest {
     ferro.succeed(bot("boss", f"/repos/ferro/r1/issues/{n}", '{"state":"closed"}') + " -X PATCH | grep -q 201")
     ferro.succeed("rm /run/hold")
 
+    # Chat: only a chatable Agent (boss; dev is not) takes a Conversation. Its Chat Run resumes the Conversation's Pi session file,
+    # which lives on the state volume and is the pool user's only while the Run lasts. The fake Pi (given `--session`) appends each
+    # prompt to it and runs a message starting with "$ " as a shell command, so the Run's output shows the session and the Workspace.
+    def chat_post(path, body):
+        out = ferro.succeed(f"curl -s -b /tmp/op2 -H 'Origin: {ui}' -H 'Content-Type: application/json' -w '\\n%{{http_code}}' {ui}{path} -d {shlex.quote(json.dumps(body))}")
+        text, status = out.rsplit("\n", 1)
+        return int(status), (json.loads(text) if text.startswith("{") else text)
+    tool_out = lambda run: [e["result"]["content"][0]["text"] for e in map(json.loads, ferro.succeed(f"cat /state/ferromancer/runs/{run}.jsonl").splitlines()) if e["type"] == "tool_execution_end"]
+    assert chat_post("/api/conversations", {"agent": "dev"})[0] == 422
+    assert chat_post("/api/conversations", {"agent": "nobody"})[0] == 404
+    assert chat_post("/api/conversations/1/messages", {"text": "x"})[0] == 404
+    ferro.succeed(f"{psql} 'select count(*) from conversations' | grep -qx 0")
+    ferro.succeed(f"test $(curl -s -b /tmp/op2 -o /dev/null -w '%{{http_code}}' -H 'Content-Type: application/json' {ui}/api/conversations -d '{{\"agent\":\"boss\"}}') = 403")  # no Origin: CSRF
+    status, conv = chat_post("/api/conversations", {"agent": "boss"})
+    cid = conv["id"]
+    assert status == 201 and conv == {"id": cid, "agent": "boss"}, conv
+    cdir = f"/state/ferromancer/conversations/{cid}"
+    ask = lambda c, text: chat_post(f"/api/conversations/{c}/messages", {"text": text})
+    status, m1 = ask(cid, "hello")
+    run1 = m1["run"]
+    assert status == 200 and m1["reply"] == "you said: hello", m1
+    ws1 = ferro.succeed(f"{psql} \"select state || ',' || trigger || ',' || conversation || ',' || agent from runs where id = {run1}\"").strip().split(",")
+    assert ws1 == ["running", "chat", str(cid), "boss"], ws1
+    user1 = ferro.succeed(f"{psql} \"select workspace_user from runs where id = {run1}\"").strip()
+    ferro.succeed(f"test $(wc -l < {cdir}/session.jsonl) = 1")
+    assert ferro.succeed(f"stat -c %U {cdir} {cdir}/session.jsonl").split() == [user1, user1]  # the Run's user owns it while it lasts
+    # A second message goes to the same Run and continues the same session file; the Workspace is at a fixed path.
+    status, m2 = ask(cid, "$ echo lines=$(wc -l < /conversation/session.jsonl) cwd=$PWD; touch ~/leftover")
+    assert status == 200 and m2["run"] == run1 and m2["reply"] == "done", m2
+    assert tool_out(run1)[-1] == "lines=2 cwd=/workspace\n", tool_out(run1)
+    # It acts in Gitea as the Agent: a boss (an owner) creates a repo in the org.
+    gitea_cmd = r"""h="Authorization: token $(sed 's|^[^:]*://[^:]*:\([^@]*\)@.*|\1|' ~/.git-credentials)"; curl -s -H "$h" http://127.0.0.1:3000/api/v1/user | grep -o '"login":"[a-z]*"'; curl -s -o /dev/null -w "repo=%{http_code}" -H "$h" -H "Content-Type: application/json" http://127.0.0.1:3000/api/v1/orgs/ferro/repos -d '{"name":"chatrepo"}'"""
+    assert ask(cid, "$ " + gitea_cmd)[0] == 200
+    out = tool_out(run1)[-1]
+    assert '"login":"boss"' in out and out.endswith("repo=201"), out
+    ferro.succeed(f"curl -sf -u op:hunter2hunter2 {gitea}/repos/ferro/chatrepo")
+    # No other pool user, and not the Run's own user outside its unit, can read the directory.
+    other = ({"pool1", "pool2"} - {user1}).pop()
+    ferro.fail(f"sudo -u {other} cat {cdir}/session.jsonl")
+    ferro.fail(f"sudo -u {user1} cat {cdir}/session.jsonl")
+    ferro.fail(f"sudo -u {other} ls /state/ferromancer/conversations")
+    # A Run of another Conversation, at the same time, sees only its own directory.
+    cid2 = chat_post("/api/conversations", {"agent": "boss"})[1]["id"]
+    status, m = ask(cid2, f"$ echo lines=$(wc -l < /conversation/session.jsonl); cat {cdir}/session.jsonl 2>&1; ls /state/ferromancer 2>&1; ls /conversation")
+    out = tool_out(m["run"])[-1]
+    assert status == 200 and m["run"] != run1 and "lines=1\n" in out and out.count("Permission denied") == 2 and out.endswith("session.jsonl\n") and "hello" not in out, out
+    assert ferro.succeed(f"{psql} \"select workspace_user from runs where id = {m['run']}\"").strip() == other
+    # The Run ends (its unit is stopped here, as the idle timeout would): the directory goes back to the backend, and the next
+    # message starts a new Run in a fresh Workspace that resumes the same session file.
+    ferro.succeed(f"systemctl stop ferro-run-{run1}.service")
+    ferro.wait_until_succeeds(f"{psql} \"select state from runs where id = {run1}\" | grep -qx failed")
+    assert ferro.succeed(f"stat -c %U {cdir} {cdir}/session.jsonl").split() == ["ferromancer"] * 2
+    status, m4 = ask(cid, "$ echo lines=$(wc -l < /conversation/session.jsonl) cwd=$PWD $([ -e ~/leftover ] && echo leftover || echo clean)")
+    assert status == 200 and m4["run"] != run1, m4
+    assert tool_out(m4["run"])[-1] == "lines=4 cwd=/workspace clean\n", tool_out(m4["run"])
+    for r in (m4["run"], m["run"]):
+        ferro.succeed(f"systemctl stop ferro-run-{r}.service")
+    ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from runs where ended_at is null') = 0")
+    ferro.wait_until_fails("pgrep fake-pi")
+    ferro.succeed(f"{psql} 'select count(*) from runs where conversation is not null' | grep -qx 3")
+    ferro.succeed(f"{psql} 'select count(*) from claims' | grep -qx 0")
+
     # The backend's user has no systemd rights of its own: not as root, another system user or no user, not under
     # another unit name, and it cannot touch gitea, postgresql or nginx. Its one way in is the ferro-run helper.
     be = "sudo -u ferromancer "
@@ -875,7 +938,7 @@ pkgs.testers.runNixOSTest {
     ferro.succeed(sudo + " start 98 pool1 dev -- true")  # control: the helper does start a pool user's Run
     ferro.succeed(sudo + " start 98 pool1 dev -- sh -c 'test \"$1\" = \"$2\"' sh '%h ''${HOME} $$ $1' '%h ''${HOME} $$ $1'")  # no specifier or variable is expanded in an argument
     for refused in ["start 98 root dev -- id", "start 98 gitea dev -- id", "start 98 \"\" dev -- id", "start 98 pool9 dev -- id", "start 98 pool1 dev id",
-                    "start 98 pool1 ghost -- id", "start 98 pool1 /nix/store -- id", "start 98 pool1 -- id", "start evil pool1 dev -- id", "stop gitea", "stop 1.service", "restart 98"]:
+                    "start 98 pool1 ghost -- id", "start 98 pool1 dev chat -- id", "start 98 pool1 dev chat x -- id", "start 98 pool1 dev chat ../1 -- id", "start 98 pool1 dev chat 1 id", "start 98 pool1 /nix/store -- id", "start 98 pool1 -- id", "start evil pool1 dev -- id", "stop gitea", "stop 1.service", "restart 98"]:
         ferro.fail(sudo + " " + refused)
     ferro.fail(be + "sudo -n /run/current-system/sw/bin/id")  # no other root command
     ferro.fail("sudo -u pool1 sudo -n " + helper + " start 98 pool1 -- true")  # nor may a Workspace use it
