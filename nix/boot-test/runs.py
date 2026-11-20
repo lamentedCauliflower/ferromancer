@@ -1,0 +1,151 @@
+# Runs: the backend starts the fake Pi as a transient unit under a pool user, in a home that is empty at start
+# and wiped at the end; the Run row records the lifecycle and the events land in a session file.
+up()
+ferro.succeed("test $(" + start("ghost").replace("curl -sf", "curl -s -o /dev/null -w '%{http_code}'") + ") = 404")
+ferro.fail(f"sudo -u pool1 curl -sf {sock} -d '{{}}'")  # a Workspace cannot reach the socket
+ferro.succeed("touch /home/pool1/stale /home/pool2/stale")  # left over: must be gone when the Run starts
+ferro.succeed(f"({start('dev')} & {start('rev')} & wait)")
+ferro.wait_until_succeeds(f"test $({psql} \"select count(*) from runs where state='running'\") = 2")
+ferro.wait_until_succeeds("pgrep -u pool1 fake-pi && pgrep -u pool2 fake-pi")  # two Runs, two users, same time (the row says running once the prompt is queued, slightly before the unit is up)
+# Only a Chat Run's Pi is started with the ask_operator extension (`-e`, in the chat-questions check): these are Task Runs, which have no such tool.
+assert all(argv(u).strip().endswith("fake-pi") and " -e " not in argv(u) and "ask-operator" not in argv(u) for u in ["pool1", "pool2"]), argv("pool1")
+ferro.wait_until_succeeds(f"test $({psql} \"select count(*) from runs where state='succeeded'\") = 2")
+users = set()
+for row in ferro.succeed(f"{psql} 'select id, workspace_user, exit_reason, ended_at >= started_at, agent from runs order by id'").splitlines():
+    rid, user, reason, ordered, agent = row.split("|")
+    assert (reason, ordered) == ("settled", "t"), row
+    events = [json.loads(l) for l in ferro.succeed(f"cat /state/ferromancer/runs/{rid}.jsonl").splitlines()]
+    out = [e["result"]["content"][0]["text"] for e in events if e["type"] == "tool_execution_end"]
+    assert out[0].strip() == "root", out  # uid 0 in its own user namespace, which is the pool user outside (pgrep -u below)
+    assert out[1].strip() == "0", out  # home empty at start
+    assert "Permission denied" in out[3], out  # the other Run's home is unreadable
+    assert out[4].strip() == f"/run/{user}", out
+    assert events[-1]["type"] == "agent_settled"
+    assert out[6].splitlines() == [f"own={user}", "internet=hello-internet", "gitea=200"], out  # same port in both Runs, outbound, Gitea on its own loopback
+    assert out[9].strip() == "tmp=1 vartmp=1 shm=1 ipc=1", out  # only its own leftovers, none of the other Run's or an earlier one's
+    # Each Run was pointed at its own Agent's bundle, a writable copy of it, with telemetry and update checks off.
+    head, writable, settings, *prompt = out[10].splitlines()
+    assert head == f"dir=/run/{user}/pi-agent telemetry=0 offline=1 skip=1" and writable == "writable", out[10]
+    settings = json.loads(settings)
+    keys = {"dev": ("anthropic", "sk-test"), "rev": ("other", "sk-other")}
+    assert (settings["defaultProvider"], settings["defaultModel"], settings["enableInstallTelemetry"]) == (keys[agent][0], "m", False), settings
+    assert out[11].strip() == f"key={keys[agent][1]}", out[11]  # its own Agent's provider key, as Pi's models.json names it
+    assert out[12].splitlines() == (["ferro-placeholder", "hi", "---", "name: hi", "description: Say hi.", "---", "Hi."] if agent == "dev" else []), out[12]  # the Agent's own skills, none for the other
+    role = {"dev": "implementer", "rev": "reviewer"}[agent]
+    assert "\n".join(prompt) == "\n\n".join([prompts["base"].strip(), prompts[role].strip(), agent.upper() + "-PROMPT"]), prompt  # base, then Role, then the Agent's own
+    assert (settings.get("defaultThinkingLevel"), settings.get("defaultTools")) == (("high", ["-bash"]) if agent == "dev" else (None, None)), settings
+    users.add(user)
+assert users == {"pool1", "pool2"}, users
+for u in ["pool1", "pool2"]:
+    ferro.succeed(f"test -z \"$(ls -A /home/{u})\" && test ! -e /run/{u}")  # wiped at the end
+# A Pi that dies mid-Run fails the Run and still releases and wipes its Workspace.
+ferro.succeed(start("dev"))
+ferro.wait_until_succeeds(f"test $({psql} \"select count(*) from runs where state='running'\") = 1")
+ferro.wait_until_succeeds("pkill -KILL fake-pi")
+ferro.wait_until_succeeds(f"{psql} \"select state || ': ' || exit_reason from runs where id = 3\" | grep -qx 'failed: pi exited before settling'")
+for u in ["pool1", "pool2"]:
+    ferro.succeed(f"test -z \"$(ls -A /home/{u})\" && test ! -e /run/{u}")
+ferro.wait_until_fails("pgrep passt")  # pasta went with the unit
+# Stopping the unit takes pasta with it too.
+ferro.succeed("touch /run/hold")  # keeps the Run alive
+ferro.succeed(start("dev"))
+ferro.wait_until_succeeds("pgrep passt && pgrep fake-pi")
+ferro.succeed("systemctl stop $(systemctl list-units --plain --no-legend 'ferro-run-*' | cut -d' ' -f1)")
+ferro.wait_until_succeeds(f"{psql} \"select state from runs where id = 4\" | grep -qx failed")
+ferro.succeed("rm /run/hold")
+ferro.wait_until_fails("pgrep passt")
+
+# The backend's user has no systemd rights of its own: not as root, another system user or no user, not under
+# another unit name, and it cannot touch gitea, postgresql or nginx. Its one way in is the ferro-run helper.
+be = "sudo -u ferromancer "
+ferro.fail(be + "systemd-run --system --unit=ferro-run-98 -p User=root true")
+ferro.fail(be + "systemd-run --system --unit=ferro-run-98 -p User=gitea true")
+ferro.fail(be + "systemd-run --system --unit=ferro-run-98 true")
+ferro.fail(be + "systemd-run --system --unit=evil -p User=pool1 true")
+for u in ["gitea", "postgresql", "nginx"]:
+    for verb in ["stop", "restart", "reload"]:
+        ferro.fail(be + f"systemctl {verb} {u}")
+    ferro.fail(be + f"systemctl set-property {u} CPUWeight=1")
+    ferro.succeed(f"systemctl is-active {u}")
+ferro.fail(be + "systemctl start ferro-run-98.service")
+ferro.fail(be + "systemctl kill ferromancer")
+helper = ferro.succeed(be + "sudo -n -l | grep -o '/nix/store/[^ ]*ferro-run$'").strip()
+sudo = be + "sudo -n " + helper
+ferro.succeed(sudo + " start 98 pool1 dev -- true")  # control: the helper does start a pool user's Run
+ferro.succeed(sudo + " start 98 pool1 dev -- sh -c 'test \"$1\" = \"$2\"' sh '%h ${HOME} $$ $1' '%h ${HOME} $$ $1'")  # no specifier or variable is expanded in an argument
+for refused in ["start 98 root dev -- id", "start 98 gitea dev -- id", "start 98 \"\" dev -- id", "start 98 pool9 dev -- id", "start 98 pool1 dev id",
+                "start 98 pool1 ghost -- id", "start 98 pool1 dev chat -- id", "start 98 pool1 dev chat x -- id", "start 98 pool1 dev chat ../1 -- id", "start 98 pool1 dev chat 1 id", "start 98 pool1 /nix/store -- id", "start 98 pool1 -- id", "start evil pool1 dev -- id", "stop gitea", "stop 1.service", "restart 98"]:
+    ferro.fail(sudo + " " + refused)
+ferro.fail(be + "sudo -n /run/current-system/sw/bin/id")  # no other root command
+ferro.fail("sudo -u pool1 sudo -n " + helper + " start 98 pool1 -- true")  # nor may a Workspace use it
+
+# Two held Runs fill the pool.
+ferro.succeed("touch /run/hold")
+ferro.succeed(f"({start('dev')} & {start('rev')} & wait)")
+ferro.wait_until_succeeds(f"test $({psql} \"select count(*) from runs where state='running'\") = 2")
+# Each held Run is in a namespace of its own, which only its own listeners, outbound traffic and the Gitea forward cross.
+# Probe from inside each one (nsenter into the fake Pi's namespaces). curl exits 0 on any HTTP answer, 7 on a refusal.
+in_ns = lambda u, cmd: f"nsenter -t $(pgrep -u {u} fake-pi) -U -n --preserve-credentials -- {cmd}"
+probe = lambda u, host, port: in_ns(u, f"curl -s -m 3 -o /dev/null http://{host}:{port}/")
+for u in ["pool1", "pool2"]:
+    ferro.wait_until_succeeds(in_ns(u, f"curl -sf -m 3 http://127.0.0.1:400{u[-1]}/who"))  # bound its two ports
+addrs = ferro.succeed("ip -4 -o addr show | awk '{print $4}' | cut -d/ -f1").split()  # 127.0.0.1 and every guest address
+gw = ferro.succeed(in_ns("pool1", "ip -4 route show default")).split()[2]
+# Everything a Run can reach, by loopback, the gateway or any guest address, across the guest's own services (nginx,
+# the backend, Postgres, Gitea) and every Run's ports. Only its own listeners, and Gitea on the loopback forward, answer.
+for u in ["pool1", "pool2"]:
+    own = ferro.succeed(in_ns(u, "ip -4 -o addr show scope global")).split()[3].split("/")[0]  # pasta copies a guest address in
+    reached = {(h, p) for h in ["127.0.0.1", gw, fakehost_ip, outside_ip] + addrs for p in [80, 8000, 8080, 5432, 3000, 4000, 4001, 4002]
+               if ferro.execute(probe(u, h, p))[0] == 0}
+    mine = 4000 + int(u[-1])
+    # Only the outside node's 8000 answers beyond the Run's own ports: the guest's other addresses (where pasta would
+    # connect from the host side) and the stand-in for the hypervisor's host (fakehost) are dropped by uid.
+    assert reached == {("127.0.0.1", 3000), ("127.0.0.1", 4000), ("127.0.0.1", mine), (own, 4000), (own, mine), (outside_ip, 8000)}, (u, reached)
+for port in [80, 8080, 3000]:
+    ferro.succeed(f"curl -s -m 3 -o /dev/null http://127.0.0.1:{port}/")  # control: the same services answer outside the Runs
+ferro.succeed(f"curl -sf -m 3 http://{fakehost_ip}:8000/ | grep -q hello-host")  # control: the guest itself reaches fakehost
+# Nothing a Run binds is reachable from the guest or from another machine.
+for host in addrs:
+    for port in [4000, 4001, 4002]:
+        ferro.fail(f"curl -s -m 3 -o /dev/null http://{host}:{port}/")
+        if host != "127.0.0.1":
+            outside.fail(f"curl -s -m 3 -o /dev/null http://{host}:{port}/")
+# Each Run left files and a message queue behind that the guest does not see.
+ferro.succeed("test -z \"$(ls /tmp/m* /var/tmp/m* /dev/shm/m* 2>/dev/null)\"")
+ferro.succeed("test $(ipcs -q | grep -c '^0x') = 0")
+ferro.succeed("test $(pgrep -c passt) = 2")  # one per Run (pasta is passt under another name; its process is passt.avx2 or passt)
+# Each held Run's unit holds its own Agent's provider key as a credential and exports it to Pi, and nobody else sees it:
+# not the other Run's user, the backend, argv, the unit's properties (Environment), another process's environment
+# or any file but the credentials. Every "cannot" below says why (EACCES, not a typo), and each search has a control
+# that it finds the real thing, so an empty answer cannot mean a search that looks nowhere.
+# The patterns are written `[s]k-...` so that grep's own command line does not match.
+holders, creds = {}, []
+for u, other in [("pool1", "pool2"), ("pool2", "pool1")]:
+    hrun, who = sql(f"select id || ' ' || agent from runs where workspace_user = '{u}' and state = 'running'").split()
+    hkey = {"dev": "sk-test", "rev": "sk-other"}[who]
+    hunit, hcred = f"ferro-run-{hrun}.service", f"/run/credentials/ferro-run-{hrun}.service/provider-key"
+    pid = ferro.succeed(f"pgrep -u {u} fake-pi").strip()
+    holders[hkey], creds = (pid, u), creds + [hcred]
+    assert ferro.succeed(f"sudo -u {u} cat {hcred}").strip() == hkey
+    assert ferro.succeed(f"grep -az ^FERRO_API_KEY= /proc/{pid}/environ | tr -d '\\0'").strip() == f"FERRO_API_KEY={hkey}"  # Pi's environment
+    for reader in [other, "ferromancer", "gitea"]:
+        for path in [hcred, f"/proc/{pid}/environ"]:
+            status, out = ferro.execute(f"sudo -u {reader} cat {path} 2>&1")
+            assert status != 0 and "Permission denied" in out and hkey not in out, (reader, path, out)
+    show = ferro.succeed(f"systemctl show {hunit}")
+    props = dict(l.split("=", 1) for l in show.splitlines() if "=" in l)
+    assert (props["Id"], props["ActiveState"]) == (hunit, "active"), props  # control: the running unit's own properties
+    assert "FERRO_API_KEY" not in props["Environment"] and "sk-test" not in show and "sk-other" not in show, props["Environment"]
+# In no process's argv (grep exits 1 on no match and 2 on a process that has gone, hence the `|| true`) ...
+assert ferro.succeed("grep -l -a '[f]ake-pi' /proc/[0-9]*/cmdline || true") != ""  # control: argv is searched
+assert ferro.succeed("grep -l -a -e '[s]k-test' -e '[s]k-other' /proc/[0-9]*/cmdline || true") == ""
+# ... in the environment of its own Run's Pi and the processes under it (they inherit it), and of no process of
+# any other user (a process that has gone before stat reads it is no longer a leak) ...
+for hkey, (pid, u) in holders.items():
+    rows = ferro.succeed(f"for f in $(grep -l -a 'FERRO_API_KEY=[{hkey[0]}]{hkey[1:]}' /proc/[0-9]*/environ); do echo $f $(stat -c %U $(dirname $f)); done || true")
+    rows = [l.split() for l in rows.splitlines()]
+    assert f"/proc/{pid}/environ" in [r[0] for r in rows] and {r[1] for r in rows if len(r) == 2} == {u}, (hkey, rows)
+# ... and in no file but the two credentials (the Runs' transcripts are the record of what the fake Pi echoed, the
+# share is where the keys come from).
+files = ferro.succeed("grep -rla -e '[s]k-test' -e '[s]k-other' --exclude-dir=host-secrets --exclude-dir=runs /run /tmp /var /home /state /root /etc || true").split()
+assert sorted(files) == sorted(creds), files

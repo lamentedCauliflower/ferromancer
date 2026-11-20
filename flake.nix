@@ -45,8 +45,8 @@
 
       packages.${system}.default = pkgs.callPackage ./nix/package.nix { };
 
-      checks.${system} = {
-        boot = import ./nix/boot-test.nix { inherit self pkgs; };
+      # boot, runs, sweep, web, chat and chat-questions: the VM test, split into themed checks (nix/boot-test.nix).
+      checks.${system} = import ./nix/boot-test.nix { inherit self pkgs; } // {
         # Builds the real microVM runner from a host config with the required options only.
         runner = host.config.microvm.vms.ferro.config.config.microvm.declaredRunner;
         # Bad Agent config fails the build with a message that names the problem; zero Agents is fine (`runner`).

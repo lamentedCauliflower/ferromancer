@@ -1,0 +1,235 @@
+ferro.wait_for_unit("gitea.service")
+ferro.wait_for_unit("nginx.service")
+ferro.wait_for_open_port(80)
+ferro.succeed("curl -sf http://127.0.0.1/gitea/api/healthz")
+
+# Pinned URL: the page links and loads its assets under /gitea/, whatever the Host header says.
+ferro.succeed("curl -sf -H 'Host: evil.example' -o /tmp/home.html http://127.0.0.1/gitea/user/login")
+ferro.succeed("grep -q 'href=\"/gitea/' /tmp/home.html")
+ferro.fail("grep -q evil.example /tmp/home.html")
+ferro.succeed("curl -sf -o /dev/null http://127.0.0.1$(grep -o '/gitea/assets/[^\"]*\\.css' /tmp/home.html | head -1)")
+
+# Ferromancer serves / and has applied its migrations; a restart re-runs them as a no-op.
+ferro.wait_for_unit("ferromancer.service")
+ferro.succeed("test $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1/) = 303")  # served, but behind the login
+count = "sudo -u ferromancer psql -d ferromancer -Atc 'select count(*), max(installed_on) from _sqlx_migrations'"
+before = ferro.succeed(count)
+assert before.startswith("12|"), before  # 0001 to 0012
+ferro.systemctl("restart ferromancer")
+ferro.wait_for_open_port(8080)
+assert ferro.succeed(count) == before
+
+# Gitea does not depend on it: stopped or crashed, / is a 502 and Gitea still answers.
+ferro.systemctl("stop ferromancer")
+ferro.succeed("test $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1/) = 502")
+ferro.succeed("curl -sf http://127.0.0.1/gitea/api/healthz")
+ferro.systemctl("start ferromancer")
+ferro.wait_for_open_port(8080)
+ferro.succeed("systemctl kill -s KILL ferromancer")
+ferro.succeed("curl -sf http://127.0.0.1/gitea/api/healthz")
+ferro.wait_until_succeeds("test $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1/) = 303")  # Restart=on-failure
+
+ferro.succeed("curl -sI http://127.0.0.1/gitea | grep -qi '^location: /gitea/'")
+
+# Gitea runs on Postgres, which is reachable by socket only.
+ferro.succeed("ls /run/postgresql/.s.PGSQL.5432")
+ferro.fail("ss -ltn | grep -q ':5432'")
+ferro.succeed("sudo -u gitea psql -d gitea -c 'select count(*) from repository'")
+
+# Each Agent is a restricted Bot account whose stored token works; none has a personal repo quota.
+for n in agents:
+    ferro.wait_until_succeeds(tok.format(n) + " | grep -q .")
+tokens_before = tokens()
+# Every Agent is a true Gitea Bot, whatever else it is: no password, no login. Gitea refuses to give a Bot one.
+for n in agents + ["squat", "ghoul"]:
+    ferro.wait_until_succeeds(f"curl -sf -u op:hunter2hunter2 {gitea}/users/{n} | grep -q '\"type\":\"Bot\"'")
+for n in agents:
+    ferro.fail(f"curl -sf -u op:hunter2hunter2 -H 'Content-Type: application/json' {gitea}/admin/users/{n} -X PATCH -d '{{\"password\":\"agent-pass-123\"}}'")
+# Their tokens, by id: a restart must not make or replace any.
+held_before = held()
+for n in agents:
+    ferro.succeed(bot(n, "/user/repos", '{"name":"nope"}') + " | grep -q 403")
+
+# Roles are Gitea teams: only the owner creates repos (in the org), planners cannot open pull requests
+# (API or AGit), and every Agent already sees the new repo.
+ferro.succeed(bot("dev", "/orgs/ferro/repos", '{"name":"nope"}') + " | grep -q 403")
+ferro.succeed(bot("plan", "/orgs/ferro/repos", '{"name":"nope"}') + " | grep -q 403")
+ferro.succeed(bot("boss", "/orgs/ferro/repos", '{"name":"r1","auto_init":true,"default_branch":"main"}') + " | grep -q 201")
+for n in agents:
+    ferro.succeed(bot(n, "/repos/ferro/r1") + " | grep -q 200")
+ferro.succeed(bot("boss", "/repos/ferro/r1/branches", '{"new_branch_name":"b"}') + " | grep -q 201")
+ferro.succeed(bot("boss", "/repos/ferro/r1/contents/f", '{"branch":"b","content":"aGk="}') + " | grep -q 201")
+pr = '{"head":"b","base":"main","title":"t"}'
+ferro.succeed(bot("plan", "/repos/ferro/r1/pulls", pr) + " | grep -q 403")
+ferro.succeed(bot("dev", "/repos/ferro/r1/pulls", pr) + " | grep -q 201")
+agit = lambda n: f"cd /tmp && rm -rf agit-{n} && git clone -q http://{n}:$({tok.format(n)})@127.0.0.1/gitea/ferro/r1.git agit-{n} && cd agit-{n} && echo {n} > {n} && git add {n} && {git} commit -qm {n} && git push origin HEAD:refs/for/main -o topic={n}"
+ferro.fail(agit("plan"))
+ferro.succeed(agit("dev"))  # control: the same push works for an implementer
+
+# Nothing is readable without signing in: pages go to the login form, the API says 401 or 403, and the Operator still gets in.
+ferro.succeed(bot("boss", "/repos/ferro/r1/issues", '{"title":"i"}') + " | grep -q 201")
+anon = lambda path: f"curl -s -o /dev/null -w '%{{http_code}} %{{redirect_url}}' http://127.0.0.1/gitea{path}"
+for page in ["/ferro/r1", "/ferro/r1/issues/3", "/ferro/r1/pulls/1", "/explore/repos", "/ferro"]:
+    ferro.succeed(anon(page) + " | grep -q '^303 .*/user/login'")
+for path in ["/repos/ferro/r1", "/repos/ferro/r1/issues/3", "/repos/ferro/r1/pulls/1", "/repos/search", "/orgs/ferro", "/users/boss", "/user"]:
+    ferro.succeed(anon("/api/v1" + path) + " | grep -qE '^40[13] '")
+    ferro.succeed(f"test $(curl -s -o /dev/null -w '%{{http_code}}' -u op:hunter2hunter2 {gitea}{path}) = 200")  # the Operator is unaffected
+ferro.fail("curl -sf 'http://127.0.0.1/gitea/ferro/r1.git/info/refs?service=git-upload-pack'")  # no anonymous clone
+ferro.succeed("curl -sf -u op:hunter2hunter2 http://127.0.0.1/gitea/api/v1/orgs/ferro | grep -q '\"visibility\":\"private\"'")
+
+unhealthy_ghoul()
+
+# A new repo gets main protected within a sweep; an implementer can neither push to main nor merge, even approved.
+prot = "/repos/ferro/r1/branch_protections/main"
+ferro.wait_until_succeeds(op + prot)
+# Provisioning and the sweep write to Gitea only on drift. Rewriting a protection rule, even unchanged, makes Gitea mark
+# the PR "checking" for a moment and a merge then gets 405; so with nothing drifting, no team, membership or rule is written.
+writes = "journalctl -u gitea --no-pager | grep -cE 'completed (PATCH|PUT|DELETE) /api/v1/(teams/|repos/ferro/r1/branch_protections)'"
+before_writes = ferro.succeed(writes)
+ferro.sleep(6)  # three sweeps (2 s each) go by: nothing is to happen, so there is no state to wait for
+assert ferro.succeed(writes) == before_writes, "a sweep wrote a team, membership or protection rule that was already right"
+ferro.fail("cd /tmp/agit-dev && git push origin HEAD:main")
+merge, ok = '{"Do":"merge"}', " | grep -q '^2'"
+ferro.fail(bot("rev", "/repos/ferro/r1/pulls/1/merge", merge) + ok)  # one approval required
+ferro.succeed(bot("rev", "/repos/ferro/r1/pulls/1/reviews", '{"event":"APPROVED"}') + ok)
+ferro.fail(bot("dev", "/repos/ferro/r1/pulls/1/merge", merge) + ok)  # approved, but not on the merge whitelist
+ferro.succeed(bot("rev", "/repos/ferro/r1/pulls/1/merge", merge) + ok)
+# A team that drifted is put back.
+reviewers = next(t["id"] for t in json.loads(ferro.succeed(op + "/orgs/ferro/teams")) if t["name"] == "role-reviewer")
+ferro.succeed(op + f"/teams/{reviewers} -X PATCH -d '{{\"description\":\"drifted\"}}'")
+ferro.wait_until_succeeds(op + f"/teams/{reviewers} | grep -q 'Agents with the reviewer Role'")
+# No rule survives a sweep, whoever changed it. The operator weakening it is undone.
+std = lambda: op + prot + " | grep -q '\"required_approvals\":1,.*\"block_on_official_review_requests\":true'"
+ferro.succeed(op + prot + " -X PATCH -d '{\"required_approvals\":2,\"block_on_official_review_requests\":false}'")
+ferro.wait_until_succeeds(std())
+# An owner Agent that is a repo admin (as Gitea makes a repo's creator) can weaken or delete the rule ...
+collab = "/repos/ferro/r1/collaborators/boss"
+admin = lambda: op + collab + " -X PUT -d '{\"permission\":\"admin\"}'"
+ferro.wait_until_succeeds(admin() + " && " + bot("boss", prot, '{"required_approvals":0,"enable_push":true}') + " -X PATCH | grep -q '^2'")
+ferro.wait_until_succeeds(std())  # ... but the sweep undoes it, and strips the admin access
+ferro.wait_until_succeeds(admin() + " && " + bot("boss", prot, "") + " -X DELETE | grep -q '^2'")
+ferro.wait_until_succeeds(std())  # recreated
+ferro.wait_until_succeeds(f"test $(curl -s -o /dev/null -w '%{{http_code}}' -u op:hunter2hunter2 {gitea}{collab}) = 404")
+ferro.succeed(op + prot + " | grep -q '\"enable_push\":false'")
+# Without it, the owner is refused, and can neither push to main nor merge into it, even approved.
+ferro.succeed(bot("boss", prot, '{"required_approvals":0}') + " -X PATCH | grep -q 403")
+ferro.succeed(bot("boss", prot, "") + " -X DELETE | grep -q 403")
+ferro.succeed(bot("rev", "/repos/ferro/r1/pulls/2/reviews", '{"event":"APPROVED"}') + ok)
+ferro.fail(bot("boss", "/repos/ferro/r1/pulls/2/merge", merge) + ok)
+ferro.fail(f"cd /tmp && rm -rf own && git clone -q http://boss:$({tok.format('boss')})@127.0.0.1/gitea/ferro/r1.git own && cd own && echo x > x && git add x && {git} commit -qm x && git push origin HEAD:main")
+ferro.succeed(bot("boss", "/orgs", '{"username":"x"}') + " | grep -q 403")
+ferro.succeed(bot("dev", "/repos/ferro/r1/forks", '{}') + " | grep -q 403")
+# Tokens carry only their Role's scopes.
+scopes = lambda n: sorted(json.loads(ferro.succeed(f"curl -sf -u op:hunter2hunter2 {gitea}/users/{n}/tokens"))[0]["scopes"])
+assert scopes("plan") == ["read:repository", "read:user", "write:issue"], scopes("plan")
+assert scopes("dev") == ["read:user", "write:issue", "write:repository"], scopes("dev")
+assert scopes("boss") == ["read:user", "write:issue", "write:organization", "write:repository"], scopes("boss")
+ferro.succeed("curl -sf -u op:hunter2hunter2 http://127.0.0.1/gitea/api/v1/admin/users | grep -o '\"login\":\"dev\"[^}]*' | grep -q '\"restricted\":true'")
+# An Agent in a team that is not its Role's is moved out of it.
+member = f"{reviewers}/members/dev"
+ferro.succeed(op + f"/teams/{member} -X PUT")
+ferro.systemctl("restart ferromancer")  # idempotent: nothing new, tokens reused
+ferro.wait_for_open_port(8080)
+ferro.wait_until_succeeds(f"test $(curl -s -o /dev/null -w '%{{http_code}}' -u op:hunter2hunter2 {gitea}/teams/{member}) = 404")
+ferro.sleep(5)  # two sweeps go by: nothing is to be made or replaced
+assert tokens() == tokens_before
+assert held() == held_before  # no token made or replaced
+ferro.succeed(bot("dev", "/user/repos", '{"name":"nope"}') + " | grep -q 403")
+
+# One failing Agent does not stop the others. The Operator changes plan's email and both plan and rev lose
+# their tokens, so each needs a new one minted: rev gets it, plan is no longer ours to touch.
+ferro.succeed(email("plan", "plan@example.com"))
+# rev also holds a second token, made behind Ferromancer's back; its re-mint must revoke that and the old stored one.
+old_rev = ferro.succeed(tok.format("rev")).strip()
+extra = json.loads(ferro.succeed(op + "/users/rev/tokens -d '{\"name\":\"extra\",\"scopes\":[\"read:user\"]}'"))["sha1"]
+as_token = lambda t: f"curl -s -o /dev/null -w '%{{http_code}}' -H 'Authorization: token {t}' {gitea}/user"
+for t in [old_rev, extra]:
+    ferro.succeed(as_token(t) + " | grep -qx 200")
+ferro.succeed(f"{psql} \"delete from agent_tokens where agent in ('plan', 'rev')\"")
+ferro.systemctl("restart ferromancer")  # provisions every Agent again, in name order: plan fails before rev
+ferro.wait_until_succeeds(health("plan") + " | grep -q '^false:.'")
+ferro.wait_until_succeeds(tok.format("rev") + " | grep -q .")  # provisioned after plan failed
+assert ferro.succeed(tok.format("plan")).strip() == ""
+assert ferro.succeed(tok.format("rev")).strip() != tokens_before.split()[3]
+for n in ["dev", "boss", "rev"]:
+    ferro.succeed(health(n) + " | grep -qx 'true:none'")
+for t in [old_rev, extra]:
+    ferro.succeed(as_token(t) + " | grep -qx 401")
+ferro.succeed(as_token(ferro.succeed(tok.format("rev")).strip()) + " | grep -qx 200")
+assert len(json.loads(ferro.succeed(op + "/users/rev/tokens"))) == 1
+# Cured without another restart: still retried, and healthy again with a working token.
+ferro.succeed(email("plan", "plan@bots.invalid"))
+ferro.wait_until_succeeds(health("plan") + " | grep -qx 'true:none'")
+ferro.succeed(bot("plan", "/user", "") + " | grep -q 200")
+
+# A name taken by an account Ferromancer did not create is not adopted: squat's account becomes an ordinary user
+# (own email and password, own token), and provisioning marks the Agent unhealthy and leaves the account alone,
+# which includes not turning it back into a Bot.
+ferro.wait_until_succeeds(health("squat") + " | grep -qx 'true:none'")
+ferro.succeed(op + "/admin/users/squat -X PATCH -d '{\"type\":\"User\"}'")
+ferro.succeed(op + "/admin/users/squat -X PATCH -d '{\"login_name\":\"squat\",\"source_id\":0,\"email\":\"squat@example.com\",\"password\":\"hunter2hunter2\",\"must_change_password\":false}'")
+mine = json.loads(ferro.succeed("curl -sf -u squat:hunter2hunter2 -H 'Content-Type: application/json' " + gitea + "/users/squat/tokens -d '{\"name\":\"mine\",\"scopes\":[\"read:user\"]}'"))["sha1"]
+ferro.succeed(f"{psql} \"delete from agent_tokens where agent = 'squat'\"")
+ferro.systemctl("restart ferromancer")
+ferro.wait_until_succeeds(health("squat") + " | grep -qx 'false:username taken by a non-Agent account'")
+ferro.sleep(5)  # two sweeps of retries go by and leave it be
+assert ferro.succeed(tok.format("squat")).strip() == ""
+ferro.succeed("curl -sf -u squat:hunter2hunter2 " + gitea + "/user | grep -q '\"email\":\"squat@example.com\"'")  # password and email kept
+ferro.succeed(f"curl -sf -u op:hunter2hunter2 {gitea}/users/squat | grep -q '\"type\":\"User\"'")  # and not converted
+ferro.succeed(as_token(mine) + " | grep -qx 200")  # token kept
+for n in ["dev", "boss", "rev", "plan"]:
+    ferro.succeed(health(n) + " | grep -qx 'true:none'")
+# An Agent whose provider's key file is missing, or whose model its provider does not have, is unhealthy with the reason
+# (the other Agents and the backend are fine), and gets no Run for an issue assigned to it.
+ferro.wait_until_succeeds(health("nokey") + " | grep -qx 'false:the API key file of provider gone is missing or empty'")
+ferro.wait_until_succeeds(health("badmodel") + " | grep -qx 'false:model nope is unknown to provider anthropic'")
+ferro.succeed("systemctl is-active ferromancer")
+ferro.succeed(bot("boss", "/repos/ferro/r1/issues", '{"title":"for the unhealthy"}') + " | grep -q 201")
+for n in ["nokey", "badmodel"]:
+    ferro.succeed(bot("boss", "/repos/ferro/r1/issues/4", f'{{"assignees":["{n}"]}}') + " -X PATCH | grep -q 201")
+    ferro.sleep(6)  # three sweeps go by: no Run is to start
+    assert ferro.succeed(f"{psql} \"select count(*) from runs where agent = '{n}'\"").strip() == "0"
+ferro.succeed(bot("boss", "/repos/ferro/r1/issues/4", '{"state":"closed"}') + " -X PATCH | grep -q 201")
+
+# Secrets: the service reads its credentials (the Operator's password; provider keys go to Runs alone, so a missing
+# one does not stop it); a pool user can read neither the files nor the service's copies.
+ferro.succeed("sudo -u ferromancer grep -q hunter2hunter2 /run/credentials/ferromancer.service/operator-password")
+ferro.fail("ls /run/credentials/ferromancer.service/ | grep -q provider")
+ferro.fail("sudo -u ferromancer cat /run/host-secrets/anthropic")
+ferro.fail("sudo -u pool1 cat /run/host-secrets/op /run/host-secrets/anthropic")
+ferro.fail("sudo -u pool1 cat /run/credentials/ferromancer.service/operator-password")
+ferro.fail("sudo -u gitea cat /run/host-secrets/anthropic")
+
+# Bootstrap made the Operator an admin who can log in, plus the org; only admins may make more.
+ferro.wait_for_unit("ferromancer-bootstrap.service")
+ferro.succeed("curl -sf -u op:hunter2hunter2 http://127.0.0.1/gitea/api/v1/user | grep -q '\"is_admin\":true'")
+org = "curl -sf -u op:hunter2hunter2 http://127.0.0.1/gitea/api/v1/orgs/ferro"
+org_before = ferro.succeed(org)
+ferro.systemctl("restart ferromancer-bootstrap")  # second run: no error, nothing changes
+assert ferro.succeed(org) == org_before
+ferro.succeed("curl -sf -u op:hunter2hunter2 -H 'Content-Type: application/json' http://127.0.0.1/gitea/api/v1/admin/users -d '{\"username\":\"u\",\"email\":\"u@example.com\",\"password\":\"hunter2hunter2\",\"must_change_password\":false}'")
+ferro.succeed("test $(curl -s -o /dev/null -w '%{http_code}' -u u:hunter2hunter2 -H 'Content-Type: application/json' http://127.0.0.1/gitea/api/v1/orgs -d '{\"username\":\"x\"}') = 403")
+
+# Clone, push and fetch through the sub-path, including an escaped branch name.
+api = "curl -sf -u op:hunter2hunter2 -H 'Content-Type: application/json' http://127.0.0.1/gitea/api/v1"
+ferro.succeed(api + "/user/repos -d '{\"name\":\"r\",\"auto_init\":true,\"default_branch\":\"main\"}' | grep -q '\"clone_url\":\"http://localhost/gitea/op/r.git\"'")
+url = "http://op:hunter2hunter2@127.0.0.1/gitea/op/r.git"
+ferro.succeed(f"cd /tmp && git clone {url} a && cd a && git checkout -b feature/x && echo hi > f && git add f && {git} commit -m f && git push origin feature/x")
+ferro.succeed(api + "/repos/op/r/branches/feature%2Fx | grep -q '\"name\":\"feature/x\"'")
+# %2F must reach Gitea still escaped: owner "op/r" is not a user (a decoded slash would find op's repo r).
+ferro.succeed("test $(curl -s -o /dev/null -w '%{http_code}' -u op:hunter2hunter2 http://127.0.0.1/gitea/api/v1/repos/op%2Fr/branches) = 404")
+ferro.succeed("test $(curl -s -o /dev/null -w '%{http_code}' -u op:hunter2hunter2 http://127.0.0.1/gitea/api/v1/repos/op/r/branches) = 200")
+ferro.succeed(f"cd /tmp && git clone -b feature/x {url} b && cat b/f")
+ferro.succeed(f"cd /tmp/a && echo more >> f && {git} commit -am g && git push origin feature/x && cd /tmp/b && git pull -q && grep -q more f")
+
+# State survives a restart, everything else does not.
+ferro.succeed("touch /state/marker /root-marker")
+ferro.shutdown()
+ferro.start()
+ferro.wait_for_unit("gitea.service")
+ferro.wait_for_open_port(80)
+ferro.succeed("test -e /state/marker")
+ferro.fail("test -e /root-marker")
+ferro.wait_for_unit("ferromancer-bootstrap.service")  # second boot
+ferro.succeed("curl -sf -u op:hunter2hunter2 http://127.0.0.1/gitea/api/v1/user")
+assert ferro.succeed(org) == org_before

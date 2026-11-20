@@ -1,0 +1,278 @@
+up()
+tokens_before, held_before = tokens(), held()
+# The UI needs a session from the Gitea login, and only Gitea admins get one. Browsers (curl here) use the pinned URL's host.
+oauth_apps = "sudo -u gitea psql -d gitea -Atc \"select count(*) from oauth2_application where name = 'ferromancer'\""
+ferro.wait_for_unit("ferromancer-bootstrap.service")
+# Bootstrap registered one application; its secret is readable by the backend and nobody else; a re-run keeps it.
+assert ferro.succeed(oauth_apps).strip() == "1"
+assert ferro.succeed(f"stat -c '%a %U:%G' {app_file}").strip() == "640 gitea:ferromancer"
+ferro.succeed(f"sudo -u ferromancer cat {app_file}")
+ferro.fail(f"sudo -u pool1 cat {app_file}")
+app_before = ferro.succeed(f"cat {app_file}")
+ferro.systemctl("restart ferromancer-bootstrap")
+assert ferro.succeed(oauth_apps).strip() == "1"
+assert ferro.succeed(f"cat {app_file}") == app_before
+# Gitea shows the secret once: with the file lost the application is replaced, not duplicated.
+ferro.succeed(f"rm {app_file}")
+ferro.systemctl("restart ferromancer-bootstrap")
+assert ferro.succeed(oauth_apps).strip() == "1"
+assert ferro.succeed(f"cat {app_file}") != app_before
+
+# Signed out: the UI redirects to the login and the API says 401.
+for path in ["/", "/runs/123", "/assets/x.js"]:
+    assert code("/tmp/anon", ui + path) == f"303 {ui}/auth/login", path
+for path in ["/api/me", "/api/runs"]:
+    assert code("/tmp/anon", ui + path).startswith("401"), path
+
+# Only admins get a session. Turn dev back into an ordinary user with a known password (the `bots.invalid` email still
+# marks it as ours): it signs in to Gitea but is refused a session here.
+patch = lambda n, body: f"curl -sf -u op:hunter2hunter2 -H 'Content-Type: application/json' {gitea}/admin/users/{n} -X PATCH -d '{body}'"
+ferro.succeed(patch("dev", '{"type":"User"}'))
+ferro.succeed(patch("dev", '{"login_name":"dev","source_id":0,"password":"agent-pass-123","must_change_password":false}'))
+assert sign_in("/tmp/agent", "dev", "agent-pass-123").startswith("403")
+assert code("/tmp/agent", ui + "/api/me").startswith("401")
+assert code("/tmp/agent", ui + "/").startswith("303 ")
+ferro.succeed(f"test $(curl -s -o /dev/null -w '%{{http_code}}' -u dev:agent-pass-123 {gitea}/user) = 200")
+# The next start converts it back to a Bot, with its token untouched. The password it once had is dead: a Bot cannot
+# sign in with it, on the web or the API.
+ferro.systemctl("restart ferromancer")
+ferro.wait_until_succeeds(f"curl -sf -u op:hunter2hunter2 {gitea}/users/dev | grep -q '\"type\":\"Bot\"'")
+ferro.wait_until_succeeds(health("dev") + " | grep -qx 'true:none'")
+ferro.succeed(f"test $(curl -s -o /dev/null -w '%{{http_code}}' -u dev:agent-pass-123 {gitea}/user) = 401")
+ferro.succeed("test $(curl -s -o /dev/null -w '%{http_code}' --data-urlencode user_name=dev --data-urlencode password=agent-pass-123 http://localhost/gitea/user/login) = 200")  # the form again, not a redirect
+assert held() == held_before
+assert ferro.succeed(tok.format("dev")) == tokens_before.splitlines()[0] + "\n"
+# A callback finished by another browser than the one that started it is refused.
+started = code("/tmp/starter", ui + "/auth/login").split(" ")[1]
+assert code("/tmp/other", ui + "/auth/callback?code=x&state=" + started.split("state=")[1].split("&")[0]).startswith("400")
+
+# The Operator lands in the UI with a session in an HttpOnly cookie.
+assert sign_in("/tmp/op", "op", "hunter2hunter2") == f"303 {ui}/"
+ferro.succeed("grep -q '#HttpOnly_localhost.*ferro_session' /tmp/op")
+assert json.loads(ferro.succeed("curl -sf -b /tmp/op http://localhost/api/me")) == {"login": "op"}
+# The SPA shell: its hashed JS loads, and an unknown client route gets the shell too, with a 200.
+ferro.succeed("curl -sf -b /tmp/op -o /tmp/shell.html http://localhost/ && grep -q 'Ferromancer' /tmp/shell.html && grep -q '<div id=\"root\">' /tmp/shell.html")
+ferro.succeed("curl -sf -b /tmp/op -o /dev/null -w '%{content_type}' http://localhost$(grep -o '/assets/index-[^\"]*\\.js' /tmp/shell.html) | grep -q javascript")
+ferro.succeed("test $(curl -s -b /tmp/op -o /tmp/route.html -w '%{http_code}' http://localhost/runs/123) = 200 && cmp /tmp/shell.html /tmp/route.html")
+assert ferro.succeed("sudo -u ferromancer psql -d ferromancer -Atc \"select string_agg(login, ',') from sessions where login is not null\"").strip() == "op"
+# State changes must come from this origin. A cross-origin POST (or one saying nothing) is refused and the session survives it.
+post = lambda hdr: ferro.succeed(f"curl -s -b /tmp/op -X POST -o /dev/null -w '%{{http_code}}' {hdr} {ui}/auth/logout").strip()
+assert post("-H 'Origin: http://evil.example'") == "403"
+assert post("-H 'Origin: null'") == "403"
+assert post("-H 'Sec-Fetch-Site: cross-site'") == "403"
+assert post("") == "403"
+assert code("/tmp/op", ui + "/api/me").startswith("200")
+# The Operator signs out from the UI (same origin): the cookie is cleared and the old one no longer works.
+cookie = ferro.succeed("awk '$6 == \"ferro_session\" {print $7}' /tmp/op").strip()
+assert post(f"-c /tmp/op -H 'Origin: {ui}'") == "204"
+assert code("/tmp/op", ui + "/api/me").startswith("401")
+assert ferro.succeed(f"curl -s -H 'Cookie: ferro_session={cookie}' -o /dev/null -w '%{{http_code}}' {ui}/api/me").strip() == "401"
+
+# Pending sign-ins last 10 minutes, and only so many exist at once.
+sql("delete from sessions where login is null")
+state = code("/tmp/slow", ui + "/auth/login").split("state=")[1].split("&")[0]
+sql(f"update sessions set created_at = now() - interval '11 minutes' where id = '{state}'")
+assert code("/tmp/slow", ui + f"/auth/callback?code=x&state={state}").startswith("400")  # expired, though the cookie still matches
+assert sql(f"select count(*) from sessions where id = '{state}'") == "1"
+code("/tmp/slow", ui + "/auth/login")  # the next sign-in purges it
+assert sql(f"select count(*) from sessions where id = '{state}'") == "0"
+state = code("/tmp/slow", ui + "/auth/login").split("state=")[1].split("&")[0]
+assert code("/tmp/slow", ui + f"/auth/callback?code=x&state={state}").startswith("500")  # control: a fresh one gets as far as Gitea, which refuses the code
+sql("insert into sessions (id, verifier) select 'fill' || g, 'v' from generate_series(1, 1000) g")
+assert code("/tmp/full", ui + "/auth/login").startswith("503")
+sql("delete from sessions where id like 'fill%'")
+assert code("/tmp/full", ui + "/auth/login").startswith("303")
+sql("delete from sessions where login is null")
+
+# Admin status is asked of Gitea again once the last check is over an hour old. A fresh session is not asked.
+assert sign_in("/tmp/op", "op", "hunter2hunter2") == f"303 {ui}/"
+sql("update sessions set checked_at = now() - interval '2 hours' where login = 'op'")
+assert code("/tmp/op", ui + "/api/me").startswith("200")  # still an admin: let through, and the check is recorded
+assert sql("select count(*) from sessions where login = 'op' and checked_at > now() - interval '1 minute'") == "1"
+ferro.succeed(f"curl -sf -u op:hunter2hunter2 -H 'Content-Type: application/json' {gitea}/admin/users -d '{{\"username\":\"second\",\"email\":\"second@example.com\",\"password\":\"hunter2hunter2\",\"must_change_password\":false}}'")
+ferro.succeed(patch("second", '{"login_name":"second","source_id":0,"admin":true}'))
+assert sign_in("/tmp/second", "second", "hunter2hunter2") == f"303 {ui}/"
+assert json.loads(ferro.succeed("curl -sf -b /tmp/second http://localhost/api/me")) == {"login": "second"}
+ferro.succeed(patch("second", '{"login_name":"second","source_id":0,"admin":false}'))
+assert code("/tmp/second", ui + "/api/me").startswith("200")  # not asked yet
+sql("update sessions set checked_at = now() - interval '2 hours' where login = 'second'")
+assert code("/tmp/second", ui + "/api/me").startswith("401")  # demoted: refused, and the session is gone
+assert sql("select count(*) from sessions where login = 'second'") == "0"
+assert sign_in("/tmp/second", "second", "hunter2hunter2").startswith("403")
+assert post("-c /tmp/op -H 'Sec-Fetch-Site: same-origin'") == "204"  # a browser that sends no Origin
+# The ctl socket was never behind the login.
+ferro.succeed("sudo -u ferromancer curl -s --unix-socket /run/ferromancer/ctl.sock -o /dev/null http://x/runs -d '{}' -H 'Content-Type: application/json'")
+
+# Runs to list. Two the test starts by hand and kills (the first, `manual_id`, has no trigger, repo or issue), and two the
+# sweep starts for assigned issues: r2's (whose fake Pi comments on issue 2 and closes it) and r3's.
+ferro.succeed("touch /run/hold")  # keeps a Run alive until it is killed
+failed = []
+for agent in ["dev", "rev"]:
+    failed.append(int(ferro.succeed(start(agent))))
+    ferro.wait_until_succeeds("pkill -KILL fake-pi")
+    ferro.wait_until_succeeds(f"{psql} \"select state from runs where id = {failed[-1]}\" | grep -qx failed")
+ferro.succeed("rm /run/hold")
+manual_id = failed[0]
+ferro.succeed(boss("/orgs/ferro/repos", '{"name":"r2","auto_init":true,"default_branch":"main"}') + " | grep -q 201")
+for t in ["unused", "build it"]:
+    ferro.succeed(boss("/repos/ferro/r2/issues", f'{{"title":"{t}"}}') + " | grep -q 201")
+ferro.succeed(boss("/repos/ferro/r2/issues/2", '{"assignees":["dev"]}', "PATCH") + " | grep -q 201")
+ferro.wait_until_succeeds(f"test $({psql} \"select count(*) from runs where repo = 'ferro/r2' and issue = 2 and state = 'succeeded'\") = 1")
+rid = sql("select id from runs where repo = 'ferro/r2'")
+session = ferro.succeed(f"cat /state/ferromancer/runs/{rid}.jsonl")
+ferro.succeed(boss("/orgs/ferro/repos", '{"name":"r3","auto_init":true,"default_branch":"main"}') + " | grep -q 201")
+ferro.succeed(boss("/repos/ferro/r3/issues", '{"title":"another"}') + " | grep -q 201")
+ferro.succeed(boss("/repos/ferro/r3/issues/1", '{"assignees":["dev"]}', "PATCH") + " | grep -q 201")
+ferro.wait_until_succeeds(f"test $({psql} \"select count(*) from runs where repo = 'ferro/r3'\") -ge 1")
+ferro.succeed(boss("/repos/ferro/r3/issues/1", '{"state":"closed"}', "PATCH") + " | grep -q 201")  # or it would start again
+ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from runs where ended_at is null') = 0")
+ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from claims') = 0")
+rid3 = sql("select id from runs where repo = 'ferro/r3'")
+
+# The Run list: the Operator's API, filtered and paged by the database. Every answer is compared with the table itself.
+assert sign_in("/tmp/op2", "op", "hunter2hunter2") == f"303 {ui}/"
+api_runs = lambda q="": json.loads(ferro.succeed(f"curl -sf -b /tmp/op2 '{ui}/api/runs{q}'"))
+table_ids = lambda where="": [int(i) for i in ferro.succeed(f"{psql} \"select id from runs {where} order by id desc\"").split()]
+assert code("/tmp/anon", ui + "/api/runs?agent=dev").startswith("401")
+assert table_ids() and len(table_ids("where state = 'failed'")) >= 2 and len(table_ids("where trigger = 'issue'")) >= 2
+for q, where in [
+    ("", ""),
+    ("?agent=dev", "where agent = 'dev'"),
+    ("?agent=rev", "where agent = 'rev'"),
+    ("?state=failed", "where state = 'failed'"),
+    ("?state=succeeded", "where state = 'succeeded'"),
+    ("?repo=ferro/r2", "where repo = 'ferro/r2'"),
+    ("?trigger=issue", "where trigger = 'issue'"),
+    ("?agent=dev&state=succeeded&repo=ferro/r3", "where agent = 'dev' and state = 'succeeded' and repo = 'ferro/r3'"),
+    ("?agent=nobody", "where false"),
+]:
+    page = api_runs(q)
+    assert [r["id"] for r in page["runs"]] == table_ids(where) and page["next"] is None, (q, page)
+[r2] = api_runs("?repo=ferro/r2")["runs"]
+assert (r2["id"], r2["agent"], r2["state"], r2["trigger"], r2["issue"], r2["exit_reason"]) == (int(rid), "dev", "succeeded", "issue", 2, "settled"), r2
+assert r2["started_at"].endswith("Z") and r2["ended_at"].endswith("Z") and r2["started_at"] <= r2["ended_at"], r2
+manual = api_runs("?state=failed")["runs"][-1]  # the first Run the test started by hand and killed
+assert (manual["id"], manual["trigger"], manual["repo"], manual["issue"]) == (manual_id, None, None, None), manual
+# Keyset pages: each starts where the last ended, and together they are the whole list.
+seen, before = [], ""
+while True:
+    page = api_runs(f"?limit=3{before}")
+    assert 0 < len(page["runs"]) <= 3
+    seen += [r["id"] for r in page["runs"]]
+    if page["next"] is None:
+        break
+    assert page["next"] == seen[-1]
+    before = f"&before={page['next']}"
+assert seen == table_ids(), seen
+assert len(api_runs("?limit=0")["runs"]) == 1 and len(api_runs("?limit=100000")["runs"]) == len(seen)  # clamped, not an error
+ferro.succeed(f"test $(curl -s -b /tmp/op2 -o /dev/null -w '%{{http_code}}' '{ui}/api/runs?before=x') = 400")
+# Thousands of Runs: a filtered page, a rare filter and a deep page each answer well within a second.
+ferro.succeed(f"""{psql} "insert into runs (agent, workspace_user, state, repo, issue, trigger, started_at, ended_at)
+    select 'bulk' || (i % 5), 'pool1', (array['succeeded', 'failed'])[1 + i % 2], 'ferro/bulk' || (i % 10), i, 'issue',
+           now() - i * interval '1 minute', now() - i * interval '1 minute' + interval '30 seconds'
+    from generate_series(1, 20000) i" """)
+timed = lambda q: float(ferro.succeed(f"curl -sf -b /tmp/op2 -o /tmp/page.json -w '%{{time_total}}' '{ui}/api/runs{q}'"))
+for q in ["?agent=bulk3&state=failed", "?repo=ferro/bulk7&limit=200", "?agent=bulk4&state=succeeded&repo=ferro/bulk4", "?before=100&limit=200", ""]:
+    assert timed(q) < 1, q
+assert len(api_runs("?agent=bulk3&state=failed")["runs"]) == 50
+assert all(r["agent"] == "bulk3" and r["state"] == "failed" for r in api_runs("?agent=bulk3&state=failed")["runs"])
+ferro.succeed(f"{psql} \"delete from runs where agent like 'bulk%'\"")
+
+# Run detail: metadata, the Gitea item, and the transcript parsed from the session file the row records.
+run_json = lambda i: json.loads(ferro.succeed(f"curl -sf -b /tmp/op2 '{ui}/api/runs/{i}'"))
+d = run_json(rid)
+assert (d["id"], d["agent"], d["state"], d["trigger"], d["repo"], d["issue"], d["exit_reason"]) == (int(rid), "dev", "succeeded", "issue", "ferro/r2", 2, "settled"), d
+assert d["item_url"] == f"{ui}/gitea/ferro/r2/issues/2" and d["started_at"] <= d["ended_at"], d
+events = [json.loads(l) for l in session.splitlines()]
+assistant = [e for e in events if e["type"] == "message_end" and e["message"]["role"] == "assistant"]
+assert d["tokens"] == 15 * len(assistant) and abs(d["cost"] - 0.001 * len(assistant)) < 1e-9, d  # the fake Pi's fixed usage, summed
+# The Run row recorded the same at its end, from the usage events.
+row_tokens, row_cost = sql(f"select tokens || ' ' || cost from runs where id = {rid}").split()
+assert int(row_tokens) == d["tokens"] and abs(float(row_cost) - d["cost"]) < 1e-9, (row_tokens, row_cost, d)
+assert d["transcript_expired"] is False
+calls = [t for t in d["transcript"] if t["type"] == "tool_call"]
+assert len(calls) == len([e for e in events if e["type"] == "tool_execution_end"]) and any(t["type"] == "message" and t["role"] == "user" for t in d["transcript"]), d
+assert (calls[0]["name"], calls[0]["is_error"]) == ("bash", False) and "command" in calls[0]["args"] and calls[0]["result"].strip() == "root", calls[0]
+assert [c["result"] for c in calls] == [e["result"]["content"][0]["text"] for e in events if e["type"] == "tool_execution_end"]
+manual = run_json(manual_id)  # killed mid-Run: no usage was reported, the transcript is whatever was written
+assert (manual["trigger"], manual["item_url"], manual["state"]) == (None, None, "failed"), manual
+assert sql(f"select tokens from runs where id = {manual_id}") == str(manual["tokens"])  # a killed Run's row keeps what it had reported
+# An expired transcript (its session file is gone) is a notice, not an error; the metadata stays.
+assert run_json(rid3)["transcript"] and run_json(rid3)["tokens"]
+ferro.succeed(f"rm /state/ferromancer/runs/{rid3}.jsonl")
+d = run_json(rid3)
+assert (d["transcript"], d["transcript_expired"], d["tokens"], d["cost"], d["state"]) == (None, True, None, None, "succeeded"), d
+for bad, want in [("abc", "400"), ("1.5", "400"), ("99999999", "404"), ("-1", "404")]:
+    ferro.succeed(f"test $(curl -s -b /tmp/op2 -o /dev/null -w '%{{http_code}}' '{ui}/api/runs/{bad}') = {want}")
+assert code("/tmp/anon", ui + f"/api/runs/{rid}").startswith("401")
+
+# Live Run detail: SSE through nginx. A held Run streams while it runs, a reconnect with Last-Event-ID gets only
+# later events, and releasing the hold ends the stream with `end` (the one curl below ends by itself at 120s).
+def sse(text):
+    evs = [dict(l.split(": ", 1) for l in b.splitlines() if ": " in l) for b in text.strip().split("\n\n")]
+    return [e for e in evs if "event" in e]
+stream = f"curl -sN -b /tmp/op2 '{ui}/api/runs/%s/events'"
+ferro.succeed("touch /run/hold")
+live = int(ferro.succeed(start("dev")))
+ferro.succeed(f"({stream % live} --max-time 120 > /tmp/sse.out 2>&1 &)")
+ferro.wait_until_succeeds("grep -q 'run/hold' /tmp/sse.out")  # the fake Pi has reached the hold
+assert ferro.succeed(f"{psql} \"select state from runs where id = {live}\"").strip() == "running"
+got = sse(ferro.succeed("cat /tmp/sse.out"))
+assert got and all(e["event"] == "item" for e in got), got  # events arrived while running; no end yet
+ids = [int(e["id"]) for e in got]
+assert ids == sorted(set(ids)), ids
+mid = ids[len(ids) // 2]
+again = sse(ferro.succeed(f"{stream % live} --max-time 2 -H 'Last-Event-ID: {mid}' || true"))
+assert [int(e["id"]) for e in again] == [i for i in ids if i > mid] and again, (mid, again)
+ferro.succeed("rm /run/hold")
+ferro.wait_until_succeeds("grep -q '^event: end' /tmp/sse.out")
+got = sse(ferro.succeed("cat /tmp/sse.out"))
+assert got[-1] == {"event": "end", "data": "succeeded"} and all(e["event"] == "item" for e in got[:-1]), got[-1]
+items = []  # what the SPA builds: upsert by index
+for e in got[:-1]:
+    d = json.loads(e["data"])
+    items[d["index"]:d["index"] + 1] = [d["item"]]
+assert items == run_json(live)["transcript"]  # the same entries as the finished view
+last = got[-2]["id"]
+assert sse(ferro.succeed(f"{stream % live} -H 'Last-Event-ID: {last}'")) == [{"event": "end", "data": "succeeded"}]
+assert code("/tmp/anon", ui + f"/api/runs/{live}/events").startswith("401")
+ferro.succeed(f"test $(curl -s -b /tmp/op2 -o /dev/null -w '%{{http_code}}' '{ui}/api/runs/99999999/events') = 404")
+
+# The daily cost cap: `capped` may spend 0.0005 USD a UTC day and the fake Pi's first message costs 0.001, so its Run
+# (held: it would stay alive) is stopped with the reason and the Agent is paused until the next UTC midnight, which
+# keeps its assigned issue from getting a Run. The pause lifts when its time has passed, with nothing to run for it.
+ferro.succeed("touch /run/hold")
+ferro.succeed(start("capped"))
+ferro.wait_until_succeeds(f"{psql} \"select state || ':' || exit_reason from runs where agent = 'capped'\" | grep -qx 'failed:cost cap'")
+ferro.succeed(f"{psql} \"select cost >= 0.001 - 1e-9 and tokens >= 15 from runs where agent = 'capped'\" | grep -qx t")  # recorded on the Run
+ferro.wait_until_fails("pgrep fake-pi")  # its unit is gone
+ferro.succeed(f"{psql} \"select paused_until = (date_trunc('day', now() at time zone 'utc') + interval '1 day') at time zone 'utc' from agents_state where agent = 'capped'\" | grep -qx t")
+ferro.succeed(boss("/orgs/ferro/repos", '{"name":"r1","auto_init":true,"default_branch":"main"}') + " | grep -q 201")
+ferro.succeed(bot("boss", "/repos/ferro/r1/issues", '{"title":"for the capped","assignees":["capped"]}') + " | grep -q 201")
+capped_runs = f"{psql} \"select count(*) from runs where agent = 'capped' and repo = 'ferro/r1'\""
+ferro.sleep(6)  # three sweeps go by: the paused Agent is to get no Run
+assert ferro.succeed(capped_runs).strip() == "0"
+ferro.succeed(f"{psql} \"update agents_state set paused_until = now() - interval '1 second' where agent = 'capped'\"")
+ferro.wait_until_succeeds(f"test $({capped_runs}) -ge 1")  # Runnable again (and capped again at once)
+ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from runs where ended_at is null') = 0")
+ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from claims') = 0")
+ferro.succeed(f"{psql} \"select paused_until > now() from agents_state where agent = 'capped'\" | grep -qx t")
+n = ferro.succeed(f"{psql} \"select issue from runs where agent = 'capped' and repo = 'ferro/r1' limit 1\"").strip()
+ferro.succeed(bot("boss", f"/repos/ferro/r1/issues/{n}", '{"state":"closed"}') + " -X PATCH | grep -q 201")
+ferro.succeed("rm /run/hold")
+
+# The Agent page: the Operator's API lists every declared Agent; an unhealthy one carries its reason; the capped one's
+# spend, pause and recent Runs equal what the tables hold (queried here, not through the API).
+assert sorted(a["name"] for a in get("")) == sorted(["boss", "dev", "rev", "rev2", "plan", "squat", "ghoul", "capped", "nokey", "badmodel"])
+nokey = get("/nokey")
+assert (nokey["healthy"], nokey["reason"], nokey["role"], nokey["reports_to"], nokey["model"]) == (False, "the API key file of provider gone is missing or empty", "implementer", "boss", "gone/m"), nokey
+boss_agent = get("/boss")
+assert (boss_agent["healthy"], boss_agent["reason"], boss_agent["chatable"], boss_agent["reports_to"], boss_agent["description"], boss_agent["paused"], boss_agent["limits"]["daily_cost_cap"]) == (True, None, True, None, "owns", False, 10), boss_agent
+capped = get("/capped")
+today = float(ferro.succeed(f"{psql} \"select coalesce(sum(cost), 0) from runs where agent = 'capped' and started_at >= date_trunc('day', now() at time zone 'utc') at time zone 'utc'\""))
+until = ferro.succeed(f"{psql} \"select to_char(paused_until at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS') from agents_state where agent = 'capped'\"").strip()
+assert today >= 0.001 and abs(capped["spent_today"] - today) < 1e-9, (capped["spent_today"], today)
+assert capped["paused"] and capped["paused_until"].replace("T", " ").rstrip("Z") == until and capped["limits"] == {"daily_cost_cap": 0.0005}, capped
+assert [r["id"] for r in capped["runs"]] == [int(i) for i in ferro.succeed(f"{psql} \"select id from runs where agent = 'capped' order by id desc limit 10\"").split()] and capped["runs"], capped
+ferro.succeed(f"test $(curl -s -b /tmp/op2 -o /dev/null -w '%{{http_code}}' {ui}/api/agents/nobody) = 404")
+assert code("/tmp/anon", ui + "/api/agents").startswith("401") and code("/tmp/anon", ui + "/api/agents/capped").startswith("401")
