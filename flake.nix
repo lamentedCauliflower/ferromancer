@@ -102,6 +102,12 @@
           ${pkgs.nodejs}/bin/node ${./nix/tests/ask-operator.js} ${pkgs.pi-coding-agent}/bin/pi ${./nix/extensions/ask-operator}
           touch $out
         '';
+        # The chat page's question cards in headless Chromium, the built SPA against a mock API: the Run is found after a reload from the
+        # pending question, and each kind of card is answered by clicking (a 409 and an answered-already card included).
+        question-card = pkgs.runCommand "question-card" { FONTCONFIG_FILE = pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; }; } ''
+          ${pkgs.nodejs}/bin/node ${./nix/tests/question-card.js} ${pkgs.chromium}/bin/chromium ${pkgs.callPackage ./nix/web.nix { }}
+          touch $out
+        '';
         # src/pi.rs's types are written against one Pi version; fail when nixpkgs' Pi moves off it.
         pi-pin =
           let

@@ -4,6 +4,7 @@ import { Theme } from "@astryxdesign/core/theme";
 import { Heading } from "@astryxdesign/core/Heading";
 import { Badge } from "@astryxdesign/core/Badge";
 import { Button } from "@astryxdesign/core/Button";
+import { Card } from "@astryxdesign/core/Card";
 import { Link } from "@astryxdesign/core/Link";
 import { Selector } from "@astryxdesign/core/Selector";
 import { Table } from "@astryxdesign/core/Table";
@@ -12,7 +13,9 @@ import { CodeBlock } from "@astryxdesign/core/CodeBlock";
 import { Collapsible } from "@astryxdesign/core/Collapsible";
 import { ChatComposer, ChatLayout, ChatMessage, ChatMessageBubble, ChatMessageList, ChatToolCalls } from "@astryxdesign/core/Chat";
 import { Markdown } from "@astryxdesign/core/Markdown";
+import { RadioList, RadioListItem } from "@astryxdesign/core/RadioList";
 import { Text } from "@astryxdesign/core/Text";
+import { TextArea } from "@astryxdesign/core/TextArea";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { Timestamp } from "@astryxdesign/core/Timestamp";
 import { HStack } from "@astryxdesign/core/HStack";
@@ -275,8 +278,60 @@ function ChatStart() {
   );
 }
 
-// One entry of a Chat Run's transcript: the Operator's message, the Agent's (Markdown, as it arrives), or a tool call with its status.
-function ChatItem({ item }) {
+const shown = (a) => (a.cancelled ? "Cancelled" : a.confirmed != null ? (a.confirmed ? "Yes" : "No") : a.value);
+
+// A question the Agent asked (`ask_operator`). The answer is Pi's own response fields: `value` (a choice's option or free text),
+// `confirmed`, or `cancelled`. It shows read-only once answered, whether the stream says so or our POST did (the stream then
+// agrees); a 409 means someone else answered first or the Run is over, and the stream already carries the answer if there is one.
+function QuestionCard({ item, conversation }) {
+  const [value, setValue] = useState("");
+  const [sent, setSent] = useState(null);
+  const [taken, setTaken] = useState(false);
+  const [error, setError] = useState(null);
+  const answer = item.answer ?? sent;
+  const submit = (body) =>
+    fetch(`/api/conversations/${conversation}/questions/${encodeURIComponent(item.id)}/answer`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+      .then((r) => (r.status === 204 ? setSent(body) : r.status === 409 ? setTaken(true) : failure(r)))
+      .catch((e) => setError(e.message));
+  return (
+    <ChatMessage sender="assistant">
+      <Card maxWidth={480}>
+        <VStack gap={3}>
+          <Text weight="bold">{item.title}</Text>
+          {answer ? (
+            <Text>Answer: {shown(answer)}</Text>
+          ) : (
+            <>
+              {taken && <Banner status="warning" title="Already answered" />}
+              {error && <Banner status="error" title={`Could not answer: ${error}`} />}
+              {item.kind === "choice" && (
+                <RadioList label={item.title} isLabelHidden value={value} onChange={setValue} isDisabled={taken}>
+                  {item.options.map((o) => <RadioListItem key={o} label={o} value={o} />)}
+                </RadioList>
+              )}
+              {item.kind === "text" && <TextArea label={item.title} isLabelHidden value={value} onChange={setValue} isDisabled={taken} />}
+              <HStack gap={2}>
+                {item.kind === "confirm" ? (
+                  <>
+                    <Button label="Yes" isDisabled={taken} onClick={() => submit({ confirmed: true })} />
+                    <Button label="No" isDisabled={taken} onClick={() => submit({ confirmed: false })} />
+                  </>
+                ) : (
+                  <Button label="Answer" isDisabled={taken || value === ""} onClick={() => submit({ value })} />
+                )}
+                <Button label="Cancel" variant="secondary" isDisabled={taken} onClick={() => submit({ cancelled: true })} />
+              </HStack>
+            </>
+          )}
+        </VStack>
+      </Card>
+    </ChatMessage>
+  );
+}
+
+// One entry of a Chat Run's transcript: the Operator's message, the Agent's (Markdown, as it arrives), a question, or a tool call with its status.
+function ChatItem({ item, conversation }) {
+  if (item.type === "question") return <QuestionCard item={item} conversation={conversation} />;
   if (item.type === "message") {
     const user = item.role === "user";
     return (
@@ -306,6 +361,10 @@ function Conversation({ id }) {
   const [run, setRun] = useState(null);
   const [turns, setTurns] = useState({}); // Run id to its transcript
   const [error, setError] = useState(null);
+  // After a reload the Run is not known, but a pending question names it, and the stream replays the Run from its start, questions included.
+  useEffect(() => {
+    fetch(`/api/conversations/${id}/questions`).then((r) => (r.ok ? r.json() : [])).then((qs) => qs[0] && setRun((r) => r ?? qs[0].run), () => {});
+  }, [id]);
   useEffect(() => {
     if (run == null) return;
     const es = new EventSource(`/api/runs/${run}/events`);
@@ -327,7 +386,7 @@ function Conversation({ id }) {
       {error && <Banner status="error" title={`Could not send: ${error}`} />}
       <ChatLayout composer={<ChatComposer onSubmit={send} />}>
         <ChatMessageList>
-          {Object.values(turns).flatMap((items) => items).map((item, i) => <ChatItem key={i} item={item} />)}
+          {Object.values(turns).flatMap((items) => items).map((item, i) => <ChatItem key={i} item={item} conversation={id} />)}
         </ChatMessageList>
       </ChatLayout>
     </VStack>

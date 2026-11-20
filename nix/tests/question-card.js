@@ -1,0 +1,93 @@
+// The built SPA's chat page in headless Chromium (argv: chromium, the built web assets) against a mock API: after a "reload" the Run
+// is found from the pending question and its stream replays the questions, and each kind of card is answered through the page itself.
+const http = require("http"), fs = require("fs"), os = require("os"), path = require("path"), assert = require("assert"), { spawn } = require("child_process");
+const [chromium, dist] = process.argv.slice(2);
+const q = (id, kind, title, options = [], answer = null) => ({ type: "question", id, kind, title, options, answer });
+const items = [
+  q("q1", "choice", "Which colour?", ["red", "blue"]), q("q2", "confirm", "Sure?"), q("q3", "text", "Your name?"),
+  q("q4", "confirm", "Already done?", [], { confirmed: false }), q("q5", "choice", "Skip this?", ["a"]),
+];
+const posts = {}; // question id to the bodies posted for it
+const server = http.createServer((req, res) => {
+  let body = "";
+  req.on("data", d => (body += d));
+  req.on("end", () => {
+    const [, , , , , qid] = req.url.split("/");
+    if (req.url === "/api/conversations/1/questions") return res.end(JSON.stringify([{ run: 7, ...items[0], answer: undefined }]));
+    if (req.url === "/api/runs/7/events") {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      return items.forEach((item, index) => res.write(`event: item\nid: ${index + 1}\ndata: ${JSON.stringify({ index, item })}\n\n`)); // left open, like a live Run
+    }
+    if (req.method === "POST") {
+      (posts[qid] ??= []).push(JSON.parse(body));
+      return res.writeHead(qid === "q2" ? 409 : 204).end();
+    }
+    const file = path.join(dist, req.url.split("?")[0]);
+    const found = fs.existsSync(file) && fs.statSync(file).isFile();
+    res.writeHead(200, { "content-type": found ? { ".js": "text/javascript", ".css": "text/css" }[path.extname(file)] ?? "text/html" : "text/html" });
+    res.end(fs.readFileSync(found ? file : path.join(dist, "index.html")));
+  });
+});
+
+let proc;
+process.on("unhandledRejection", e => (console.error(e), proc?.kill(), process.exit(1)));
+setTimeout(() => (console.error("timeout"), proc?.kill(), process.exit(1)), 90000);
+const disabled = b => `(${b}.disabled || ${b}.getAttribute("aria-disabled") === "true")`;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+server.listen(0, "127.0.0.1", async () => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "chrome-"));
+  proc = spawn(chromium, ["--headless", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "about:blank"], { env: { ...process.env, HOME: profile } });
+  const port = await new Promise(resolve => proc.stderr.on("data", d => /ws:\/\/127\.0\.0\.1:(\d+)\//.test(d) && resolve(RegExp.$1)));
+  const [page] = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).filter(t => t.type === "page");
+  const ws = new WebSocket(page.webSocketDebuggerUrl), pending = {};
+  let n = 0;
+  ws.onmessage = m => { const r = JSON.parse(m.data); pending[r.id]?.(r); };
+  await new Promise(r => (ws.onopen = r));
+  const cdp = (method, params) => new Promise(r => { pending[++n] = r; ws.send(JSON.stringify({ id: n, method, params })); });
+  const ev = async expression => {
+    const { result } = await cdp("Runtime.evaluate", { expression, returnByValue: true });
+    assert(!result.exceptionDetails, JSON.stringify(result));
+    return result.result.value;
+  };
+  const until = async (expression, what) => {
+    for (let i = 0; i < 200; i++) if (await ev(expression)) return;
+    await sleep(100);
+    assert.fail(`timed out waiting for ${what}: ${await ev("document.body.innerText")}`);
+  };
+  const text = (t) => until(`document.body.innerText.includes(${JSON.stringify(t)})`, t);
+  // The card whose title is `t`: the nearest ancestor of that text that holds a button.
+  const card = t => `(() => { let e = [...document.querySelectorAll("*")].find(x => !x.children.length && x.textContent === ${JSON.stringify(t)}); while (e && !e.querySelector("button")) e = e.parentElement; return e; })()`;
+  const button = (t, label) => `[...${card(t)}.querySelectorAll("button")].find(b => b.textContent === ${JSON.stringify(label)})`;
+  const click = async (t, label) => (await until(`${button(t, label)} && !${disabled(button(t, label))}`, `${label} on ${t}`), ev(`${button(t, label)}.click()`));
+
+  await cdp("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/chat/1` });
+  for (const t of ["Which colour?", "Sure?", "Your name?", "Already done?", "Skip this?"]) await text(t);
+  // A question the stream says is answered is read-only: no buttons, the answer shown.
+  assert.strictEqual(await ev(`(() => { let e = [...document.querySelectorAll("*")].find(x => !x.children.length && x.textContent === "Already done?"); return e.parentElement.innerText + "|" + e.parentElement.querySelectorAll("button").length })()`), "Already done?\nAnswer: No|0");
+
+  // A choice cannot be submitted before one is picked.
+  assert.strictEqual(await ev(disabled(button("Which colour?", "Answer"))), true);
+  await ev(`${card("Which colour?")}.querySelector('input[value="blue"]').click()`);
+  await click("Which colour?", "Answer");
+  await text("Answer: blue");
+  assert.deepStrictEqual(posts.q1, [{ value: "blue" }]);
+
+  // A 409 says so and leaves the card closed.
+  await click("Sure?", "Yes");
+  await text("Already answered");
+  assert.deepStrictEqual(posts.q2, [{ confirmed: true }]);
+  await until(disabled(button("Sure?", "No")), "No disabled");
+
+  // Free text.
+  await ev(`(() => { const t = ${card("Your name?")}.querySelector("textarea"); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(t, "Ada"); t.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+  await click("Your name?", "Answer");
+  await text("Answer: Ada");
+  assert.deepStrictEqual(posts.q3, [{ value: "Ada" }]);
+
+  await click("Skip this?", "Cancel");
+  await text("Answer: Cancelled");
+  assert.deepStrictEqual(posts.q5, [{ cancelled: true }]);
+  assert(!posts.q4, "an answered card posts nothing");
+  console.log("question card: ok");
+  proc.kill(); server.close(); process.exit(0);
+});
