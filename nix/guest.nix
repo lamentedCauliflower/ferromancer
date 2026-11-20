@@ -60,7 +60,7 @@ let
   poolUsers = lib.genList (i: "pool${toString (i + 1)}") cfg.maxConcurrentRuns;
   # The Run's own Podman (ticket 20), started inside its namespaces so it ends with the unit: `docker` and `docker compose`
   # talk to this service through DOCKER_HOST. There is no user systemd session, hence cgroupfs and the file events logger.
-  # Podman keeps its images and layers in the Workspace's `containers` directory on the state volume (FERRO_CONTAINERS, wiped by ferro-run after
+  # Podman keeps its images and layers in the Workspace's `containers` directory on the Workspaces volume (FERRO_CONTAINERS, wiped by ferro-run after
   # the unit), and its runtime state (sockets, locks, networks) in the Run's runtime directory, which goes with the unit. That leaves the home and /dev/shm clean (the file lock).
   # It stays the Run's parent (not an exec) to take the containers and the service down when Pi ends.
   # `/run/systemd` is masked in runNs, or aardvark-dns looks for a user scope bus (spike 02).
@@ -111,7 +111,7 @@ let
     exec "$@"
   '';
   # Root-owned; the backend's only way to start or stop a Run unit (ticket 69).
-  # A Workspace is /state/workspaces/<pool user>/{home,containers} on the state volume's disk (a Run's clone and images
+  # A Workspace is /state/workspaces/<pool user>/{home,containers} on the Workspaces volume, a disk of its own (a Run's clone and images
   # must not live in the guest's RAM), created empty before the unit and removed, as root, after it: not by the unit,
   # whose TimeoutStopSec would cut a large wipe short (ticket 83). Recipe proven in spike 02.
   runHelper = pkgs.writeShellApplication {
@@ -298,13 +298,13 @@ in
     # Nothing else depends on this unit: Gitea and Postgres stay up if it stops or crashes.
     users.groups.ferromancer = { };
     # Workspace pool: one user per concurrent Run, each with a subuid/subgid range for rootless Podman (ticket 20).
-    # A Workspace (home and container storage, ticket 83) is on the state volume and mode 0700, so a Run cannot read another's. ferro-run wipes it before and after each Run.
+    # A Workspace (home and container storage, tickets 83 and 87) is on the Workspaces volume and mode 0700, so a Run cannot read another's. ferro-run wipes it before and after each Run.
     users.users = {
       ferromancer = { isSystemUser = true; group = "ferromancer"; };
     } // lib.listToAttrs (lib.genList (i: lib.nameValuePair "pool${toString (i + 1)}" {
       isNormalUser = true;
       home = "/state/workspaces/pool${toString (i + 1)}/home";
-      createHome = false; # ferro-run makes it, on the state volume
+      createHome = false; # ferro-run makes it, on the Workspaces volume
       autoSubUidGidRange = true;
     }) cfg.maxConcurrentRuns);
 
@@ -346,7 +346,7 @@ in
       "d /state/postgres 0700 postgres postgres -"
       "d /state/ferromancer 0700 ferromancer ferromancer -"
       "d /state/ferromancer/conversations 0700 ferromancer ferromancer -" # Chat Runs' session files, one directory per Conversation
-      "D /state/workspaces 0711 root root -" # Workspaces (one directory per pool user); what a crash left is removed at boot
+      "D /state/workspaces 0711 root root -" # the Workspaces volume's root (host.nix mounts it here; one directory per pool user); what a crash left is removed at boot
       "d /state/ferromancer-oauth 2750 gitea ferromancer -" # written by bootstrap, read by the backend
     ];
 

@@ -90,8 +90,13 @@ in
     };
     vm.stateSize = lib.mkOption {
       type = lib.types.ints.positive;
+      default = 10;
+      description = "Size in GiB of the state volume (sparse: it takes disk only as it fills). It holds Gitea, Postgres and the Run transcripts, and never a Workspace, so Runs cannot fill it.";
+    };
+    vm.workspacesSize = lib.mkOption {
+      type = lib.types.ints.positive;
       default = 40;
-      description = "Size in GiB of the state volume (sparse: it takes disk only as it fills). It holds Gitea, Postgres and every running Run's Workspace (clones, build output, container images), so size it for the Runs' workloads.";
+      description = "Size in GiB of the Workspaces volume (sparse: it takes disk only as it fills), shared by every running Run's Workspace (clones, build output, container images). When it is full only Runs fail, never Gitea or Postgres. Both volume sizes apply only when the image is created.";
     };
     vm.chatIdleSeconds = lib.mkOption {
       type = lib.types.ints.positive;
@@ -125,7 +130,7 @@ in
         # User-mode networking: the host's network config is untouched.
         interfaces = [{ type = "user"; id = "ferro"; mac = "02:00:00:00:00:01"; }];
         forwardPorts = [{ host.port = cfg.port; guest.port = 80; }];
-        # Only this volume survives a VM restart; the rest of the guest is tmpfs.
+        # Only these volumes survive a VM restart; the rest of the guest is tmpfs.
         shares = [{
           proto = "virtiofs";
           tag = "secrets";
@@ -137,6 +142,10 @@ in
           image = "state.img";
           mountPoint = "/state";
           size = cfg.vm.stateSize * 1024; # MiB, sparse
+        } {
+          image = "workspaces.img"; # its own disk: a Run that fills it never reaches Postgres or Gitea
+          mountPoint = "/state/workspaces";
+          size = cfg.vm.workspacesSize * 1024;
         }];
       };
     };

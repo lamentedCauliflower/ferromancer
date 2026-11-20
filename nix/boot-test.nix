@@ -111,8 +111,8 @@ let
     { bash = "echo web=$(curl -s -m 3 http://127.0.0.1:8080/)"; }
   ] ]);
   # `net` adds those two machines (and blocks the second from the Runs); `header` is Python that runs before the prelude;
-  # `only` keeps just those Agents; `pi` is the fake Pi script; `timeout` is the Run timeout of the Agent `timer`, in seconds.
-  mk = name: { net ? false, header ? (_: ""), only ? null, pi ? script net, timeout ? 20 }: pkgs.testers.runNixOSTest {
+  # `only` keeps just those Agents; `pi` is the fake Pi script; `timeout` is the Run timeout of the Agent `timer`, in seconds; `workspacesMiB` sizes the Workspaces volume.
+  mk = name: { net ? false, header ? (_: ""), only ? null, pi ? script net, timeout ? 20, workspacesMiB ? 1024 }: pkgs.testers.runNixOSTest {
     name = "ferro-${name}";
     nodes = lib.optionalAttrs net {
       outside = webNode "hello-internet";
@@ -157,9 +157,10 @@ let
         ferromancer.package = package;
         # Mimic the microVM: tmpfs root, one persistent state disk (vda, as there is no root disk).
         virtualisation.diskImage = null;
-        virtualisation.emptyDiskImages = [ 4096 ]; # a Run keeps its Workspace here, up to the `workspaces` check's ~1 GB of layers and a file larger than /run
+        virtualisation.emptyDiskImages = [ 1024 workspacesMiB ]; # vda: the state volume; vdb: the Workspaces volume, which a Run can fill (`workspaces` check)
         environment.systemPackages = [ pkgs.git pkgs.curl ];
         virtualisation.fileSystems."/state" = { device = "/dev/vda"; fsType = "ext4"; autoFormat = true; };
+        virtualisation.fileSystems."/state/workspaces" = { device = "/dev/vdb"; fsType = "ext4"; autoFormat = true; };
       };
     };
     testScript = { nodes, ... }: ''
@@ -204,8 +205,9 @@ in
       fakehost.wait_for_unit("http.service")
     '';
   };
-  # Workspaces on the state volume's disk: a Run writes more than /run could hold and builds an image of a gigabyte in many files (some owned by subuids); all of it is gone after the Run, however long that takes.
+  # Workspaces on a volume of their own: a Run writes more than /run could hold and builds an image of a gigabyte in many files (some owned by subuids); all of it is gone after the Run, however long that takes. A Run that fills the volume leaves Gitea and Postgres working.
   workspaces = mk "workspaces" {
+    workspacesMiB = 2048;
     pi = pkgs.writeText "fake-pi-workspaces.json" (builtins.toJSON [ [
       { bash = "sh ${./boot-test/workspaces-pi.sh} ${pkgs.pkgsStatic.busybox}"; }
       { bash = "while [ -e /run/hold ]; do sleep 1; done"; }
