@@ -7,7 +7,8 @@ let
   toGuest = p: guestSecrets + lib.removePrefix cfg.secretsDir p;
   # Only this root-only copy of the declared files is shared, never `secretsDir` itself.
   staged = "/run/ferromancer-secrets";
-  declared = [ cfg.operator.passwordFile ] ++ lib.mapAttrsToList (_: p: p.apiKeyFile) cfg.providers;
+  declared = [ cfg.operator.passwordFile ] ++ lib.mapAttrsToList (_: p: p.apiKeyFile) cfg.providers
+    ++ lib.optional (cfg.webSearch.apiKeyFile != null) cfg.webSearch.apiKeyFile;
   copySecrets = pkgs.writeShellApplication {
     name = "ferromancer-copy-secrets";
     runtimeInputs = [ pkgs.coreutils pkgs.findutils ];
@@ -70,6 +71,15 @@ in
         };
       });
     };
+    webSearch.apiKeyFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.str; # a string, never a path: it must not be copied into the Nix store
+      default = null;
+      description = ''
+        Host path of a file holding a Brave Search API key, inside `secretsDir`. Every Run is handed it like a provider key (as
+        `BRAVE_SEARCH_API_KEY`), which switches on the `web_search` tool of the default `web-search` extension (ticket 18). Without it
+        (null) no Agent's bundle has `web_search`; a configured file that is missing or empty leaves the tool failing for want of a key. Like the provider key, code and tools a Run executes can read it.
+      '';
+    };
     agents = lib.mkOption {
       default = { };
       description = "The Agents. Each becomes a restricted Gitea Bot account. Zero is valid.";
@@ -119,6 +129,7 @@ in
         inherit (cfg.vm) maxConcurrentRuns chatIdleSeconds;
         operator = cfg.operator // { passwordFile = toGuest cfg.operator.passwordFile; };
         providers = lib.mapAttrs (_: p: p // { apiKeyFile = toGuest p.apiKeyFile; }) cfg.providers;
+        webSearchKeyFile = lib.mapNullable toGuest cfg.webSearch.apiKeyFile;
       };
       # qemu user-mode gateway (IPv4 and IPv6), which it forwards to the host's loopback.
       ferromancer.runBlockedAddresses = [ "10.0.2.2" "fec0::2" ];

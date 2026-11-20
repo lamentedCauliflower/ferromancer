@@ -183,6 +183,11 @@ for u, other in [("pool1", "pool2"), ("pool2", "pool1")]:
     holders[hkey], creds = (pid, u), creds + [hcred]
     assert ferro.succeed(f"sudo -u {u} cat {hcred}").strip() == hkey
     assert ferro.succeed(f"grep -az ^FERRO_API_KEY= /proc/{pid}/environ | tr -d '\\0'").strip() == f"FERRO_API_KEY={hkey}"  # Pi's environment
+    # The Brave key (ticket 18) reaches Pi the same way: a credential only this Run's user reads, exported to Pi.
+    wcred = hcred.replace("provider-key", "web-search-key")
+    assert ferro.succeed(f"sudo -u {u} cat {wcred}").strip() == "sk-web"
+    assert ferro.succeed(f"grep -az ^BRAVE_SEARCH_API_KEY= /proc/{pid}/environ | tr -d '\\0'").strip() == "BRAVE_SEARCH_API_KEY=sk-web"
+    ferro.fail(f"sudo -u {other} cat {wcred}")
     for reader in [other, "ferromancer", "gitea"]:
         for path in [hcred, f"/proc/{pid}/environ"]:
             status, out = ferro.execute(f"sudo -u {reader} cat {path} 2>&1")

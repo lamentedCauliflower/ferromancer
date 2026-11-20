@@ -1,8 +1,9 @@
 # One read-only store path per Agent holding everything Pi needs except secrets. A Run gets a writable copy as Pi's
 # agent directory (Pi locks and writes files in it, so the store path itself cannot be used), which Pi reads
 # as settings.json, models.json and APPEND_SYSTEM.md (ticket 15 records the Pi 1.5.2 references), plus skills/ (discovered as <agent dir>/skills/*/SKILL.md) and the
-# extensions as local Pi packages in settings.json (loaded as they are, nothing installed; ticket 17).
-{ pkgs, lib, agents, providers, operator }:
+# extensions as local Pi packages in settings.json (loaded as they are, nothing installed; ticket 17), plus the default set (ticket 18).
+# `webSearch` is whether a Brave key is configured (services.ferromancer.webSearch.apiKeyFile): without one the `web-search` default is left out.
+{ pkgs, lib, agents, providers, operator, webSearch }:
 let
   prompt = a: lib.concatMapStringsSep "\n\n" lib.trim
     (map (f: builtins.replaceStrings [ "@operator@" ] [ operator ] (builtins.readFile f)) [ ./prompts/base.md ./prompts/${a.role}.md ] ++ lib.optional (a.prompt != "") a.prompt);
@@ -26,6 +27,13 @@ let
         || { echo "${src}: runtime dependencies are not supported in Pi extensions"; exit 1; }
       ln -s ${src} $out
     '';
+  # The default extension set (ticket 18): `todo`, `web-search` and `subagent` are pinned npm packages (chosen in the ticket's notes), `web-fetch` is
+  # Ferromancer's own, and MCP is Pi's built-in extension, so it needs no package, only `-builtin:mcp` to leave it out.
+  defaultPackages = lib.mapAttrs (_: extension) {
+    todo.npm = { name = "@ravshansbox/pi-todo"; version = "2.0.4"; hash = "sha256-4aCEbJMCp8PZW6RVj4ihAsi137BCrBz4vgmMnl+knug="; };
+    web-search.npm = { name = "@zeldrisho/pi-web-search"; version = "0.15.2"; hash = "sha256-0ptTfw05BtmjI+etu6pcyOAWOV6jgPSab7ZVS3xTqX8="; };
+    subagent.npm = { name = "@ravshansbox/pi-subagent"; version = "2.13.0"; hash = "sha256-/xzIgQCds33AuPQx37OqHDZb0HK0RNdWnseiR3KojYA="; };
+  } // { web-fetch = ./extensions/web-fetch; };
   json = name: v: pkgs.writeText name (builtins.toJSON v);
   # Each Role's default skills (ticket 47), ahead of the Agent's own `skills`; the planner's is ticket 48, the implementer's ticket 49, the reviewer's ticket 50.
   roleSkills = { owner = [ "grill-with-docs" "to-spec" "domain-modeling" ]; planner = [ "to-tickets" ]; implementer = [ "implement" "tdd" ]; reviewer = [ "code-review" ]; };
@@ -36,6 +44,8 @@ lib.mapAttrs (name: a:
     model = lib.concatStringsSep "/" (lib.tail (lib.splitString "/" a.model)); # ids may hold slashes
     p = providers.${provider} or { baseUrl = null; api = null; }; # an undeclared one is host.nix's assertion
     extensions = map extension a.extensions;
+    defaults = lib.attrValues (removeAttrs defaultPackages (a.defaultExtensions.exclude ++ lib.optional (!webSearch) "web-search"));
+    mcp = !(builtins.elem "mcp" a.defaultExtensions.exclude);
     skills = map skill (map (builtin: { inherit builtin; }) roleSkills.${a.role} ++ a.skills);
   in
   # `extensions` is for the checks, which build one on its own; `skillNames` is for the Config Mirror.
@@ -44,10 +54,12 @@ lib.mapAttrs (name: a:
         defaultProvider = provider;
         defaultModel = model;
         enableInstallTelemetry = false;
-        packages = extensions;
+        packages = defaults ++ extensions;
         defaultProjectTrust = "never"; # a cloned repo's .pi/ must not override the bundle
       } // lib.optionalAttrs (a.thinking != null) { defaultThinkingLevel = a.thinking; }
-        // lib.optionalAttrs (a.tools.exclude != [ ]) { defaultTools = map (t: "-${t}") a.tools.exclude; }); }
+        // lib.optionalAttrs (a.tools.exclude != [ ]) { defaultTools = map (t: "-${t}") a.tools.exclude; }
+        // lib.optionalAttrs (!mcp) { extensions = [ "-builtin:mcp" ]; }); }
+    { name = "mcp.json"; path = json "mcp.json" { mcpServers = a.mcpServers; }; } # Pi's built-in MCP client reads it; empty means no servers
     # The key is read from $FERRO_API_KEY, which the Run's unit is given (ticket 16), never stored here. Only an endpoint
     # of its own (with an `api`) needs its model declared; a bare baseUrl just proxies a built-in provider.
     { name = "models.json"; path = json "models.json" { providers.${provider} = { apiKey = "$FERRO_API_KEY"; }

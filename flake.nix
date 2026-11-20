@@ -73,12 +73,12 @@
           let
             custom = { apiKeyFile = "/run/secrets/local"; baseUrl = "http://x/v1"; api = "openai-completions"; };
             dev = agent // { role = "implementer"; thinking = "high"; prompt = "DEV-PROMPT"; tools.exclude = [ "bash" ]; };
-            rev = agent // { role = "reviewer"; model = "local/qwen/7b"; };
-            boss = agent // { role = "owner"; prompt = "BOSS-PROMPT"; };
+            rev = agent // { role = "reviewer"; model = "local/qwen/7b"; defaultExtensions.exclude = [ "mcp" "todo" ]; };
+            boss = agent // { role = "owner"; prompt = "BOSS-PROMPT"; mcpServers.files = { command = "x"; args = [ "/workspace" ]; }; };
             plan = agent // { role = "planner"; };
             bundles = { devAgent ? dev, local ? custom }:
               let c = (hostWith { services.ferromancer = { agents = { inherit rev boss plan; dev = devAgent; }; providers.local = local; }; }).config.services.ferromancer;
-              in import ./nix/bundle.nix { inherit pkgs lib; inherit (c) agents providers; operator = c.operator.username; };
+              in import ./nix/bundle.nix { inherit pkgs lib; inherit (c) agents providers; operator = c.operator.username; webSearch = true; };
             b = bundles { };
             moved = other: lib.attrNames (lib.filterAttrs (n: v: v.outPath != b.${n}.outPath) other);
           in
@@ -92,6 +92,16 @@
               and .enableInstallTelemetry == false' ${b.rev}/settings.json
             jq -e '.providers == {anthropic: {apiKey: "$FERRO_API_KEY"}}' ${b.dev}/models.json
             jq -e '.providers.local == {apiKey: "$FERRO_API_KEY", baseUrl: "http://x/v1", api: "openai-completions", models: [{id: "qwen/7b", reasoning: false}]}' ${b.rev}/models.json
+            # The default extension set (ticket 18): every Agent has MCP (Pi's built-in, with no servers unless declared), todo, web search, web fetch
+            # and sub-agents; one that excludes some lacks exactly those.
+            pkgs_of() { jq -r '.packages[]' $1/settings.json | while read -r p; do jq -r .name $p/package.json; done | sort | tr '\n' ' '; }
+            test "$(pkgs_of ${b.dev})" = "@ravshansbox/pi-subagent @ravshansbox/pi-todo @zeldrisho/pi-web-search ferro-web-fetch "
+            test "$(pkgs_of ${b.boss})" = "$(pkgs_of ${b.dev})"
+            jq -e 'has("extensions") | not' ${b.dev}/settings.json
+            jq -e '.mcpServers == {}' ${b.dev}/mcp.json
+            jq -e '.mcpServers == {files: {command: "x", args: ["/workspace"]}}' ${b.boss}/mcp.json
+            test "$(pkgs_of ${b.rev})" = "@ravshansbox/pi-subagent @zeldrisho/pi-web-search ferro-web-fetch "
+            jq -e '.extensions == ["-builtin:mcp"]' ${b.rev}/settings.json
             # Every Role's prompt is the base, its Role default, then the Agent's own, in that order.
             ${lib.concatMapStrings (x: ''
               { sed s/@operator@/op/ ${./nix/prompts/base.md}; echo; cat ${./nix/prompts/${x.role}.md}; ${lib.optionalString (x.own != "") "echo; echo ${x.own};"} } | diff - ${b.${x.name}}/APPEND_SYSTEM.md
@@ -129,6 +139,25 @@
         '';
         # A pinned GitHub, built-in and inline skill and a pinned npm and git extension all load in real Pi, offline.
         pi-packages = import ./nix/pi-packages-test.nix { inherit pkgs lib hostWith agent; };
+        # The default extension set in real Pi, offline, against a mock model (ticket 18): the default bundle offers todo, subagent, web_fetch and
+        # web_search with MCP present and idle, a bundle with some excluded lacks them, a Run without a Brave key has no web_search, and a declared
+        # stdio MCP server's tool is offered.
+        default-extensions =
+          let
+            bundle = webSearch: n: a:
+              let c = (hostWith { services.ferromancer.agents.${n} = agent // a; }).config.services.ferromancer;
+              in (import ./nix/bundle.nix { inherit pkgs lib webSearch; inherit (c) agents providers; operator = c.operator.username; }).${n};
+            def = bundle true "def" { };
+            lean = bundle true "lean" { defaultExtensions.exclude = [ "mcp" "todo" "web-fetch" ]; };
+            keyless = bundle false "keyless" { };
+            mcp = bundle true "mcp" { mcpServers.echo = { command = "${pkgs.nodejs}/bin/node"; args = [ ./nix/tests/mcp-echo.js ]; exposure = "direct"; }; };
+          in
+          pkgs.runCommand "default-extensions" { } ''
+            # A Run's writable copies of the bundles.
+            cp -rL --no-preserve=mode ${def} def && cp -rL --no-preserve=mode ${lean} lean && cp -rL --no-preserve=mode ${keyless} keyless && cp -rL --no-preserve=mode ${mcp} mcp
+            ${pkgs.nodejs}/bin/node ${./nix/tests/default-extensions.js} ${pkgs.pi-coding-agent}/bin/pi $PWD/def $PWD/lean $PWD/keyless $PWD/mcp
+            touch $out
+          '';
         # The ask_operator and memory extensions in real Pi, offline, against a mock model: the tool is registered with `-e` (a Chat Run) and
         # absent without it (a Task Run), Pi raises the extension UI request, and the answer, a dismissal or an abort reaches the tool.
         ask-operator = pkgs.runCommand "ask-operator" { } ''

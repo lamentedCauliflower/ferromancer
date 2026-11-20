@@ -56,6 +56,30 @@ lib.types.submodule {
       default = [ ];
       description = "Pi packages loaded into every Run, fetched at build time with the given hash (a wrong one fails the build). Runtime `dependencies` are not supported: the build refuses a package that declares any.";
     };
+    defaultExtensions.exclude = lib.mkOption {
+      type = lib.types.listOf (lib.types.enum [ "mcp" "todo" "web-search" "web-fetch" "subagent" ]);
+      default = [ ];
+      example = [ "web-search" ];
+      description = ''
+        Default extensions to leave out of this Agent's bundle (ticket 18); every Agent has the rest, in Task and Chat Runs.
+        `mcp` is Pi's built-in MCP client, `todo` the `todo` tool, `web-search` the Brave `web_search` tool (usable only when
+        `services.ferromancer.webSearch.apiKeyFile` is set), `web-fetch` the `web_fetch` tool and `subagent` the `subagent` tool.
+        More extensions go in `extensions`.
+      '';
+    };
+    mcpServers = lib.mkOption {
+      type = lib.types.attrsOf (lib.types.attrsOf lib.types.anything);
+      default = { };
+      example = lib.literalExpression ''{ files = { command = "''${pkgs.mcp-server-filesystem}/bin/mcp-server-filesystem"; args = [ "/workspace" ]; }; docs.url = "https://example.com/mcp"; }'';
+      description = ''
+        MCP servers for Pi's built-in MCP client, written as the bundle's `mcp.json` (the `mcpServers` entries of Pi's docs/mcp.md:
+        `command` and `args` for a stdio server, `url` for an HTTP one, plus `env`, `headers`, `timeout`, `exposure`, `description`). With none, MCP is
+        present but idle. A stdio server's command must already exist in the guest or the store (nothing is installed at Run time), and it
+        runs as the Run's pool user inside the Run's network namespace, like `bash`. `${"$"}{VAR}` in `env` and `headers` reads the Run's
+        environment, which holds only the provider key (`FERRO_API_KEY`) and the Brave key. These values land in the Nix store, so never write a secret into them.
+        Ignored when `mcp` is in `defaultExtensions.exclude`.
+      '';
+    };
     dailyCostCap = lib.mkOption {
       type = lib.types.nullOr lib.types.number;
       default = 10;

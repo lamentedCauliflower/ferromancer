@@ -75,7 +75,7 @@ let
       fi
     '';
   };
-  bundles = import ./bundle.nix { inherit pkgs lib; inherit (cfg) agents providers; operator = cfg.operator.username; };
+  bundles = import ./bundle.nix { inherit pkgs lib; inherit (cfg) agents providers; operator = cfg.operator.username; webSearch = cfg.webSearchKeyFile != null; };
   # What ferro-run knows of each Agent: its bundle and its provider's key file (in the share). An undeclared provider is host.nix's assertion.
   agentCases = lib.concatStringsSep "\n" (lib.mapAttrsToList (n: b:
     let key = (cfg.providers.${lib.head (lib.splitString "/" cfg.agents.${n}.model)} or { apiKeyFile = ""; }).apiKeyFile;
@@ -137,6 +137,11 @@ let
     fi
     FERRO_API_KEY=$(${pkgs.coreutils}/bin/cat "$CREDENTIALS_DIRECTORY/provider-key") || exit 1
     export FERRO_API_KEY
+    # The default `web_search` tool (ticket 18) is in the bundle only when a Brave key is configured; it is read from the environment.
+    if [ -s "$CREDENTIALS_DIRECTORY/web-search-key" ]; then
+      BRAVE_SEARCH_API_KEY=$(${pkgs.coreutils}/bin/cat "$CREDENTIALS_DIRECTORY/web-search-key") || exit 1
+      export BRAVE_SEARCH_API_KEY
+    fi
     exec "$@"
   '';
   # Root-owned; the backend's only way to start or stop a Run unit (ticket 69).
@@ -215,6 +220,11 @@ let
           # after it. The wipe stays inside the Workspace: the user is one of the pool's (checked above), /state/workspaces
           # is root's alone to change, and rm does not follow symlinks. Subuid-owned layers are plain files to root. It runs
           # before the Run too, for what a crash left, and first stops any unit of this user still alive (also on SIGTERM, when the backend stops under a Run). Unlike a unit's ExecStopPost it is bounded by nothing but the disk.
+          # The Brave key, when one is configured and not empty (only root reads it): the unit gets a private copy (an empty file leaves `web_search` failing for want of a key).
+          web=()
+          ${lib.optionalString (cfg.webSearchKeyFile != null) ''
+            if [ -s ${lib.escapeShellArg cfg.webSearchKeyFile} ]; then web=(-p "LoadCredential=web-search-key:"${lib.escapeShellArg cfg.webSearchKeyFile}); fi
+          ''}
           exec {lock}>"/run/ferro-run-$user.lock"
           flock "$lock"
           wipe() { reap "$user"; rm -rf --one-file-system "$ws"; }
@@ -223,7 +233,7 @@ let
           install -d -m 0700 -o "$user" "$ws" "$ws/home" "$ws/containers"
           systemd-run --system --quiet --pipe --wait --collect --unit="ferro-run-$id.service" \
             -p "User=$user" -p Delegate=yes -p "RuntimeDirectory=$user" "''${where[@]}" \
-            -p "LoadCredential=provider-key:$keyfile" \
+            -p "LoadCredential=provider-key:$keyfile" "''${web[@]}" \
             -p "RuntimeMaxSec=$timeout" -p KillMode=control-group -p TimeoutStopSec=5 \
             -p PrivateTmp=yes -p PrivateIPC=yes -p TemporaryFileSystem=/dev/shm:mode=1777 \
             -E "HOME=$ws/home" -E "FERRO_CONTAINERS=$ws/containers" -E "XDG_RUNTIME_DIR=/run/$user" -E PATH=/run/wrappers/bin:/run/current-system/sw/bin \
@@ -266,6 +276,11 @@ in
       options.baseUrl = lib.mkOption { type = lib.types.nullOr lib.types.str; default = null; };
       options.api = lib.mkOption { type = lib.types.nullOr lib.types.str; default = null; };
     });
+  };
+  options.ferromancer.webSearchKeyFile = lib.mkOption {
+    type = lib.types.nullOr lib.types.str; # a string, never a path: no store copy
+    default = null;
+    description = "A Brave Search API key file in the share. ferro-run hands it to each Run as the credential `web-search-key`, exported as BRAVE_SEARCH_API_KEY; without one (null) the bundles have no `web_search` tool.";
   };
   options.ferromancer.maxConcurrentRuns = lib.mkOption {
     type = lib.types.ints.positive;

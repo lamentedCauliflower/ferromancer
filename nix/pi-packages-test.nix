@@ -1,6 +1,7 @@
 # Skills and extensions (ticket 17), offline: the fixtures under nix/tests stand in for the registry, GitHub and a git
 # remote, served from the store to the real fixed-output fetchers, so the pinned hashes are genuinely checked. The real
-# Pi then lists what it loaded from a Run's writable copy of the bundle.
+# Pi then lists what it loaded from a Run's writable copy of the bundle. The default extensions (ticket 18) come with the Agent and are
+# the real pinned packages, fetched at build time.
 { pkgs, lib, hostWith, agent }:
 let
   tests = ./tests;
@@ -18,7 +19,10 @@ let
   gitRev = "6f41919372d361d77504556091275acff423a911";
   # The same fetchers, reading a store path in place of the network.
   local = tgz: args: args // { url = "file://${tgz}${lib.optionalString (lib.hasSuffix "-tgz" tgz.name) "/t.tgz"}"; nativeBuildInputs = (args.nativeBuildInputs or [ ]) ++ [ tgz ]; };
-  fetchurl = args: pkgs.fetchurl (self: let a = lib.toFunction args self; in local (if lib.hasInfix "registry" a.url then npmTgz else ghTgz) a);
+  # (a registry package other than the fixture is a real one, the default extensions of ticket 18: plain attributes, never fetchzip's function)
+  fetchurl = args:
+    if builtins.isAttrs args && lib.hasInfix "registry" args.url && !lib.hasInfix "@scope/" args.url then pkgs.fetchurl args
+    else pkgs.fetchurl (self: let a = lib.toFunction args self; in local (if lib.hasInfix "registry" a.url then npmTgz else ghTgz) a);
   testPkgs = pkgs // {
     inherit fetchurl;
     fetchFromGitHub = pkgs.fetchFromGitHub.override { fetchzip = pkgs.fetchzip.override { inherit fetchurl; }; };
@@ -33,7 +37,7 @@ let
   git = { url = "https://example.com/ext-git"; rev = gitRev; hash = "sha256-7MDV14qenayso7TYJki7XcpkgucPWHHABRu+b07cbl8="; };
   b =
     let c = (hostWith { services.ferromancer.agents.dev = agent // { inherit skills; extensions = [ { inherit npm; } { inherit git; } ]; }; }).config.services.ferromancer;
-    in (import ./bundle.nix { pkgs = testPkgs; inherit lib; inherit (c) agents providers; operator = c.operator.username; }).dev;
+    in (import ./bundle.nix { pkgs = testPkgs; inherit lib; webSearch = true; inherit (c) agents providers; operator = c.operator.username; }).dev;
   # A pinned hash is the fetch's fixed output hash, so a wrong one fails the build with `hash mismatch in fixed-output
   # derivation` (a build failure cannot be asserted from inside a build: to see it, change a digit of a hash above and build this check).
   fetchedHashes = map (e: e.fetched.outputHash) b.extensions;
@@ -46,6 +50,8 @@ pkgs.runCommand "pi-packages" { nativeBuildInputs = [ pkgs.jq ]; } ''
     ${pkgs.pi-coding-agent}/bin/pi --mode rpc --no-session > out.json
   jq -c '.data.commands[] | {name, source}' out.json
   jq -e '[.data.commands[] | select(.source != "extension" or (.sourceInfo.source | startswith("builtin") | not)) | .name] | sort
-    == ["fixture-git", "fixture-npm", "skill:ferro-placeholder", "skill:ghs", "skill:hi", "skill:implement", "skill:tdd"]' out.json
+    == ["fixture-git", "fixture-npm", "skill:ferro-placeholder", "skill:ghs", "skill:hi", "skill:implement", "skill:tdd", "todos"]' out.json
+  # The default set (ticket 18): `todos` above is the todo extension's, and MCP is Pi's built-in client, present with no servers.
+  jq -e '[.data.commands[] | select(.name == "mcp") | .sourceInfo.source | startswith("builtin")] == [true]' out.json
   touch $out
 ''

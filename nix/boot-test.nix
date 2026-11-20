@@ -166,6 +166,7 @@ let
           "f /run/host-secrets/op 0400 root root - hunter2hunter2"
           "f /run/host-secrets/anthropic 0400 root root - sk-test"
           "f /run/host-secrets/other 0400 root root - sk-other"
+          "f /run/host-secrets/websearch 0400 root root - sk-web"
         ];
         ferromancer.maxConcurrentRuns = 2;
         ferromancer.chatIdleSeconds = 30; # long enough for the chat sections to finish a turn and send the next message in time
@@ -191,6 +192,7 @@ let
         ferromancer.providers.anthropic.apiKeyFile = "/run/host-secrets/anthropic";
         ferromancer.providers.other.apiKeyFile = "/run/host-secrets/other";
         ferromancer.providers.gone.apiKeyFile = "/run/host-secrets/gone"; # never created
+        ferromancer.webSearchKeyFile = "/run/host-secrets/websearch"; # the default `web_search` extension's Brave key (ticket 18)
         # The test's providers and models are made up, so Pi's real catalogue would call them unknown.
         ferromancer.pi.models = pkgs.writeText "models.json" (builtins.toJSON { anthropic = [ "m" ]; other = [ "m" ]; gone = [ "m" ]; });
         ferromancer.package = package;
