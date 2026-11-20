@@ -9,3 +9,4 @@
 - [ ] A sub-agent's usage is added to its parent Run's recorded tokens and cost (e.g. the extension reports child usage in its tool result details or a custom record the backend reads, or the child runs in RPC mode and the extension forwards usage)
 - [ ] The daily cost cap counts it: a VM or real-Pi test where only sub-agent spend crosses the cap pauses the Agent
 - [ ] If usage can't be captured reliably, the subagent extension is off by default and the ticket says why
+- [ ] Fix the `nix` check race seen in ticket 94: the wait for the devenv-shell Run (`ls in-shell || ! state = running`, around `nix.py` line 171) is satisfied while that Run is still queued, so the GC step can start before the shell exists; wait on the Run actually being in its shell (found reviewing ticket 94)
