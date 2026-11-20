@@ -9,3 +9,4 @@
 - [ ] A fake-Pi Run that spawns background processes and sleeps past its timeout is killed
 - [ ] No processes from that Run remain afterwards
 - [ ] The Run is recorded as timed_out, and its Claim is released
+- [ ] A Run with running containers (ticket 20's `podman system service` and compose stacks) is killed at its timeout at once, with no 90 s stop timeout, and leaves no container processes or mounts; the same fast path serves cancel (ticket 42) (found reviewing ticket 20)
