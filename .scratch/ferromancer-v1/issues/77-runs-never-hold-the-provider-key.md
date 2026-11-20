@@ -4,10 +4,10 @@
 
 **Blocked by:** 16 (Real Pi runs with provider keys)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] The Operator chose to keep the env-var design (close this ticket) or to build the proxy
-- [ ] If built: no process in a Run's unit has the real key in its environment, argv or readable files; the proxy is the only holder in the guest
-- [ ] If built: the proxy forwards only to the Run's own provider endpoint, identifies the Run by the forwarded port or a per-Run token, and refuses other paths and hosts
-- [ ] If built: the boot VM test shows the fake Pi's requests reach a stand-in provider with the real key while the Run's environment holds only the dummy
-- [ ] If built: a real-provider smoke run (DeepSeek, as in ticket 16's notes) still records tokens and cost
+- [x] The Operator chose to keep the env-var design (close this ticket) or to build the proxy. **Decision (2026-11-20): keep the env-var design.** The Operator accepts that tools and code a Run executes can read its provider key
+- [ ] ~~If built: no process in a Run's unit has the real key in its environment, argv or readable files; the proxy is the only holder in the guest~~ Not built (Operator decision)
+- [ ] ~~If built: the proxy forwards only to the Run's own provider endpoint, identifies the Run by the forwarded port or a per-Run token, and refuses other paths and hosts~~ Not built (Operator decision)
+- [ ] ~~If built: the boot VM test shows the fake Pi's requests reach a stand-in provider with the real key while the Run's environment holds only the dummy~~ Not built (Operator decision)
+- [ ] ~~If built: a real-provider smoke run (DeepSeek, as in ticket 16's notes) still records tokens and cost~~ Not built (Operator decision)
