@@ -45,6 +45,7 @@ let
   script = pkgs.writeText "fake-pi-script.json" (builtins.toJSON [ [
     { bash = "id -un"; }
     { bash = "ls -A $HOME | wc -l"; }
+    # The Pi at work for a while: Runs stay observable as running, and the two started together overlap.
     { bash = "echo mine > $HOME/mine; sleep 3"; }
     { bash = ''for d in /home/pool*; do [ "$d" = "$HOME" ] || cat $d/mine; done 2>&1''; }
     { bash = "echo $XDG_RUNTIME_DIR"; }
@@ -53,7 +54,7 @@ let
     { bash = ''
       who=$(basename $XDG_RUNTIME_DIR); echo $who > $HOME/who
       for p in 4000 400''${who#pool}; do ${py} -m http.server $p -d $HOME >/dev/null 2>&1 & done
-      sleep 1
+      for i in $(seq 100); do curl -sf -m 1 -o /dev/null http://127.0.0.1:4000/who && break; sleep 0.1; done  # until it answers
       echo "own=$(curl -s -m 3 http://127.0.0.1:4000/who)"
       echo "internet=$(curl -s -m 5 http://outside:8000/)"
       echo "gitea=$(curl -s -m 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/api/healthz)"
@@ -363,7 +364,7 @@ pkgs.testers.runNixOSTest {
     # the PR "checking" for a moment and a merge then gets 405; so with nothing drifting, no team, membership or rule is written.
     writes = "journalctl -u gitea --no-pager | grep -cE 'completed (PATCH|PUT|DELETE) /api/v1/(teams/|repos/ferro/r1/branch_protections)'"
     before_writes = ferro.succeed(writes)
-    ferro.sleep(6)  # a few sweeps
+    ferro.sleep(6)  # three sweeps (2 s each) go by: nothing is to happen, so there is no state to wait for
     assert ferro.succeed(writes) == before_writes, "a sweep wrote a team, membership or protection rule that was already right"
     ferro.fail("cd /tmp/agit-dev && git push origin HEAD:main")
     merge, ok = '{"Do":"merge"}', " | grep -q '^2'"
@@ -408,7 +409,7 @@ pkgs.testers.runNixOSTest {
     ferro.systemctl("restart ferromancer")  # idempotent: nothing new, tokens reused
     ferro.wait_for_open_port(8080)
     ferro.wait_until_succeeds(f"test $(curl -s -o /dev/null -w '%{{http_code}}' -u op:hunter2hunter2 {gitea}/teams/{member}) = 404")
-    ferro.sleep(5)
+    ferro.sleep(5)  # two sweeps go by: nothing is to be made or replaced
     assert ferro.succeed("; ".join(tok.format(n) for n in agents)) == tokens_before
     assert held() == held_before  # no token made or replaced
     ferro.succeed(bot("dev", "/user/repos", '{"name":"nope"}') + " | grep -q 403")
@@ -449,7 +450,7 @@ pkgs.testers.runNixOSTest {
     ferro.succeed(f"{psql} \"delete from agent_tokens where agent = 'squat'\"")
     ferro.systemctl("restart ferromancer")
     ferro.wait_until_succeeds(health("squat") + " | grep -qx 'false:username taken by a non-Agent account'")
-    ferro.sleep(5)  # and the retries leave it be
+    ferro.sleep(5)  # two sweeps of retries go by and leave it be
     assert ferro.succeed(tok.format("squat")).strip() == ""
     ferro.succeed("curl -sf -u squat:hunter2hunter2 " + gitea + "/user | grep -q '\"email\":\"squat@example.com\"'")  # password and email kept
     ferro.succeed(f"curl -sf -u op:hunter2hunter2 {gitea}/users/squat | grep -q '\"type\":\"User\"'")  # and not converted
@@ -464,7 +465,7 @@ pkgs.testers.runNixOSTest {
     ferro.succeed(bot("boss", "/repos/ferro/r1/issues", '{"title":"for the unhealthy"}') + " | grep -q 201")
     for n in ["nokey", "badmodel"]:
         ferro.succeed(bot("boss", "/repos/ferro/r1/issues/4", f'{{"assignees":["{n}"]}}') + " -X PATCH | grep -q 201")
-        ferro.sleep(6)  # a few sweeps
+        ferro.sleep(6)  # three sweeps go by: no Run is to start
         assert ferro.succeed(f"{psql} \"select count(*) from runs where agent = '{n}'\"").strip() == "0"
     ferro.succeed(bot("boss", "/repos/ferro/r1/issues/4", '{"state":"closed"}') + " -X PATCH | grep -q 201")
 
@@ -563,7 +564,7 @@ pkgs.testers.runNixOSTest {
     ferro.succeed(boss("/repos/ferro/r2/issues", '{"title":"build it"}', "POST") + " | grep -q 201")
     ferro.succeed(boss("/repos/ferro/r2/issues/2/dependencies", '{"owner":"ferro","repo":"r2","index":1}', "POST") + " | grep -q 201")
     ferro.succeed(boss("/repos/ferro/r2/issues/2", '{"assignees":["dev"]}', "PATCH") + " | grep -q 201")
-    ferro.sleep(7)  # several sweeps
+    ferro.sleep(7)  # three sweeps go by: no Run is to start while blocked
     task = "select count(*) from runs where repo = 'ferro/r2' and issue = 2"
     assert ferro.succeed(f"{psql} \"{task}\"").strip() == "0"
     ferro.succeed(boss("/repos/ferro/r2/issues/1", '{"state":"closed"}', "PATCH") + " | grep -q 201")
@@ -571,7 +572,7 @@ pkgs.testers.runNixOSTest {
     assert ferro.succeed(f"{psql} 'select repo || issue from claims'").strip() == "ferro/r22"  # held while it runs
     ferro.wait_until_succeeds(f"test $({psql} \"{task} and state = 'succeeded'\") = 1")
     ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from claims') = 0")  # released
-    ferro.sleep(5)  # the issue is closed, and a second Run would have started during the first
+    ferro.sleep(5)  # two sweeps go by: the issue is closed, and a second Run would have started during the first
     assert ferro.succeed(f"{psql} \"{task}\"").strip() == "1"
     rid, user = ferro.succeed(f"{psql} \"select id, workspace_user from runs where repo = 'ferro/r2'\"").strip().split("|")
     session = ferro.succeed(f"cat /state/ferromancer/runs/{rid}.jsonl")
@@ -624,25 +625,44 @@ pkgs.testers.runNixOSTest {
     ferro.succeed("test $(ipcs -q | grep -c '^0x') = 0")
     ferro.succeed("test $(pgrep -c passt) = 2")  # one per Run (pasta is passt under another name; its process is passt.avx2 or passt)
     # Each held Run's unit holds its own Agent's provider key as a credential and exports it to Pi, and nobody else sees it:
-    # not the other Run's user, the backend, argv, the unit's properties (Environment) or any file but the credential.
+    # not the other Run's user, the backend, argv, the unit's properties (Environment), another process's environment
+    # or any file but the credentials. Every "cannot" below says why (EACCES, not a typo), and each search has a control
+    # that it finds the real thing, so an empty answer cannot mean a search that looks nowhere.
     # The patterns are written `[s]k-...` so that grep's own command line does not match.
+    holders, creds = {}, []
     for u, other in [("pool1", "pool2"), ("pool2", "pool1")]:
         hrun, who = sql(f"select id || ' ' || agent from runs where workspace_user = '{u}' and state = 'running'").split()
         hkey = {"dev": "sk-test", "rev": "sk-other"}[who]
         hunit, hcred = f"ferro-run-{hrun}.service", f"/run/credentials/ferro-run-{hrun}.service/provider-key"
+        pid = ferro.succeed(f"pgrep -u {u} fake-pi").strip()
+        holders[hkey], creds = (pid, u), creds + [hcred]
         assert ferro.succeed(f"sudo -u {u} cat {hcred}").strip() == hkey
-        assert ferro.succeed(f"grep -az ^FERRO_API_KEY= /proc/$(pgrep -u {u} fake-pi)/environ | tr -d '\\0'").strip() == f"FERRO_API_KEY={hkey}"  # Pi's environment
+        assert ferro.succeed(f"grep -az ^FERRO_API_KEY= /proc/{pid}/environ | tr -d '\\0'").strip() == f"FERRO_API_KEY={hkey}"  # Pi's environment
         for reader in [other, "ferromancer", "gitea"]:
-            ferro.fail(f"sudo -u {reader} cat {hcred}")
-            ferro.fail(f"sudo -u {reader} cat /proc/$(pgrep -u {u} fake-pi)/environ")
-        ferro.fail(f"systemctl show {hunit} | grep -a -e '[s]k-test' -e '[s]k-other'")  # in no property, Environment included
-        ferro.fail(f"systemctl show -p Environment {hunit} | grep -q FERRO_API_KEY")
-    ferro.succeed("test -z \"$(grep -l -a -e '[s]k-test' -e '[s]k-other' /proc/[0-9]*/cmdline 2>/dev/null)\"")  # in no process's argv (grep exits 2 on a process that has gone)
-    ferro.succeed("test -n \"$(grep -l -a 'FERRO_API_KEY=[s]k-test' /proc/[0-9]*/environ 2>/dev/null)\"")  # control: the search does find an environment
+            for path in [hcred, f"/proc/{pid}/environ"]:
+                status, out = ferro.execute(f"sudo -u {reader} cat {path} 2>&1")
+                assert status != 0 and "Permission denied" in out and hkey not in out, (reader, path, out)
+        show = ferro.succeed(f"systemctl show {hunit}")
+        props = dict(l.split("=", 1) for l in show.splitlines() if "=" in l)
+        assert (props["Id"], props["ActiveState"]) == (hunit, "active"), props  # control: the running unit's own properties
+        assert "FERRO_API_KEY" not in props["Environment"] and "sk-test" not in show and "sk-other" not in show, props["Environment"]
+    # In no process's argv (grep exits 1 on no match and 2 on a process that has gone, hence the `|| true`) ...
+    assert ferro.succeed("grep -l -a '[f]ake-pi' /proc/[0-9]*/cmdline || true") != ""  # control: argv is searched
+    assert ferro.succeed("grep -l -a -e '[s]k-test' -e '[s]k-other' /proc/[0-9]*/cmdline || true") == ""
+    # ... in the environment of its own Run's Pi and the processes under it (they inherit it), and of no process of
+    # any other user (a process that has gone before stat reads it is no longer a leak) ...
+    for hkey, (pid, u) in holders.items():
+        rows = ferro.succeed(f"for f in $(grep -l -a 'FERRO_API_KEY=[{hkey[0]}]{hkey[1:]}' /proc/[0-9]*/environ); do echo $f $(stat -c %U $(dirname $f)); done || true")
+        rows = [l.split() for l in rows.splitlines()]
+        assert f"/proc/{pid}/environ" in [r[0] for r in rows] and {r[1] for r in rows if len(r) == 2} == {u}, (hkey, rows)
+    # ... and in no file but the two credentials (the Runs' transcripts are the record of what the fake Pi echoed, the
+    # share is where the keys come from).
+    files = ferro.succeed("grep -rla -e '[s]k-test' -e '[s]k-other' --exclude-dir=host-secrets --exclude-dir=runs /run /tmp /var /home /state /root /etc || true").split()
+    assert sorted(files) == sorted(creds), files
     ferro.succeed(boss("/orgs/ferro/repos", '{"name":"r3","auto_init":true,"default_branch":"main"}', "POST") + " | grep -q 201")
     ferro.succeed(boss("/repos/ferro/r3/issues", '{"title":"waits"}', "POST") + " | grep -q 201")
     ferro.succeed(boss("/repos/ferro/r3/issues/1", '{"assignees":["dev"]}', "PATCH") + " | grep -q 201")
-    ferro.sleep(5)  # a couple of sweeps see it
+    ferro.sleep(5)  # two sweeps go by: r3's issue is Runnable but no Run is to start
     ferro.succeed(boss("/orgs/ferro/repos", '{"name":"r4","auto_init":true,"default_branch":"main"}', "POST") + " | grep -q 201")
     ferro.succeed(op + "/repos/ferro/r4/collaborators/boss -X PUT -d '{\"permission\":\"admin\"}'")
     ferro.wait_until_succeeds(op + "/repos/ferro/r4/branch_protections/main | grep -q '\"required_approvals\":1'")
@@ -667,7 +687,7 @@ pkgs.testers.runNixOSTest {
     ferro.succeed(f"cd /tmp && git clone -q http://dev:$({tok.format('dev')})@127.0.0.1/gitea/ferro/r5.git r5 && cd r5 && git checkout -q -b feat && echo from-the-pr > pr.txt && git add pr.txt && {git} commit -qm feat && git push -q origin 'HEAD:refs/heads/{br}'")
     head = ferro.succeed("git -C /tmp/r5 rev-parse HEAD").strip()
     ferro.succeed(bot("dev", "/repos/ferro/r5/pulls", json.dumps({"head": br, "base": "main", "title": "ship", "body": "Closes #1"})) + " | grep -q 201")  # number 2
-    ferro.sleep(5)  # several sweeps: no reviewer is requested yet
+    ferro.sleep(5)  # two sweeps go by: no reviewer is requested yet, so no Run is to start
     review_runs = "select count(*) from runs where repo = 'ferro/r5' and issue = 2 and trigger = 'review'"
     assert ferro.succeed(f"{psql} \"{review_runs}\"").strip() == "0"
     ferro.succeed(bot("dev", "/repos/ferro/r5/pulls/2/requested_reviewers", '{"reviewers":["rev"]}') + " | grep -q 201")
@@ -683,7 +703,7 @@ pkgs.testers.runNixOSTest {
     assert out[5].splitlines()[1:] == ["branch=HEAD", f"head={head}", "file=from-the-pr", "pwned=no", "merge=200"], out[5]  # the Workspace was at the head
     comments = json.loads(ferro.succeed(f"curl -sf -u op:hunter2hunter2 {gitea}/repos/ferro/r5/issues/2/comments"))
     assert any(c["user"]["login"] == "rev" and f"Run started: [run {rid5}]({ui}/runs/{rid5}) (review for ship)" in c["body"] for c in comments), comments  # on the pull request
-    ferro.sleep(5)  # the pull request is closed, and a second Run would have started during the first
+    ferro.sleep(5)  # two sweeps go by: the pull request is closed, and a second Run would have started during the first
     assert ferro.succeed(f"{psql} \"select count(*) from runs where repo = 'ferro/r5'\"").strip() == "1"
 
     # Reviewers run in series, in request order: rev2 is asked first and approves without merging, then rev's Run starts,
@@ -825,7 +845,7 @@ pkgs.testers.runNixOSTest {
     ferro.succeed(f"{psql} \"select paused_until = (date_trunc('day', now() at time zone 'utc') + interval '1 day') at time zone 'utc' from agents_state where agent = 'capped'\" | grep -qx t")
     ferro.succeed(bot("boss", "/repos/ferro/r1/issues", '{"title":"for the capped","assignees":["capped"]}') + " | grep -q 201")
     capped_runs = f"{psql} \"select count(*) from runs where agent = 'capped' and repo = 'ferro/r1'\""
-    ferro.sleep(6)  # a few sweeps
+    ferro.sleep(6)  # three sweeps go by: the paused Agent is to get no Run
     assert ferro.succeed(capped_runs).strip() == "0"
     ferro.succeed(f"{psql} \"update agents_state set paused_until = now() - interval '1 second' where agent = 'capped'\"")
     ferro.wait_until_succeeds(f"test $({capped_runs}) -ge 1")  # Runnable again (and capped again at once)

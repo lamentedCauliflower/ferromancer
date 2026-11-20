@@ -4,9 +4,9 @@
 
 **Blocked by:** 16 (Real Pi runs with provider keys)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Each key-isolation assertion is shown to fail when the leak it guards is injected (e.g. a temporary world-readable copy of the key), then the injection is removed
-- [ ] Every fixed `sleep` used to wait for state in `nix/boot-test.nix` becomes a `wait_until_succeeds` (with a timeout) on the state itself
-- [ ] Assertions don't depend on which of two concurrent Runs gets a given id
-- [ ] The boot test passes 3 consecutive `--rebuild` runs
+- [x] Each key-isolation assertion is shown to fail when the leak it guards is injected (e.g. a temporary world-readable copy of the key), then the injection is removed
+- [x] Every fixed `sleep` used to wait for state in `nix/boot-test.nix` becomes a `wait_until_succeeds` (with a timeout) on the state itself
+- [x] Assertions don't depend on which of two concurrent Runs gets a given id
+- [x] The boot test passes 3 consecutive `--rebuild` runs
