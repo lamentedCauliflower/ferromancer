@@ -107,6 +107,7 @@ pkgs.testers.runNixOSTest {
       "f /run/host-secrets/other 0400 root root - sk-other"
     ];
     ferromancer.maxConcurrentRuns = 2;
+    ferromancer.chatIdleSeconds = 30; # long enough for the chat sections above to finish a turn and send the next message in time
     ferromancer.pi.command = [ "${pkgs.coreutils}/bin/env" "FAKE_PI_SCRIPT=${script}" "${package}/bin/fake-pi" ];
     ferromancer.operator = { username = "op"; email = "op@example.com"; passwordFile = "/run/host-secrets/op"; };
     ferromancer.agents = {
@@ -977,6 +978,58 @@ pkgs.testers.runNixOSTest {
     assert reply[0] == "you " and reply[-1] == "you said: hello streaming world" and len(reply) == 6 and all(b.startswith(a) for a, b in zip(reply, reply[1:])), reply
     assert [e["item"]["text"] for e in replay if e["item"]["type"] == "message" and e["item"]["role"] == "user"] == ["$ sleep 5; echo streamed", "hello streaming world"]
     ferro.wait_until_succeeds(f"{psql} \"select state from runs where id = {r3}\" | grep -qx failed")
+
+    # The idle timeout (30 s here): the Chat Run ends by itself with its unit gone and its Workspace wiped, and the next message
+    # resumes the Conversation in a new Run, with the earlier messages in the session file. A stream open on the Run sees
+    # keep-alives at least every 15 s, so inside nginx's 60 s proxy_read_timeout, and then the end.
+    cid4 = chat_post("/api/conversations", {"agent": "boss"})[1]["id"]
+    status, m = ask(cid4, "$ touch ~/leftover; echo remembered > ~/note")
+    r4 = m["run"]
+    u4 = ferro.succeed(f"{psql} \"select workspace_user from runs where id = {r4}\"").strip()
+    ferro.succeed(f"test -e /home/{u4}/leftover")
+    ferro.succeed(f"(curl -sN -m 120 -b /tmp/op2 {ui}/api/runs/{r4}/events > /tmp/sse-idle &)")
+    ferro.wait_until_succeeds(f"{psql} \"select state || ':' || exit_reason from runs where id = {r4}\" | grep -qx 'succeeded:settled'")
+    ferro.succeed(f"test \"$(systemctl show -p LoadState --value ferro-run-{r4}.service)\" = not-found")
+    ferro.succeed(f"test -z \"$(ls -A /home/{u4})\"")
+    ferro.succeed(f"{psql} \"select ended_at - started_at >= interval '30 seconds' from runs where id = {r4}\" | grep -qx t")
+    ferro.wait_until_succeeds("grep -q 'event: end' /tmp/sse-idle")
+    ferro.succeed("grep -q '^:' /tmp/sse-idle")
+    status, m = ask(cid4, "$ echo lines=$(wc -l < /conversation/session.jsonl) prior=$(grep -c 'rememb[e]red' /conversation/session.jsonl) $([ -e ~/leftover ] && echo leftover || echo clean)")
+    assert status == 202 and m["run"] != r4, m
+    assert tool_out(m["run"])[-1] == "lines=2 prior=1 clean\n", tool_out(m["run"])
+    ferro.succeed(f"systemctl stop ferro-run-{m['run']}.service")
+    ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from runs where ended_at is null') = 0")
+
+    # Chat Runs do not starve Task Runs. Two Chat Runs fill the pool, one idle and one mid-turn, and two issues are assigned to
+    # `dev`. The sweep finds no Workspace and so asks the idle Chat Run to end, long before its 30 s are up, and the first issue's
+    # Run takes the Workspace. The busy one is not touched (its turn finishes), is ended once idle, and the second issue's Run follows.
+    ferro.succeed("touch /run/hold")
+    ferro.succeed(bot("boss", "/orgs/ferro/repos", '{"name":"r7","auto_init":true,"default_branch":"main"}') + " | grep -q 201")
+    for t in ["first", "second"]:
+        ferro.succeed(bot("boss", "/repos/ferro/r7/issues", f'{{"title":"{t}"}}') + " | grep -q 201")
+    idle_run = ask(chat_post("/api/conversations", {"agent": "boss"})[1]["id"], "$ echo idle")[1]["run"]
+    cid_busy = chat_post("/api/conversations", {"agent": "boss"})[1]["id"]
+    status, m = chat_post(f"/api/conversations/{cid_busy}/messages", {"text": "$ sleep 15; echo busy"})
+    busy_run = m["run"]
+    assert status == 202 and ferro.succeed(f"{psql} 'select count(*) from runs where ended_at is null'").strip() == "2"  # the pool is full
+    for n in [1, 2]:
+        ferro.succeed(bot("boss", f"/repos/ferro/r7/issues/{n}", '{"assignees":["dev"]}') + " -X PATCH | grep -q 201")
+    ended = lambda r: f"{psql} \"select state from runs where id = {r}\" | grep -qx succeeded"
+    early = lambda r, secs: f"{psql} \"select ended_at - started_at < interval '{secs} seconds' from runs where id = {r}\" | grep -qx t"
+    ferro.wait_until_succeeds(ended(idle_run))
+    ferro.succeed(early(idle_run, 30))
+    ferro.wait_until_succeeds(f"test $({psql} \"select count(*) from runs where repo = 'ferro/r7'\") = 1")
+    ferro.succeed(f"{psql} \"select state from runs where id = {busy_run}\" | grep -qx running")  # mid-turn, through at least one sweep that wanted its Workspace
+    ferro.wait_until_succeeds(f"grep -q agent_settled /state/ferromancer/runs/{busy_run}.jsonl")
+    assert tool_out(busy_run)[-1] == "busy\n", tool_out(busy_run)
+    ferro.wait_until_succeeds(ended(busy_run))
+    ferro.succeed(early(busy_run, 37))  # its turn, then 30 s idle, would take longer than that
+    ferro.wait_until_succeeds(f"test $({psql} \"select count(*) from runs where repo = 'ferro/r7'\") = 2")
+    for n in [1, 2]:
+        ferro.succeed(bot("boss", f"/repos/ferro/r7/issues/{n}", '{"state":"closed"}') + " -X PATCH | grep -q 201")  # or they would start again
+    ferro.succeed("rm /run/hold")
+    ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from runs where ended_at is null') = 0")
+    ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from claims') = 0")
 
     # The backend's user has no systemd rights of its own: not as root, another system user or no user, not under
     # another unit name, and it cannot touch gitea, postgresql or nginx. Its one way in is the ferro-run helper.

@@ -7,7 +7,7 @@ let
   # Non-secret config the backend reads at start.
   configFile = pkgs.writeText "ferromancer.json" (builtins.toJSON {
     operator = cfg.operator.username;
-    inherit (cfg) org agents maxConcurrentRuns;
+    inherit (cfg) org agents maxConcurrentRuns chatIdleSeconds;
     piCommand = cfg.pi.command;
     modelsFile = "${cfg.pi.models}";
   });
@@ -180,6 +180,11 @@ in
     type = lib.types.ints.positive;
     default = 4;
     description = "Global cap on concurrent Runs; also the number of Workspace pool users (pool1..poolN).";
+  };
+  options.ferromancer.chatIdleSeconds = lib.mkOption {
+    type = lib.types.ints.positive;
+    default = 15 * 60;
+    description = "How long a Chat Run waits for the next message before it ends (see the host option of the same name).";
   };
   options.ferromancer.runBlockedAddresses = lib.mkOption {
     type = lib.types.listOf lib.types.str;

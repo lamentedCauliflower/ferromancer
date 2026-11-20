@@ -66,10 +66,6 @@ pub struct Task {
     pub checkout: Option<String>,
 }
 
-/// A Chat Run's wait for the next message before it ends.
-/// ponytail: fixed, and the Workspace is wiped by the unit ending; ticket 53 makes it configurable.
-const CHAT_IDLE: std::time::Duration = std::time::Duration::from_secs(15 * 60);
-
 /// Where Pi finds the Conversation's directory in a Chat Run (ferro-run binds it there), and so its session file.
 const SESSION: &str = "/conversation/session.jsonl";
 
@@ -125,13 +121,16 @@ pub struct Supervisor {
     /// Conversation to its live Chat Run. Held across the insert of a new Run, so two messages never start two.
     /// ponytail: one lock for all Conversations.
     chats: tokio::sync::Mutex<std::collections::HashMap<i64, Live>>,
+    /// Woken when Runnable work is waiting for a Workspace: every Chat Run that is idle at that moment ends.
+    /// ponytail: all of them, not just as many as the waiting work needs; one that was mid-turn is asked again at the next sweep.
+    reclaim: tokio::sync::Notify,
 }
 
 impl Supervisor {
     pub fn new(cfg: Arc<Config>, db: PgPool, runs_dir: PathBuf) -> Result<Arc<Self>> {
         std::fs::create_dir_all(&runs_dir)?;
         let pool = Pool::new(cfg.max_concurrent_runs);
-        Ok(Arc::new(Self { cfg, db, pool, runs_dir, chats: Default::default() }))
+        Ok(Arc::new(Self { cfg, db, pool, runs_dir, chats: Default::default(), reclaim: Default::default() }))
     }
 
     /// Waits for a free Workspace, then starts the Run. Only for callers nothing else waits on (the ctl socket).
@@ -142,6 +141,12 @@ impl Supervisor {
     /// A free Workspace, or `None` at once: the sweep must never wait for one.
     pub fn try_workspace(&self) -> Option<Workspace> {
         self.pool.try_acquire()
+    }
+
+    /// Ends every idle Chat Run (their Conversations resume in a new Run on the next message), so a Workspace frees for the
+    /// Runnable work the sweep could not start. A Chat Run mid-turn is not idle and is left alone.
+    pub fn end_idle_chats(&self) {
+        self.reclaim.notify_waiters();
     }
 
     /// Records the Run and drives it in the background. Returns the Run id.
@@ -246,7 +251,8 @@ impl Supervisor {
             // Pi has settled: a Task Run is over, a Chat Run waits for the next message. While it waits, a Pi that has
             // exited ends the Run now, not at the next message.
             let Some(c) = chat.as_mut().filter(|_| !aborted) else { break aborted };
-            let idle = tokio::time::sleep(CHAT_IDLE);
+            // Created before the wait, so a wake-up between two of its polls is not missed.
+            let idle = tokio::time::timeout(std::time::Duration::from_secs(self.cfg.chat_idle_seconds), self.reclaim.notified());
             tokio::pin!(idle);
             loop {
                 tokio::select! {
@@ -255,7 +261,14 @@ impl Supervisor {
                         text = t;
                         break;
                     }
-                    () = &mut idle => break 'chat aborted,
+                    // Timed out or reclaimed. Closing the channel makes a message sent from now on fail, so its sender starts a new Run
+                    // (`chat`), and leaves the ones already sent to be read, so none is lost to the end.
+                    _ = &mut idle => {
+                        c.rx.close();
+                        let Ok(t) = c.rx.try_recv() else { break 'chat aborted };
+                        text = t;
+                        break;
+                    }
                     event = pi.next() => match event {
                         Some((line, _)) => drop(writeln!(file, "{line}")),
                         None => return Err(pi::EXITED.into()),

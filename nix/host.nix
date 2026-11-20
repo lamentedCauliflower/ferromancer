@@ -88,6 +88,11 @@ in
       default = 4;
       description = "Global cap on concurrent Runs; also the size of the Workspace pool.";
     };
+    vm.chatIdleSeconds = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 15 * 60;
+      description = "How long a Chat Run waits for the next message before it ends and its Workspace is wiped; the next message resumes the Conversation in a new Run. Global, for every chatable Agent. A Chat Run also ends early, once idle, when Runnable work is waiting for a Workspace.";
+    };
     port = lib.mkOption {
       type = lib.types.port;
       default = 80;
@@ -101,7 +106,7 @@ in
       ferromancer.package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
       ferromancer = {
         inherit (cfg) org agents;
-        inherit (cfg.vm) maxConcurrentRuns;
+        inherit (cfg.vm) maxConcurrentRuns chatIdleSeconds;
         operator = cfg.operator // { passwordFile = toGuest cfg.operator.passwordFile; };
         providers = lib.mapAttrs (_: p: p // { apiKeyFile = toGuest p.apiKeyFile; }) cfg.providers;
       };

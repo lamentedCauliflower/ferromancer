@@ -11,7 +11,7 @@ use std::{collections::{HashMap, HashSet}, sync::Arc};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-/// Never waits: with every Workspace in use it starts nothing and takes no Claim, and a later sweep tries again.
+/// Never waits: with every Workspace in use it starts nothing and takes no Claim, asks the idle Chat Runs to end, and a later sweep tries again.
 /// ponytail: sequential, one item at a time.
 /// `ui` is where the Operator reaches the UI (`FERRO_URL`): Gitea comments link to it.
 pub async fn sweep(cfg: &Config, db: &PgPool, supervisor: &Arc<Supervisor>, ui: &str) -> Result<()> {
@@ -22,7 +22,8 @@ pub async fn sweep(cfg: &Config, db: &PgPool, supervisor: &Arc<Supervisor>, ui: 
     let unavailable: HashSet<String> = sqlx::query_scalar("select agent from agents_state where not healthy or paused_until > now()").fetch_all(db).await?.into_iter().collect();
     for r in runnable::runnable(&issues, &pulls, |a| cfg.has_agent(a), |a| cfg.has_reviewer(a), &claims, &unavailable) {
         // Before the Claim, so a Claim always has a Run behind it.
-        let Some(ws) = supervisor.try_workspace() else { break };
+        // Idle Chat Runs end so that a later sweep finds a Workspace; Task Runs end by themselves.
+        let Some(ws) = supervisor.try_workspace() else { supervisor.end_idle_chats(); break };
         if let Err(e) = start(&g, db, supervisor, ws, &r, ui).await {
             eprintln!("starting a run for {}#{} failed: {e}", r.repo, r.number);
         }
@@ -35,6 +36,8 @@ pub async fn sweep(cfg: &Config, db: &PgPool, supervisor: &Arc<Supervisor>, ui: 
 async fn snapshot(g: &Gitea, cfg: &Config) -> Result<(Vec<Issue>, Vec<Pull>)> {
     let (mut issues, mut pulls) = (vec![], vec![]);
     for repo in pages(g, &format!("/orgs/{}/repos?", cfg.org)).await? {
+        // Gitea answers 404 to a pull request listing of an empty repo (a chatting Agent may create one), which would fail every sweep.
+        let empty = repo["empty"] == true;
         let repo = repo["full_name"].as_str().ok_or("repo without full_name")?.to_string();
         for i in pages(g, &format!("/repos/{repo}/issues?state=open&type=issues&")).await? {
             let number = i["number"].as_i64().ok_or("issue without number")?;
@@ -56,7 +59,7 @@ async fn snapshot(g: &Gitea, cfg: &Config) -> Result<(Vec<Issue>, Vec<Pull>)> {
                 open_blockers,
             });
         }
-        for p in pages(g, &format!("/repos/{repo}/pulls?state=open&")).await? {
+        for p in if empty { vec![] } else { pages(g, &format!("/repos/{repo}/pulls?state=open&")).await? } {
             let number = p["number"].as_i64().ok_or("pull request without number")?;
             let requested: Vec<&str> = p["requested_reviewers"].as_array().into_iter().flatten().filter_map(|u| u["login"].as_str()).collect();
             // Gitea lists a reviewer as requested until their review is dismissed, so a pending one is whose latest review is still the request.
