@@ -2,7 +2,7 @@
 
 **What to build:** Run the whole flow on real models in a real Ferro. The Operator grills an owner in chat, a PRD is filed, the planner files tickets, implementers open pull requests, reviewers merge and the PRD is closed. Record findings.
 
-**Blocked by:** 16 (Real Pi runs with provider keys), 30 (Full-flow end-to-end VM test), 46 (Ferro base and Role default prompts), 47 (Owner skills), 48 (Planner skill), 49 (Implementer skills), 50 (Reviewer skill)
+**Blocked by:** 16 (Real Pi runs with provider keys), 30 (Full-flow end-to-end VM test), 46 (Ferro base and Role default prompts), 47 (Owner skills), 48 (Planner skill), 49 (Implementer skills), 50 (Reviewer skill), 89 (Package gt and log Runs in)
 
 **Status:** ready-for-agent
 
