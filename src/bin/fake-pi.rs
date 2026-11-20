@@ -4,20 +4,30 @@
 //! each an array of actions: `{"bash": "<shell command>"}` or `{"say": "<text>"}`.
 //! With `--session <file>` (a Chat Run) the script is ignored: each prompt is appended to that file, as Pi's session would be,
 //! and answered by running the text after `$ ` as a shell command (then saying "done"), or else by saying `you said: <text>`.
+//! A message `ask <choice|text|confirm> <question>[ | <option>]...` makes it call `ask_operator`, as a Chat Run's Pi can: it
+//! raises the `extension_ui_request` the real Pi does (select, input or confirm; docs/rpc-extension-ui.md), waits for the matching
+//! `extension_ui_response`, then says `got: <answer>` (`yes`/`no` for a confirm, nothing for a dismissed dialog).
 //! Every assistant message reports fixed usage (15 tokens, cost 0.001).
 //! Builds its records by hand, not from `ferromancer::pi`, so the client is tested against it.
 
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{collections::VecDeque, future::Future, io::Write, pin::Pin, process::Stdio};
-use tokio::{io::{AsyncBufReadExt, BufReader}, process::Command};
+use std::{collections::VecDeque, future::Future, io::Write, pin::Pin, process::Stdio, rc::Rc};
+use tokio::{io::{AsyncBufReadExt, BufReader}, process::Command, sync::{mpsc, Mutex}};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Action {
     Bash(String),
     Say(String),
+    /// kind, question, options
+    Ask(String, String, Vec<String>),
 }
+
+/// The `extension_ui_response`s Pi has read from stdin, for the run that is waiting for one.
+type Responses = Rc<Mutex<mpsc::UnboundedReceiver<Value>>>;
+
+static ASKED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
 
 fn out(record: Value) {
     println!("{record}");
@@ -51,7 +61,7 @@ async fn shell(cmd: &str) -> (String, bool) {
     }
 }
 
-async fn play(prompt: String, actions: Vec<Action>) {
+async fn play(prompt: String, actions: Vec<Action>, responses: Responses) {
     out(json!({"type":"agent_start"}));
     let user = json!({"role":"user","content":prompt});
     out(json!({"type":"message_start","message":user}));
@@ -68,6 +78,32 @@ async fn play(prompt: String, actions: Vec<Action>) {
                 let (text, is_error) = shell(&cmd).await;
                 let result = json!({"content":[{"type":"text","text":text}],"details":{}});
                 out(json!({"type":"tool_execution_end","toolCallId":id,"toolName":"bash","result":result,"isError":is_error}));
+            }
+            Action::Ask(kind, question, options) => {
+                let id = format!("call_{i}");
+                let args = json!({"question":question,"kind":kind,"options":options});
+                assistant(json!({"type":"toolCall","id":id,"name":"ask_operator","arguments":args}), "toolUse");
+                out(json!({"type":"tool_execution_start","toolCallId":id,"toolName":"ask_operator","args":args}));
+                let ui_id = format!("ui-{}", ASKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed)); // Pi uses a uuid: unique within a Run
+                out(match kind.as_str() {
+                    "choice" => json!({"type":"extension_ui_request","id":ui_id,"method":"select","title":question,"options":options}),
+                    "text" => json!({"type":"extension_ui_request","id":ui_id,"method":"input","title":question}),
+                    _ => json!({"type":"extension_ui_request","id":ui_id,"method":"confirm","title":question,"message":""}),
+                });
+                let response = loop {
+                    let r = responses.lock().await.recv().await.expect("stdin open");
+                    if r["id"] == ui_id { break r }
+                };
+                let answer = match (&response["value"], &response["confirmed"]) {
+                    (Value::String(v), _) => v.clone(),
+                    (_, Value::Bool(b)) => (if *b { "yes" } else { "no" }).into(),
+                    _ => String::new(),
+                };
+                let result = json!({"content":[{"type":"text","text":answer}],"details":{}});
+                out(json!({"type":"tool_execution_end","toolCallId":id,"toolName":"ask_operator","result":result,"isError":false}));
+                out(json!({"type":"turn_end","toolResults":[]}));
+                out(json!({"type":"turn_start"}));
+                assistant(json!({"type":"text","text":format!("got: {answer}")}), "stop");
             }
         }
         out(json!({"type":"turn_end","toolResults":[]}));
@@ -87,6 +123,8 @@ async fn main() {
     let mut run: Option<Pin<Box<dyn Future<Output = ()>>>> = None;
     let mut busy = false; // from an accepted prompt until agent_settled
     let mut aborted = false;
+    let (responses_tx, responses) = mpsc::unbounded_channel();
+    let responses: Responses = Rc::new(Mutex::new(responses));
 
     loop {
         if run.is_none() {
@@ -97,12 +135,18 @@ async fn main() {
                         writeln!(file, "{}", json!({"type":"message","role":"user","content":message})).expect("write --session file");
                         match message.strip_prefix("$ ") {
                             Some(cmd) => vec![Action::Bash(cmd.into()), Action::Say("done".into())],
-                            None => vec![Action::Say(format!("you said: {message}"))],
+                            None => match message.strip_prefix("ask ").and_then(|a| a.split_once(' ')) {
+                                Some((kind, rest)) => {
+                                    let mut parts = rest.split(" | ").map(String::from);
+                                    vec![Action::Ask(kind.into(), parts.next().unwrap_or_default(), parts.collect())]
+                                }
+                                None => vec![Action::Say(format!("you said: {message}"))],
+                            },
                         }
                     }
                     None => script.pop_front().unwrap_or_default(),
                 };
-                run = Some(Box::pin(play(message, actions)));
+                run = Some(Box::pin(play(message, actions, responses.clone())));
             } else if busy {
                 out(json!({"type":"agent_settled","aborted":aborted}));
                 (busy, aborted) = (false, false);
@@ -123,6 +167,7 @@ async fn main() {
                     out(r);
                 };
                 match kind {
+                    "extension_ui_response" => drop(responses_tx.send(cmd.clone())), // no reply, as in Pi
                     "prompt" if busy && cmd["streamingBehavior"].is_null() =>
                         reply(false, Value::Null, "Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message."),
                     "prompt" | "follow_up" => {

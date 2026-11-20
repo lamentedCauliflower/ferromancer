@@ -116,19 +116,22 @@ let
           # Pi's working directory is /workspace, the home under a name that is the same for every pool user: Pi records it in
           # the session file and resumes in it, and the next Run may get another user.
           where=(-p "WorkingDirectory=/home/$user")
+          # Pi's extra arguments. Only a Chat Run's Pi is given ask_operator (`-e`), so a Task Run has no such tool (ticket 55).
+          extra=()
           if [ "''${1:-}" = chat ]; then
             [[ ''${2:-} =~ ^[0-9]+$ ]] || exit 64
             dir=/state/ferromancer/conversations/$2
             install -d -m 0700 -o ferromancer -g ferromancer "$dir"
             where=(-p WorkingDirectory=/workspace -p "BindPaths=$dir:/conversation /home/$user:/workspace"
                    -p "ExecStartPre=+${pkgs.coreutils}/bin/chown -R $user $dir" -p "ExecStopPost=+${pkgs.coreutils}/bin/chown -R ferromancer:ferromancer $dir")
+            extra=(-e ${./extensions/ask-operator})
             shift 2
           fi
           [ "''${1:-}" = -- ] || exit 64
           shift
           # systemd expands `%` specifiers and `$` variables in a command line, so no argument may carry either unescaped.
           args=("''${@//%/%%}")
-          args=("''${args[@]//\$/\$\$}")
+          args=("''${args[@]//\$/\$\$}" "''${extra[@]}")
           wipe="+${pkgs.findutils}/bin/find /home/$user -mindepth 1 -delete"
           exec systemd-run --system --quiet --pipe --wait --collect --unit="ferro-run-$id.service" \
             -p "User=$user" -p Delegate=yes -p "RuntimeDirectory=$user" "''${where[@]}" \

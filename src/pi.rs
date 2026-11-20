@@ -51,6 +51,18 @@ pub struct Cost {
     pub total: f64,
 }
 
+/// The Operator's answer to a question, as Pi's `extension_ui_response` carries it (docs/rpc-extension-ui.md): `value` for a
+/// choice or free text, `confirmed` for a confirmation, or `cancelled` for a dismissed dialog.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Answer {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confirmed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cancelled: Option<bool>,
+}
+
 /// Everything Pi writes to stdout: command responses and session events.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", rename_all_fields = "camelCase")]
@@ -67,6 +79,10 @@ pub enum Record {
     MessageEnd { message: Value },
     ToolExecutionStart { tool_call_id: String, tool_name: String, args: Value },
     ToolExecutionEnd { tool_call_id: String, tool_name: String, result: Value, is_error: bool },
+    /// A dialog (`select`, `confirm` or `input`) or a notification an extension raised; see `question`.
+    ExtensionUiRequest { id: String, method: String, title: Option<String>, options: Option<Vec<String>> },
+    /// Not Pi's: the line the backend writes to the session file when it relays the Operator's answer, so the transcript shows it.
+    ExtensionUiResponse { id: String, #[serde(flatten)] answer: Answer },
     #[serde(other)]
     Other,
 }
@@ -86,6 +102,14 @@ impl Record {
             Record::Response { command, data, .. } if command == "prompt" && data["disposition"] == "handled" => Some(Ok(false)),
             _ => None,
         }
+    }
+
+    /// The dialog Pi is blocked on until the Operator answers: its id, kind (`choice`, `text` or `confirm`), title and choices.
+    /// Notifications and the like are not questions: they expect no response.
+    pub fn question(&self) -> Option<(&str, &'static str, &str, &[String])> {
+        let Record::ExtensionUiRequest { id, method, title, options } = self else { return None };
+        let kind = match method.as_str() { "select" => "choice", "input" => "text", "confirm" => "confirm", _ => return None };
+        Some((id, kind, title.as_deref().unwrap_or_default(), options.as_deref().unwrap_or_default()))
     }
 
     /// The usage a finished message reports, if it does.

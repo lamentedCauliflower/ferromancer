@@ -75,12 +75,15 @@ struct Chat {
     token: String,
     gitea: String,
     rx: mpsc::UnboundedReceiver<String>,
+    /// The Operator's answers to Pi's questions, as the lines to write to Pi (see `Supervisor::answer`).
+    answers: mpsc::UnboundedReceiver<String>,
 }
 
 /// The live Chat Run of a Conversation: its Run id and where to send it messages.
 struct Live {
     run: i64,
     tx: mpsc::UnboundedSender<String>,
+    answers: mpsc::UnboundedSender<String>,
 }
 
 /// Runs as the pool user in front of Pi. It reads the token from the first line of stdin, so the token is never in
@@ -170,13 +173,20 @@ impl Supervisor {
                 let Some(ws) = self.pool.try_acquire() else { return Ok(None) };
                 let token: String = sqlx::query_scalar("select token from agent_tokens where agent = $1").bind(agent).fetch_one(&self.db).await?;
                 let (tx, rx) = mpsc::unbounded_channel();
+                let (answers_tx, answers) = mpsc::unbounded_channel();
                 tx.send(turn.take().expect("kept unless sent")).expect("rx is alive");
-                let run = self.launch(ws, agent, "", None, Some(Chat { conversation, token, gitea: gitea.into(), rx })).await?;
-                chats.insert(conversation, Live { run, tx });
+                let run = self.launch(ws, agent, "", None, Some(Chat { conversation, token, gitea: gitea.into(), rx, answers })).await?;
+                chats.insert(conversation, Live { run, tx, answers: answers_tx });
                 run
             }
         };
         Ok(Some(run))
+    }
+
+    /// Hands the Operator's answer (the `extension_ui_response` line for Pi) to the Conversation's live Chat Run, if `run` is it.
+    /// False when that Run is over, so Pi will never see the answer.
+    pub async fn answer(&self, conversation: i64, run: i64, line: String) -> bool {
+        self.chats.lock().await.get(&conversation).is_some_and(|l| l.run == run && l.answers.send(line).is_ok())
     }
 
     /// `start_in`, or with a `chat` the Run of a Conversation, which takes its messages from the channel instead of `prompt`.
@@ -227,11 +237,40 @@ impl Supervisor {
         // Tokens and cost are summed from Pi's usage events as they come, onto the row (none when Pi reports none); an Agent
         // over its cap for the day is paused until the next UTC midnight and this Run is failed, which stops its unit.
         let (mut tokens, mut cost) = (0i64, 0.0);
+        // A question Pi is blocked on is the Chat Run waiting for the Operator, so the idle timeout runs from it (a Run that
+        // never gets its answer ends instead of holding its Workspace for good). Unlike an idle Run it is mid-turn, so a
+        // reclaim for Task Runs leaves it be. At the timeout the turn is aborted, which ends the dialog, and the Run ends cleanly.
+        let limit = std::time::Duration::from_secs(self.cfg.chat_idle_seconds);
+        let (mut waiting, mut deadline, mut abandoned) = (0u32, None::<tokio::time::Instant>, false);
         let aborted = 'chat: loop {
             pi.prompt(&text).await?;
             sqlx::query("update runs set state = 'running' where id = $1").bind(id).execute(&self.db).await?;
             let aborted = loop {
-                let Some((line, record)) = pi.next().await else { return Err(pi::EXITED.into()) };
+                let next = tokio::select! {
+                    next = pi.next() => next,
+                    Some(answer) = async { match chat.as_mut() { Some(c) => c.answers.recv().await, None => std::future::pending().await } } => {
+                        drop(writeln!(file, "{answer}"));
+                        pi.write_raw(&format!("{answer}\n")).await?;
+                        waiting = waiting.saturating_sub(1);
+                        deadline = (waiting > 0).then(|| tokio::time::Instant::now() + limit);
+                        continue;
+                    }
+                    () = async { match deadline { Some(d) => tokio::time::sleep_until(d).await, None => std::future::pending().await } } => {
+                        // ponytail: waits for Pi to settle after the abort, which a Pi that ignores it never does; bound that if one does.
+                        pi.abort().await?;
+                        (abandoned, deadline) = (true, None);
+                        continue;
+                    }
+                };
+                let Some((line, record)) = next else { return Err(pi::EXITED.into()) };
+                // A Task Run has no ask_operator, so only a Chat Run's Pi raises questions. Recorded before the line is written, which is
+                // what shows it to the UI: the Operator cannot answer one that is not there yet.
+                if let (true, Some((qid, kind, title, options))) = (chat.is_some(), record.question()) {
+                    sqlx::query("insert into questions (run, id, kind, title, options) values ($1, $2, $3, $4, $5)")
+                        .bind(id).bind(qid).bind(kind).bind(title).bind(options).execute(&self.db).await?;
+                    waiting += 1;
+                    deadline = Some(tokio::time::Instant::now() + limit);
+                }
                 drop(writeln!(file, "{line}"));
                 if let Some(u) = record.usage() {
                     tokens += u.total_tokens as i64;
@@ -250,9 +289,9 @@ impl Supervisor {
             };
             // Pi has settled: a Task Run is over, a Chat Run waits for the next message. While it waits, a Pi that has
             // exited ends the Run now, not at the next message.
-            let Some(c) = chat.as_mut().filter(|_| !aborted) else { break aborted };
+            let Some(c) = chat.as_mut().filter(|_| !aborted && !abandoned) else { break aborted };
             // Created before the wait, so a wake-up between two of its polls is not missed.
-            let idle = tokio::time::timeout(std::time::Duration::from_secs(self.cfg.chat_idle_seconds), self.reclaim.notified());
+            let idle = tokio::time::timeout(limit, self.reclaim.notified());
             tokio::pin!(idle);
             loop {
                 tokio::select! {
@@ -278,6 +317,7 @@ impl Supervisor {
         };
         let status = pi.finish().await?;
         Ok(match (aborted, status.success()) {
+            _ if abandoned => ("succeeded", "idle: a question was never answered".into()),
             (true, _) => ("failed", "aborted".into()),
             (_, false) => ("failed", format!("pi exited with {status}")),
             _ => ("succeeded", "settled".into()),

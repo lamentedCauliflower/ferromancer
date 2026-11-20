@@ -138,6 +138,7 @@ pkgs.testers.runNixOSTest {
   };
   testScript = { nodes, ... }: ''
     import json
+    import re
     import shlex
 
     prompts = ${builtins.toJSON (lib.genAttrs [ "base" "owner" "planner" "implementer" "reviewer" ] (n: builtins.readFile ./prompts/${n}.md))}
@@ -163,7 +164,7 @@ pkgs.testers.runNixOSTest {
     ferro.succeed("test $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1/) = 303")  # served, but behind the login
     count = "sudo -u ferromancer psql -d ferromancer -Atc 'select count(*), max(installed_on) from _sqlx_migrations'"
     before = ferro.succeed(count)
-    assert before.startswith("11|"), before  # 0001 to 0011
+    assert before.startswith("12|"), before  # 0001 to 0012
     ferro.systemctl("restart ferromancer")
     ferro.wait_for_open_port(8080)
     assert ferro.succeed(count) == before
@@ -518,6 +519,9 @@ pkgs.testers.runNixOSTest {
     ferro.succeed(f"({start('dev')} & {start('rev')} & wait)")
     ferro.wait_until_succeeds(f"test $({psql} \"select count(*) from runs where state='running'\") = 2")
     ferro.wait_until_succeeds("pgrep -u pool1 fake-pi && pgrep -u pool2 fake-pi")  # two Runs, two users, same time (the row says running once the prompt is queued, slightly before the unit is up)
+    # Only a Chat Run's Pi is started with the ask_operator extension (`-e`, below): these are Task Runs, which have no such tool.
+    argv = lambda user: ferro.succeed(f"tr '\\0' ' ' < /proc/$(pgrep -u {user} fake-pi)/cmdline")
+    assert all(argv(u).strip().endswith("fake-pi") and " -e " not in argv(u) and "ask-operator" not in argv(u) for u in ["pool1", "pool2"]), argv("pool1")
     ferro.wait_until_succeeds(f"test $({psql} \"select count(*) from runs where state='succeeded'\") = 2")
     users = set()
     for row in ferro.succeed(f"{psql} 'select id, workspace_user, exit_reason, ended_at >= started_at, agent from runs order by id'").splitlines():
@@ -1036,6 +1040,59 @@ pkgs.testers.runNixOSTest {
     assert tool_out(m["run"])[-1] == "lines=2 prior=1 clean\n", tool_out(m["run"])
     ferro.succeed(f"systemctl stop ferro-run-{m['run']}.service")
     ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from runs where ended_at is null') = 0")
+
+    # ask_operator. A Chat Run's Pi is started with the extension (`-e`; the Task Runs above were not), and the fake Pi, given a message
+    # `ask <choice|text|confirm> <question>[ | <option>]...`, raises Pi's extension UI request and blocks until the response arrives.
+    # The question is stored and offered by the API with its options (and is an item in the Run's events), the answer goes back to
+    # Pi, which then goes on; a question nobody answers does not keep the Run past its idle timeout.
+    cid5 = chat_post("/api/conversations", {"agent": "boss"})[1]["id"]
+    status, m = chat_post(f"/api/conversations/{cid5}/messages", {"text": "ask choice Which colour? | red | blue"})
+    r5 = m["run"]
+    assert status == 202
+    questions = lambda: json.loads(ferro.succeed(f"curl -sf -b /tmp/op2 {ui}/api/conversations/{cid5}/questions"))
+    pending = lambda n: ferro.wait_until_succeeds(f"test $(curl -sf -b /tmp/op2 {ui}/api/conversations/{cid5}/questions | grep -o '\"kind\"' | wc -l) = {n}")
+    pending(1)
+    [q] = questions()
+    assert q == {"run": r5, "id": q["id"], "kind": "choice", "title": "Which colour?", "options": ["red", "blue"]}, q
+    u5 = ferro.succeed(f"{psql} \"select workspace_user from runs where id = {r5}\"").strip()
+    assert re.search(r" -e /nix/store/[a-z0-9]+-ask-operator$", argv(u5).strip()) and "--session /conversation/session.jsonl" in argv(u5), argv(u5)
+    ferro.fail(f"grep -q agent_settled /state/ferromancer/runs/{r5}.jsonl")  # Pi is blocked on the question
+    ferro.succeed(f"{psql} \"select state from runs where id = {r5}\" | grep -qx running")
+    events = lambda: [json.loads(l[5:]) for l in ferro.succeed(f"curl -sN -m 3 -b /tmp/op2 {ui}/api/runs/{r5}/events || true").splitlines() if l.startswith("data: {")]
+    assert [e["item"] for e in events() if e["item"]["type"] == "question"] == [{"type": "question", "id": q["id"], "kind": "choice", "title": "Which colour?", "options": ["red", "blue"], "answer": None}]
+    ans = lambda body, qid=q["id"], c=cid5: chat_post(f"/api/conversations/{c}/questions/{qid}/answer", body)
+    ferro.succeed(f"test $(curl -s -b /tmp/op2 -o /dev/null -w '%{{http_code}}' -H 'Content-Type: application/json' {ui}/api/conversations/{cid5}/questions/{q['id']}/answer -d '{{\"value\":\"red\"}}') = 403")  # no Origin: CSRF
+    assert ans({"value": "red"}, "nope")[0] == 404 and ans({"value": "red"}, c=cid)[0] == 404, "not this question's"
+    assert [ans(b)[0] for b in [{"value": "green"}, {"confirmed": True}, {}, {"value": "red", "cancelled": True}]] == [422] * 4  # not an answer to a choice
+    assert questions() == [q]  # none of them took it
+    assert ans({"value": "blue"}) == (204, "")
+    assert ans({"value": "red"})[0] == 409  # answered already
+    ferro.wait_until_succeeds(f"grep -q agent_settled /state/ferromancer/runs/{r5}.jsonl")
+    assert tool_out(r5) == ["blue"], tool_out(r5)  # what Pi's tool returned to the Agent
+    assert [json.loads(l) for l in ferro.succeed(f"grep extension_ui_response /state/ferromancer/runs/{r5}.jsonl").splitlines()] == [{"type": "extension_ui_response", "id": q["id"], "value": "blue"}]
+    assert questions() == []
+    assert [e["item"]["answer"] for e in events() if e["item"]["type"] == "question"][-1] == {"value": "blue"}
+    assert "got: blue" in ferro.succeed(f"cat /state/ferromancer/runs/{r5}.jsonl")
+    # The same Run (a Chat Run waits between messages) is asked again, with a confirmation and a free-text question. A pending question
+    # is mid-turn, so the Run keeps its Workspace; it is asked for no answer by the timeout, 30 s after the last question, which aborts
+    # the turn and ends the Run cleanly, the unit gone and the Workspace wiped, with the question no longer on offer.
+    assert chat_post(f"/api/conversations/{cid5}/messages", {"text": "ask confirm Delete everything?"}) == (202, {"run": r5})
+    pending(1)
+    [q2] = questions()
+    assert (q2["kind"], q2["title"], q2["options"]) == ("confirm", "Delete everything?", []), q2
+    assert ans({"value": "yes"}, q2["id"])[0] == 422 and ans({"confirmed": False}, q2["id"]) == (204, "")
+    ferro.wait_until_succeeds(f"grep -c agent_settled /state/ferromancer/runs/{r5}.jsonl | grep -qx 2")
+    assert tool_out(r5)[-1] == "no", tool_out(r5)
+    assert chat_post(f"/api/conversations/{cid5}/messages", {"text": "ask text What is your name?"}) == (202, {"run": r5})
+    pending(1)
+    [q3] = questions()
+    assert (q3["kind"], q3["options"]) == ("text", []), q3
+    ferro.wait_until_succeeds(f"{psql} \"select state || ':' || exit_reason from runs where id = {r5}\" | grep -qx 'succeeded:idle: a question was never answered'")
+    ferro.succeed(f"{psql} \"select r.ended_at - q.asked_at >= interval '30 seconds' from runs r join questions q on q.run = r.id where r.id = {r5} and q.id = '{q3['id']}'\" | grep -qx t")
+    ferro.succeed(f"test \"$(systemctl show -p LoadState --value ferro-run-{r5}.service)\" = not-found")
+    ferro.succeed(f"test -z \"$(ls -A /home/{u5})\"")
+    assert questions() == [] and ans({"value": "Ada"}, q3["id"])[0] == 409  # its Run is over: nobody is left to hear it
+    assert ans({"value": "x"}, q3["id"], 99999)[0] == 404
 
     # Chat Runs do not starve Task Runs. Two Chat Runs fill the pool, one idle and one mid-turn, and two issues are assigned to
     # `dev`. The sweep finds no Workspace and so asks the idle Chat Run to end, long before its 30 s are up, and the first issue's

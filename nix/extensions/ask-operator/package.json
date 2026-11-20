@@ -1,0 +1,1 @@
+{ "name": "ferro-ask-operator", "version": "1.0.0", "pi": { "extensions": ["./index.ts"] } }

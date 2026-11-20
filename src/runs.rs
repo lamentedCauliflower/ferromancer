@@ -77,6 +77,9 @@ pub enum Item {
     Message { role: String, text: String },
     /// `result` is null until the tool has finished.
     ToolCall { id: String, name: String, args: Value, result: Option<String>, is_error: bool },
+    /// A question the Agent asked the Operator (`ask_operator`). `id` goes in the answer's URL (`POST /api/conversations/{id}/questions/{id}/answer`);
+    /// `kind` is `choice` (one of `options`), `text` or `confirm`; `answer` is null until answered, then what the answer's body was.
+    Question { id: String, kind: String, title: String, options: Vec<String>, answer: Option<Value> },
 }
 
 #[derive(Serialize)]
@@ -111,6 +114,11 @@ fn parse_with(session: &str, mut changed: impl FnMut(usize, usize, &Item)) -> (V
             let (t, c) = usage.get_or_insert((0, 0.0));
             *t += u.total_tokens;
             *c += u.cost.total;
+        }
+        if let Some((id, kind, title, options)) = record.question() {
+            calls.insert(id.to_string(), items.len());
+            items.push(Item::Question { id: id.into(), kind: kind.into(), title: title.into(), options: options.to_vec(), answer: None });
+            touched = Some(before);
         }
         match record {
             Record::MessageEnd { message } => {
@@ -153,6 +161,13 @@ fn parse_with(session: &str, mut changed: impl FnMut(usize, usize, &Item)) -> (V
                     let text: Vec<_> = out["content"].as_array().into_iter().flatten().filter_map(|b| b["text"].as_str()).collect();
                     *result = Some(if text.is_empty() { out.to_string() } else { text.join("\n") });
                     *is_error = failed;
+                }
+            }
+            Record::ExtensionUiResponse { id, answer: given } => {
+                let at = calls.get(&id).copied();
+                if let Some(Item::Question { answer, .. }) = at.and_then(|i| items.get_mut(i)) {
+                    touched = at;
+                    *answer = serde_json::to_value(given).ok();
                 }
             }
             _ => {}
@@ -286,6 +301,19 @@ mod tests {
         assert_eq!(seen, [(2, 0, "Hel".into()), (3, 0, "Hello".into())], "each delta is a snapshot of the same item");
         let done = format!("{session}\n{}", r#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Hello!"}]}}"#);
         assert_eq!(text(parse(&done).0), ["Hello!"], "the end replaces the partial one, not a second message");
+    }
+
+    #[test]
+    fn a_question_is_one_item_which_its_answer_fills_in() {
+        let ask = r#"{"type":"extension_ui_request","id":"q1","method":"select","title":"Which?","options":["a","b"]}"#;
+        let note = r#"{"type":"extension_ui_request","id":"n1","method":"notify","message":"hi"}"#;
+        let reply = r#"{"type":"extension_ui_response","id":"q1","value":"b"}"#;
+        let (items, _) = parse(&[note, ask].join("\n"));
+        let question = |answer| Item::Question { id: "q1".into(), kind: "choice".into(), title: "Which?".into(), options: vec!["a".into(), "b".into()], answer };
+        assert_eq!(items, [question(None)], "a notification is no question");
+        let all = [note, ask, reply].join("\n");
+        assert_eq!(parse(&all).0, [question(Some(serde_json::json!({"value": "b"})))]);
+        assert_eq!(since(&format!("{all}\n"), 2).into_iter().map(|(l, i, _)| (l, i)).collect::<Vec<_>>(), [(3, 0)], "the answer changes the same item");
     }
 
     #[test]

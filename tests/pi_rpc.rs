@@ -91,3 +91,38 @@ async fn session_flag_keeps_prompts_in_the_file_and_replies_to_them() {
     let file = std::fs::read_to_string(&session).unwrap();
     assert_eq!(file.lines().count(), 3, "the earlier line, then both prompts: {file}");
 }
+
+#[tokio::test]
+async fn ask_blocks_on_a_ui_request_until_its_response_arrives() {
+    let session = std::env::temp_dir().join(format!("fake-pi-{}-ask.jsonl", std::process::id()));
+    let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_fake-pi"));
+    cmd.args(["--mode", "rpc", "--session"]).arg(&session);
+    let mut pi = Client::spawn(cmd).unwrap();
+    let mut seen = vec![];
+    for (message, kind, answer, said) in [
+        ("ask choice Which? | a | b", "choice", r#"{"value":"b"}"#, "got: b"),
+        ("ask confirm Sure?", "confirm", r#"{"confirmed":false}"#, "got: no"),
+        ("ask text Name?", "text", r#"{"cancelled":true}"#, "got: "),
+    ] {
+        pi.prompt(message).await.unwrap();
+        let (id, options) = timeout(Duration::from_secs(20), async {
+            loop {
+                let (_, record) = pi.next().await.expect("fake pi alive");
+                if let Some((id, k, title, options)) = record.question() {
+                    assert_eq!(k, kind);
+                    assert!(title == "Which?" || title == "Sure?" || title == "Name?");
+                    return (id.to_string(), options.to_vec());
+                }
+            }
+        })
+        .await
+        .expect("a question");
+        assert_eq!(options.len(), if kind == "choice" { 2 } else { 0 });
+        let mut response: serde_json::Value = serde_json::from_str(answer).unwrap();
+        (response["type"], response["id"]) = ("extension_ui_response".into(), id.into());
+        pi.write_raw(&format!("{response}\n")).await.unwrap();
+        seen.clear();
+        timeout(Duration::from_secs(20), pi.settled(|l| seen.push(l.to_string()))).await.expect("settled once answered").unwrap();
+        assert!(seen.iter().any(|l| l.contains(&format!("\"text\":\"{said}\""))), "{said}: {seen:?}");
+    }
+}
