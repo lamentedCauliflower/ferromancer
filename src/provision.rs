@@ -62,6 +62,10 @@ impl Config {
         self.agents.get(name).is_some_and(|a| a.role == "reviewer")
     }
 
+    pub fn has_implementer(&self, name: &str) -> bool {
+        self.agents.get(name).is_some_and(|a| a.role == "implementer")
+    }
+
     pub fn daily_cost_cap(&self, name: &str) -> Option<f64> {
         self.agents.get(name)?.daily_cost_cap
     }

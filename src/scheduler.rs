@@ -16,11 +16,14 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 /// `ui` is where the Operator reaches the UI (`FERRO_URL`): Gitea comments link to it.
 pub async fn sweep(cfg: &Config, db: &PgPool, supervisor: &Arc<Supervisor>, ui: &str) -> Result<()> {
     let g = gitea(cfg)?;
-    let (issues, pulls) = snapshot(&g, cfg).await?;
+    let (issues, pulls) = snapshot(&g, cfg, db).await?;
     let claims: HashSet<(String, i64)> = sqlx::query_as("select repo, issue from claims").fetch_all(db).await?.into_iter().collect();
     // Paused ones too: the pause lifts by itself once `paused_until` has passed.
     let unavailable: HashSet<String> = sqlx::query_scalar("select agent from agents_state where not healthy or paused_until > now()").fetch_all(db).await?.into_iter().collect();
-    for r in runnable::runnable(&issues, &pulls, |a| cfg.has_agent(a), |a| cfg.has_reviewer(a), &claims, &unavailable) {
+    // When each Agent's latest Run on each item started, whole seconds like Gitea's review times.
+    let last_runs: HashMap<(String, i64, String), i64> = sqlx::query_as("select repo, issue, agent, floor(extract(epoch from max(started_at)))::bigint from runs where repo is not null group by repo, issue, agent")
+        .fetch_all(db).await?.into_iter().map(|(repo, issue, agent, at)| ((repo, issue, agent), at)).collect();
+    for r in runnable::runnable(&issues, &pulls, |a| cfg.has_agent(a), |a| cfg.has_reviewer(a), |a| cfg.has_implementer(a), &last_runs, &claims, &unavailable) {
         // Before the Claim, so a Claim always has a Run behind it.
         // Idle Chat Runs end so that a later sweep finds a Workspace; Task Runs end by themselves.
         let Some(ws) = supervisor.try_workspace() else { supervisor.end_idle_chats(); break };
@@ -35,13 +38,13 @@ pub async fn sweep(cfg: &Config, db: &PgPool, supervisor: &Arc<Supervisor>, ui: 
 /// A repo that fails to read (deleted mid-sweep, a 5xx, an odd state) is logged and left out whole, never half-read into the Runnable evaluator;
 /// only the org listing failing fails the sweep.
 /// ponytail: lists every repo and issue each sweep; fine for a LAN-sized Ferro.
-async fn snapshot(g: &Gitea, cfg: &Config) -> Result<(Vec<Issue>, Vec<Pull>)> {
+async fn snapshot(g: &Gitea, cfg: &Config, db: &PgPool) -> Result<(Vec<Issue>, Vec<Pull>)> {
     let (mut issues, mut pulls) = (vec![], vec![]);
     for repo in pages(g, &format!("/orgs/{}/repos?", cfg.org)).await? {
         // Gitea answers 404 to a pull request listing of an empty repo (a chatting Agent may create one), which would fail every sweep.
         let empty = repo["empty"] == true;
         let repo = repo["full_name"].as_str().ok_or("repo without full_name")?.to_string();
-        match repo_snapshot(g, cfg, &repo, empty).await {
+        match repo_snapshot(g, cfg, db, &repo, empty).await {
             Ok((i, p)) => {
                 issues.extend(i);
                 pulls.extend(p);
@@ -52,7 +55,7 @@ async fn snapshot(g: &Gitea, cfg: &Config) -> Result<(Vec<Issue>, Vec<Pull>)> {
     Ok((issues, pulls))
 }
 
-async fn repo_snapshot(g: &Gitea, cfg: &Config, repo: &str, empty: bool) -> Result<(Vec<Issue>, Vec<Pull>)> {
+async fn repo_snapshot(g: &Gitea, cfg: &Config, db: &PgPool, repo: &str, empty: bool) -> Result<(Vec<Issue>, Vec<Pull>)> {
     let (mut issues, mut pulls) = (vec![], vec![]);
     for i in pages(g, &format!("/repos/{repo}/issues?state=open&type=issues&")).await? {
         let number = i["number"].as_i64().ok_or("issue without number")?;
@@ -86,7 +89,8 @@ async fn repo_snapshot(g: &Gitea, cfg: &Config, repo: &str, empty: bool) -> Resu
         // `requested_reviewers` is ordered by update time, to the second, with ties in no set order. The reviews come by creation time then id,
         // so the position of a reviewer's latest review (the request, while pending) is the request order.
         let mut latest: HashMap<&str, (usize, &str)> = HashMap::new();
-        let reviews = if requested.is_empty() { vec![] } else { pages(g, &format!("/repos/{repo}/pulls/{number}/reviews?")).await? };
+        let assignees: Vec<String> = p["assignees"].as_array().into_iter().flatten().filter_map(|a| Some(a["login"].as_str()?.to_string())).collect();
+        let reviews = if requested.is_empty() && !matches!(assignees.as_slice(), [a] if cfg.has_implementer(a)) { vec![] } else { pages(g, &format!("/repos/{repo}/pulls/{number}/reviews?")).await? };
         for (at, r) in reviews.iter().enumerate().filter(|(_, r)| r["dismissed"] != true) {
             if let (Some(user), Some(state @ ("APPROVED" | "REQUEST_CHANGES" | "REQUEST_REVIEW"))) = (r["user"]["login"].as_str(), r["state"].as_str()) {
                 latest.insert(user, (at, state));
@@ -95,6 +99,12 @@ async fn repo_snapshot(g: &Gitea, cfg: &Config, repo: &str, empty: bool) -> Resu
         let mut pending: Vec<_> = requested.into_iter().filter(|u| latest.get(u).is_none_or(|l| l.1 == "REQUEST_REVIEW")).collect();
         pending.sort_by_key(|u| latest.get(u).map_or(0, |l| l.0));
         let reviewers = pending.into_iter().map(String::from).collect();
+        // Official reviews only (whitelisted reviewers, ticket 79); the latest one that approved or asked for changes decides.
+        let decisive = reviews.iter().rfind(|r| r["official"] == true && r["dismissed"] != true && matches!(r["state"].as_str(), Some("APPROVED" | "REQUEST_CHANGES")));
+        let changes_requested = match decisive.filter(|r| r["state"] == "REQUEST_CHANGES").and_then(|r| r["submitted_at"].as_str()) {
+            Some(at) => Some(sqlx::query_scalar("select floor(extract(epoch from $1::timestamptz))::bigint").bind(at).fetch_one(db).await?),
+            None => None,
+        };
         pulls.push(Pull {
             repo: repo.into(),
             number,
@@ -103,6 +113,9 @@ async fn repo_snapshot(g: &Gitea, cfg: &Config, repo: &str, empty: bool) -> Resu
             created: p["created_at"].as_str().unwrap_or_default().into(),
             draft: p["draft"].as_bool().unwrap_or(false),
             reviewers,
+            assignees,
+            branch: p["head"]["ref"].as_str().unwrap_or_default().into(),
+            changes_requested,
         });
     }
     Ok((issues, pulls))
@@ -152,12 +165,21 @@ async fn begin(g: &Gitea, db: &PgPool, supervisor: &Arc<Supervisor>, ws: Workspa
     let Runnable { repo, number, title, url, .. } = *r;
     let token: String = sqlx::query_scalar("select token from agent_tokens where agent = $1").bind(r.agent).fetch_one(db).await?;
     // Only the number: a branch name is the pull request author's string, and Gitea keeps `refs/pull/N/head` for branch and AGit pull requests alike.
-    let head = (r.trigger == "review").then(|| format!("refs/pull/{number}/head"));
+    let head = (r.trigger != "issue").then(|| format!("refs/pull/{number}/head"));
     let what = if head.is_some() { "pull request" } else { "issue" };
     let at = head.as_ref().map(|h| format!(" and checked out at its head ({h}, detached)")).unwrap_or_default();
     let then = match (r.trigger, r.later) {
         ("review", 0) => " Your approval completes the review: once you approve, merge the pull request.".into(),
         ("review", n) => format!(" {n} more reviewer(s) follow you: approve if it is good, but do not merge, the last reviewer merges."),
+        ("rework", _) => {
+            // The Workspace is a detached head, so the Agent needs the branch to push to. It is Gitea's string: it goes only into this prompt (RPC stdin), never a command line.
+            // ponytail: a pull request whose branch fails this is never started, and logged every sweep.
+            let branch = r.branch;
+            if branch.is_empty() || branch.starts_with('-') || !branch.chars().all(|c| c.is_ascii_alphanumeric() || "._/-".contains(c)) {
+                return Err(format!("the branch name {branch:?} of {repo}#{number} is not one to push to").into());
+            }
+            format!(" A reviewer requested changes: address them, then push your commits to the pull request's branch with `git push origin HEAD:'{branch}'` and request the reviewer's review again.")
+        }
         _ => String::new(),
     };
     let prompt = format!("You were started by the {} trigger on {what} {repo}#{number}: {title}\n{url}\nYour repository is cloned in the current directory{at}.{then}", r.trigger);

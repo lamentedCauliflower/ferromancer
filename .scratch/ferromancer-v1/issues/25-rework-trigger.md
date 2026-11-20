@@ -4,8 +4,8 @@
 
 **Blocked by:** 23 (Review trigger and reviewer merge (single reviewer))
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] The evaluator has unit tests for the Rework trigger, including that a stale request-changes review doesn't re-trigger
-- [ ] A VM test: reviewer requests changes, the implementer's Rework Run pushes a fix, review re-runs and merges
-- [ ] The Run's trigger kind is recorded as rework
+- [x] The evaluator has unit tests for the Rework trigger, including that a stale request-changes review doesn't re-trigger
+- [x] A VM test: reviewer requests changes, the implementer's Rework Run pushes a fix, review re-runs and merges
+- [x] The Run's trigger kind is recorded as rework

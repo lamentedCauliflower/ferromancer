@@ -10,8 +10,12 @@ let
     echo "head=$(git rev-parse HEAD)"
     echo "file=$(cat pr.txt)"
     [ -e pwned ] && echo pwned=yes || echo pwned=no
-    api=http://127.0.0.1:3000/api/v1/repos/$(git remote get-url origin | sed 's|.*/\(ferro/.*\)\.git|\1|')/pulls/2
-    h="Authorization: token $tok"
+    api=http://127.0.0.1:3000/api/v1/repos/$repo/pulls/2
+    # In rw the first review asks for changes (the branch has no fixed.txt yet, the Rework adds it); the next approves.
+    if [ "$repo" = ferro/rw ] && [ ! -e fixed.txt ]; then
+      curl -sf -H "$h" -H 'Content-Type: application/json' $api/reviews -d '{"event":"REQUEST_CHANGES","body":"add fixed.txt"}' >/dev/null && echo requested-changes
+      exit 0
+    fi
     curl -sf -H "$h" -H 'Content-Type: application/json' $api/reviews -d '{"event":"APPROVED"}' >/dev/null
     res=$(mktemp)
     for i in $(seq 60); do
@@ -29,13 +33,19 @@ let
     echo "remote=$(git remote get-url origin)"
     echo "branch=$(git rev-parse --abbrev-ref HEAD)"
     tok=$(sed 's|^[^:]*://[^:]*:\([^@]*\)@.*|\1|' ~/.git-credentials)
+    repo=$(git remote get-url origin | sed 's|.*/\(ferro/.*\)\.git|\1|')
+    h="Authorization: token $tok"
     if [ "$(git config user.name)" = rev ] || [ "$(git config user.name)" = rev2 ]; then
       ${review}
       exit 0
     fi
+    if [ "$repo" = ferro/rw ]; then  # a Rework: the detached head gets the fix, pushed to the pull request's branch, and the reviewer is asked again
+      echo fixed > fixed.txt && git add fixed.txt && git commit -qm fix && git push -q origin HEAD:feat \
+        && curl -sf -H "$h" -H 'Content-Type: application/json' http://127.0.0.1:3000/api/v1/repos/$repo/pulls/2/requested_reviewers -d '{"reviewers":["rev"]}' >/dev/null && echo reworked
+      exit 0
+    fi
     echo hello > fake.txt && git checkout -q -b fake-work && git add fake.txt && git commit -qm fake && git push -q origin fake-work
     api=http://127.0.0.1:3000/api/v1/repos/ferro/r2/issues/2
-    h="Authorization: token $tok"
     curl -sf -H "$h" -H 'Content-Type: application/json' $api/comments -d '{"body":"fake pi was here"}'
     curl -sf -H "$h" -H 'Content-Type: application/json' -X PATCH $api -d '{"state":"closed"}'
   '';
@@ -736,6 +746,28 @@ pkgs.testers.runNixOSTest {
         assert prompt in session6, session6
         out = [e["result"]["content"][0]["text"] for e in map(json.loads, session6.splitlines()) if e["type"] == "tool_execution_end"]
         assert out[5].splitlines()[-1] == merge, out[5]
+
+    # The Rework trigger: the reviewer requests changes on a pull request assigned to its implementer. The reviewer is no longer pending, so only the
+    # implementer's Rework Run starts (seeded at the head, told the branch), pushes the fix to the branch and asks the reviewer again; then the
+    # review Run approves and merges. Each review is newer than the Run before it, so nothing starts twice.
+    ferro.succeed(boss("/orgs/ferro/repos", '{"name":"rw","auto_init":true,"default_branch":"main"}', "POST") + " | grep -q 201")
+    ferro.succeed(boss("/repos/ferro/rw/issues", '{"title":"unassigned, so the pull request is number 2"}', "POST") + " | grep -q 201")
+    ferro.succeed(f"cd /tmp && git clone -q http://dev:$({tok.format('dev')})@127.0.0.1/gitea/ferro/rw.git rw && cd rw && git checkout -q -b feat && echo from-the-pr > pr.txt && git add pr.txt && {git} commit -qm feat && git push -q origin feat")
+    headw = ferro.succeed("git -C /tmp/rw rev-parse HEAD").strip()
+    ferro.succeed(bot("dev", "/repos/ferro/rw/pulls", json.dumps({"head": "feat", "base": "main", "title": "rework me", "assignees": ["dev"]})) + " | grep -q 201")  # number 2
+    ferro.succeed(bot("dev", "/repos/ferro/rw/pulls/2/requested_reviewers", '{"reviewers":["rev"]}') + " | grep -q 201")
+    runsw = "select agent || ':' || trigger from runs where repo = 'ferro/rw' and issue = 2 and state = 'succeeded' order by started_at"
+    ferro.wait_until_succeeds(f"test \"$({psql} \"{runsw}\" | tr '\\n' ' ')\" = 'rev:review dev:rework rev:review '")
+    pull = json.loads(ferro.succeed(f"curl -sf -u op:hunter2hunter2 {gitea}/repos/ferro/rw/pulls/2"))
+    assert pull["merged"] is True and pull["state"] == "closed", pull
+    ferro.sleep(5)  # two sweeps go by: the pull request is closed, so nothing else starts
+    assert ferro.succeed(f"{psql} \"select count(*) from runs where repo = 'ferro/rw'\"").strip() == "3"
+    ridw = ferro.succeed(f"{psql} \"select id from runs where repo = 'ferro/rw' and trigger = 'rework'\"").strip()
+    sessionw = ferro.succeed(f"cat /state/ferromancer/runs/{ridw}.jsonl")
+    assert "started by the rework trigger on pull request ferro/rw#2: rework me" in sessionw and "git push origin HEAD:'feat'" in sessionw, sessionw
+    out = [e["result"]["content"][0]["text"] for e in map(json.loads, sessionw.splitlines()) if e["type"] == "tool_execution_end"]
+    assert out[5].splitlines()[1] == "branch=HEAD" and "reworked" in out[5].splitlines(), out[5]  # detached at the pull request's head, not on a branch of its own
+    assert ferro.succeed("git -C /tmp/rw ls-remote origin refs/pull/2/head").split()[0] != headw  # the fix is in the pull request
 
     # An issue with an open pull request that closes it (here a draft) is parked: assigned, and even commented on, it gets no
     # Run. Once the pull request is closed without merging the issue is Runnable again.
