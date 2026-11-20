@@ -302,6 +302,10 @@ in
     environment.systemPackages = [ pkgs.docker-compose pkgs.passt (pkgs.callPackage ./gitea-cli.nix { }) ]; # `gt` for the Agents (ticket 89); the gitea-cli package, so never nixpkgs' USB `gt`
 
     programs.git.enable = true; # Task Runs clone their repo (seeded by the supervisor) and Agents use git
+    # Gitea hands out clone URLs under its root URL, which a Run cannot reach: git (clone, fetch, push) goes to Gitea on the Run's
+    # own loopback instead (ticket 90). `gt repo clone` still refuses (the instance itself would have to be the root URL, and a
+    # listener there is a new path to nginx and so to the backend, ticket 73), so skills `git clone` the `clone_url`.
+    programs.git.config.url."http://127.0.0.1:${toString giteaPort}/".insteadOf = cfg.rootUrl;
 
     # Nothing else depends on this unit: Gitea and Postgres stay up if it stops or crashes.
     users.groups.ferromancer = { };

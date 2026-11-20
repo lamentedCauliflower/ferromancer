@@ -94,6 +94,9 @@ ferro.wait_until_succeeds(f"grep -q 'issues=\\[{{' /state/ferromancer/runs/{grun
 gt = dict(l.split("=", 1) for l in next(o for o in tool_out(grun) if "gt-done" in o).splitlines() if "=" in l)
 assert "-gitea-cli-2.0.0/bin/gt" in ferro.succeed(f"readlink -f {gt['path']}"), gt  # Gitea's gt, not nixpkgs' USB one
 assert gt["login"] == "dev" and json.loads(gt["issues"]) == [{"number": 1}], gt
+# Gitea's root URL is not reachable from a Run (ticket 90): git is sent to its loopback port, so the API's clone_url clones; gt's own clone refuses, as documented.
+assert gt["html-url"] == "http://localhost/gitea/ferro/gtr" and gt["clone-url"] == "http://localhost/gitea/ferro/gtr.git", gt
+assert gt["cloned"] == "main" and gt["gt-clone"] == "1", gt
 assert gt["token-files"].startswith("0 ") and not gt["token-files"].endswith("=0"), gt  # nothing in the home holds the token (the control finds the Agent's name in files there)
 gtoken, gpid = sql("select token from agent_tokens where agent = 'dev'"), ferro.succeed(f"pgrep -u {guser} fake-pi").strip()
 assert sorted(ferro.succeed(f"grep -az '^GITEA_' /proc/{gpid}/environ | tr '\\0' '\\n'").splitlines()) == ["GITEA_CLI_HOST=http://127.0.0.1:3000", f"GITEA_TOKEN={gtoken}"]

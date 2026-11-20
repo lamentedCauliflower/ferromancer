@@ -44,7 +44,10 @@ if who == "boss":  # the idea, as the Operator filed it: do what the to-spec ski
     prd = json.loads(skill("gt issue create", NAME=repo.split("/")[1], TITLE="PRD", PLANNER="plan"))
     assert skill("gt issue view", NAME=repo.split("/")[1], N=str(prd["number"])) == "1"  # exactly one assignee
     assert [a["login"] for a in ok("GET", f"/issues/{prd['number']}")["assignees"]] == ["plan"]
-    sh("git", "clone", "-q", f"{os.environ['GITEA_CLI_HOST']}/ferro/spec-new.git", os.path.expanduser("~/c"))  # as the skill clones the Config Mirror (`gt repo clone` refuses: Gitea's root URL is not the Run's loopback)
+    # The skill's own clone line, as it stands: the API's `clone_url` is under Gitea's root URL, which only git's insteadOf reaches from a Run.
+    clone = re.search(r"`(git clone \$\(gt repo view [^`]*)`", open(sys.argv[1]).read()).group(1)
+    assert sh("gt", "repo", "view", "ferro/spec-new", "--json", "clone_url", "--jq", ".clone_url") == "http://localhost/gitea/ferro/spec-new.git"
+    assert subprocess.run(["bash", "-ec", clone + " ~/c"], env={**os.environ, "ORG": "ferro", "NAME": "spec-new"}, stderr=subprocess.DEVNULL).returncode == 0
     assert os.path.isdir(os.path.expanduser("~/c/.git"))
     idea = issue("idea")["number"]
     comment(idea, f"Filed the PRD as #{prd['number']}.")

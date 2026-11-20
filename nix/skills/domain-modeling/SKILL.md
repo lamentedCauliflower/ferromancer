@@ -21,7 +21,7 @@ Change the model, not just read it: challenge terms, invent edge-case scenarios,
 Docs live in the repository and `main` takes no direct pushes, so they travel on a branch with a pull request. `ORG` is your organisation (`gt org list --json name --jq '.[0].name'`), `NAME` the repository, `REVIEWER` a reviewer chosen from the `config` repository's Agent list.
 
 ```sh
-git clone "$GITEA_CLI_HOST/$ORG/$NAME.git" && cd "$NAME"
+git clone $(gt repo view $ORG/$NAME --json clone_url --jq .clone_url) && cd "$NAME"
 git switch -c docs/<slug>
 # edit GLOSSARY.md and docs/adr/, then:
 git add GLOSSARY.md docs/adr && git commit -m "docs: <what changed>"

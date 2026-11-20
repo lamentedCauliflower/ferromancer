@@ -15,7 +15,7 @@ ORG=$(gt org list --json name --jq '.[0].name')
 
 ## 1. Explore
 
-Clone the target repository when it exists (`git clone "$GITEA_CLI_HOST/$ORG/$NAME.git"`) and read `GLOSSARY.md` and `docs/adr/`. Write the PRD in the glossary's words and respect the ADRs.
+Clone the target repository when it exists (`git clone $(gt repo view $ORG/$NAME --json clone_url --jq .clone_url)`) (not `gt repo clone`, which refuses in a Run; git reaches Gitea at the `clone_url`) and read `GLOSSARY.md` and `docs/adr/`. Write the PRD in the glossary's words and respect the ADRs.
 
 ## 2. Seams
 
@@ -23,7 +23,7 @@ Choose where the feature gets tested: prefer existing seams to new ones, the hig
 
 ## 3. Choose the planners
 
-Clone the Config Mirror (`git clone "$GITEA_CLI_HOST/$ORG/config.git" ~/config`) and read each Agent's Role and description. A PRD goes to the one planner whose description best fits it. A PRD that spans domains becomes one PRD per planner, each scoped to that planner's domain and self-contained (a planner reads only its own PRD), naming the others under Further Notes. No planner fits: ask the Operator in a Chat Run, Escalate in a Task Run.
+Clone the Config Mirror (`git clone $(gt repo view $ORG/config --json clone_url --jq .clone_url) ~/config`) and read each Agent's Role and description. A PRD goes to the one planner whose description best fits it. A PRD that spans domains becomes one PRD per planner, each scoped to that planner's domain and self-contained (a planner reads only its own PRD), naming the others under Further Notes. No planner fits: ask the Operator in a Chat Run, Escalate in a Task Run.
 
 Done when every PRD has one planner.
 
