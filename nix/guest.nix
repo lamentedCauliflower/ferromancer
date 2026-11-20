@@ -58,17 +58,45 @@ let
     let key = (cfg.providers.${lib.head (lib.splitString "/" cfg.agents.${n}.model)} or { apiKeyFile = ""; }).apiKeyFile;
     in "${lib.escapeShellArg n}) bundle=${b} keyfile=${lib.escapeShellArg key} ;;") bundles);
   poolUsers = lib.genList (i: "pool${toString (i + 1)}") cfg.maxConcurrentRuns;
+  # The Run's own Podman (ticket 20), started inside its namespaces so it ends with the unit: `docker` and `docker compose`
+  # talk to this service through DOCKER_HOST. There is no user systemd session, hence cgroupfs and the file events logger.
+  # Podman keeps its state in the Run's runtime directory, which goes with the unit, and so leaves the home and /dev/shm clean (the file lock).
+  # It stays the Run's parent (not an exec) to take the containers and the service down when Pi ends.
+  # `/run/systemd` is masked in runNs, or aardvark-dns looks for a user scope bus (spike 02).
+  podmanService = pkgs.writeShellScript "ferro-run-podman" ''
+    export CONTAINERS_CONF=$XDG_RUNTIME_DIR/containers.conf CONTAINERS_STORAGE_CONF=$XDG_RUNTIME_DIR/storage.conf
+    cat > "$CONTAINERS_CONF" <<EOF
+    [engine]
+    cgroup_manager="cgroupfs"
+    events_logger="file"
+    lock_type="file"
+    [network]
+    network_config_dir="$XDG_RUNTIME_DIR/networks"
+    EOF
+    printf '[storage]\ndriver="overlay"\ngraphroot="%s/storage"\n' "$XDG_RUNTIME_DIR" > "$CONTAINERS_STORAGE_CONF"
+    export DOCKER_HOST=unix://$XDG_RUNTIME_DIR/podman.sock
+    XDG_CONFIG_HOME=$XDG_RUNTIME_DIR/config podman system service --time=0 "$DOCKER_HOST" >"$XDG_RUNTIME_DIR/podman.log" 2>&1 &
+    svc=$!
+    for _ in $(seq 100); do [ -S "$XDG_RUNTIME_DIR/podman.sock" ] && break; sleep 0.1; done
+    "$@" && status=0 || status=$?
+    # Containers a Run leaves running ignore the unit's SIGTERM: the stop would time out after 90 s and the Run would fail.
+    podman rm -fa -t 0 >/dev/null 2>&1 || true
+    kill $svc
+    exit $status
+  '';
   # Every Run starts in its own user, mount and network namespaces (spike 02's recipe, as the pool user): the netns is a
   # bind mount that goes with the mount namespace, and pasta (no auto-forwarding, no route to the guest's loopback)
   # gives it the internet and one forward, Gitea, on the Run's own loopback. Pasta sits in the unit's cgroup, so it
   # ends with the unit. Inside, uid 0 is the pool user and its subuid range maps to 1..65536. The netns file must not be
   # named `netns`: rootless Podman keeps its containers' network namespaces in a directory of that name.
   runNs = pkgs.writeShellScript "ferro-run-ns" ''
+    export _CONTAINERS_USERNS_CONFIGURED=done _CONTAINERS_ROOTLESS_UID=$(${pkgs.coreutils}/bin/id -u) _CONTAINERS_ROOTLESS_GID=$(${pkgs.coreutils}/bin/id -g)
     exec ${pkgs.util-linux}/bin/unshare --user --map-root-user --map-auto --mount -- ${pkgs.runtimeShell} -ec '
+      ${pkgs.util-linux}/bin/mount -t tmpfs none /run/systemd
       NS=$XDG_RUNTIME_DIR/pasta-ns; touch "$NS"
       ${pkgs.util-linux}/bin/unshare --net="$NS" true
       ${pkgs.passt}/bin/pasta --config-net -t none -u none -U none --no-map-gw -T ${toString giteaPort} --netns "$NS" >/dev/null
-      exec ${pkgs.util-linux}/bin/nsenter --net="$NS" -- "$@"' sh "$@"
+      exec ${pkgs.util-linux}/bin/nsenter --net="$NS" -- ${podmanService} "$@"' sh "$@"
   '';
   # Gives the Run its Agent's bundle as a writable copy (Pi locks and writes files in its agent directory), then runs
   # the rest. It lives in the Run's runtime directory, which goes with the unit and keeps the home clean.
@@ -232,6 +260,10 @@ in
       ensureDatabases = [ "ferromancer" ];
       ensureUsers = [{ name = "ferromancer"; ensureDBOwnership = true; }];
     };
+
+    # Rootless Podman for the pool users (ticket 20): the build with ticket 60's fix, `docker` as its alias, compose as `docker-compose`.
+    virtualisation.podman = { enable = true; dockerCompat = true; package = import ./podman.nix pkgs.podman; };
+    environment.systemPackages = [ pkgs.docker-compose pkgs.passt ];
 
     programs.git.enable = true; # Task Runs clone their repo (seeded by the supervisor) and Agents use git
 

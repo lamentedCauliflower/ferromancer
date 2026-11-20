@@ -100,6 +100,12 @@ let
   };
   # The `flow` check's fake Pi script: every Run plays the same one, which does what its Agent (git's user.name) would at this point.
   flowScript = pkgs.writeText "fake-pi-flow.json" (builtins.toJSON [ [ { bash = "${py} ${./boot-test/flow-pi.py}"; } ] ]);
+  # The `containers` check's fake Pi script: every Run builds an image and brings a compose stack up (./boot-test/containers-pi.sh), waits while /run/hold exists, and answers once more.
+  containersScript = pkgs.writeText "fake-pi-containers.json" (builtins.toJSON [ [
+    { bash = "sh ${./boot-test/containers-pi.sh} ${pkgs.pkgsStatic.busybox}"; }
+    { bash = "while [ -e /run/hold ]; do sleep 1; done"; }
+    { bash = "echo web=$(curl -s -m 3 http://127.0.0.1:8080/)"; }
+  ] ]);
   # `net` adds those two machines (and blocks the second from the Runs); `header` is Python that runs before the prelude;
   # `only` keeps just those Agents; `pi` is the fake Pi script.
   mk = name: { net ? false, header ? (_: ""), only ? null, pi ? script net }: pkgs.testers.runNixOSTest {
@@ -182,6 +188,15 @@ in
   chat = mk "chat" { };
   # ask_operator questions, a Pi that ignores the abort, and Chat Runs not starving Task Runs.
   chat-questions = mk "chat-questions" { };
+  # Rootless Podman in a Run: `docker build` and a compose stack, offline, the same published port in concurrent Runs, nothing left for the next Run.
+  containers = mk "containers" {
+    net = true;
+    pi = containersScript;
+    header = _: ''
+      outside.wait_for_unit("http.service")
+      fakehost.wait_for_unit("http.service")
+    '';
+  };
   # The whole delivery flow, from a Ferro with one Agent per Role: PRD, blocked tickets, pull requests, reviews, merges, back to the planner.
   flow = mk "flow" { only = [ "boss" "plan" "dev" "rev" ]; pi = flowScript; };
 }
