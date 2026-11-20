@@ -241,6 +241,10 @@ impl Supervisor {
                 eprintln!("recording the end of run {id} failed: {e}");
             }
             if let Some(t) = task {
+                // Ticket 29: the Run's comment on its item, if the Agent left none. A Gitea change, so before the mark (which then covers it) and the Claim (ticket 86).
+                if let Err(e) = scheduler::comment_if_silent(&this.cfg, &this.db, &t, &agent, id, state, &reason, &crate::auth::ferro_url()).await {
+                    eprintln!("commenting on the end of run {id} failed: {e}");
+                }
                 // Before the Claim goes, so that no sweep starts the item again first. Interrupted and cancelled Runs leave no mark (`leaves_mark`).
                 if leaves_mark(state) {
                     if let Err(e) = scheduler::mark_progress(&this.cfg, &this.db, &t.repo, t.issue, &agent, t.trigger != "issue").await {

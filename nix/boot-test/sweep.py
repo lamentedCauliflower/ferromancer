@@ -30,6 +30,7 @@ comments = json.loads(ferro.succeed(f"curl -sf -u op:hunter2hunter2 {gitea}/repo
 by_dev = [c["body"] for c in comments if c["user"]["login"] == "dev"]
 assert f"Run started: [run {rid}]({ui}/runs/{rid})" in by_dev[0], by_dev  # absolute: Gitea would resolve a relative link inside the repo page
 assert "fake pi was here" in by_dev, by_dev
+assert len(by_dev) == 2, by_dev  # it commented itself (ticket 29): no comment of Ferromancer's
 ferro.succeed(f"test ! -e /state/workspaces/{user}")
 
 # With every Workspace busy the loop still protects and provisions, and the sweep takes no Claim for an item it
@@ -129,6 +130,19 @@ ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from claims') = 0")
 ferro.sleep(7)  # three more: dev commented again, and that is not a change by someone else
 assert ferro.succeed(f"{psql} \"{quiet}\"").strip() == "2"
 ferro.succeed(boss("/repos/ferro/quiet/issues/1", '{"state":"closed"}', "PATCH") + " | grep -q 201")
+
+# Every Run leaves a comment (ticket 29). `quiet`'s Pi commented, so it got none of Ferromancer's: the Run started and its own, per Run. `silent`'s Pi (the default script
+# comments on r2's issue, not its own) leaves none, and gets exactly one, as the Agent, so that it is no change by someone else: one Run however many sweeps go by.
+assert [b.split(":")[0] for b in said("quiet", 1, "dev")] == ["Run started", "looked at it"] * 2, said("quiet", 1, "dev")
+ferro.succeed(boss("/orgs/ferro/repos", '{"name":"silent","auto_init":true,"default_branch":"main"}', "POST") + " | grep -q 201")
+ferro.succeed(boss("/repos/ferro/silent/issues", '{"title":"says nothing","assignees":["dev"]}', "POST") + " | grep -q 201")
+ferro.wait_until_succeeds(f"test $({psql} \"select count(*) from runs where repo = 'ferro/silent' and state = 'succeeded'\") = 1")
+ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from claims') = 0")  # released after the comment
+ferro.sleep(7)  # three sweeps go by: the comment is the Agent's own, so the item is not Runnable again
+sid = sql("select id from runs where repo = 'ferro/silent'")
+assert said("silent", 1, "dev") == [f"Run started: [run {sid}]({ui}/runs/{sid}) (issue for says nothing)", f"Run {sid} ended (succeeded: settled) without a comment. [run {sid}]({ui}/runs/{sid})"], said("silent", 1, "dev")
+assert said("silent", 1, "op") == [], "not as the Operator"
+ferro.succeed(boss("/repos/ferro/silent/issues/1", '{"state":"closed"}', "PATCH") + " | grep -q 201")
 
 # Multiple-assignee Escalation: an issue and a pull request each assigned to two Agents start no Run. Ferromancer reassigns each to the Operator alone
 # and comments exactly once, however many sweeps go by. When the Operator then assigns the issue to one Agent, it is Runnable as usual.

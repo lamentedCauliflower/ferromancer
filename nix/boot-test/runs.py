@@ -77,9 +77,25 @@ ferro.fail(f"pgrep -u {slow_user}")  # nothing of the Run is left
 ferro.succeed(f"test ! -e /state/workspaces/{slow_user} && test ! -e /run/{slow_user}")
 ferro.fail("systemctl list-units --plain --no-legend 'ferro-run-*' | grep -q .")
 assert sql("select count(*) from claims") == "0"
+# Every Task Run leaves a comment (ticket 29): this Pi said nothing on its issue, so Ferromancer, as the Agent, states the exit and its reason once, linking to the Run.
+tid = sql("select id from runs where agent = 'timer'")
+assert said("tm", 1, "timer") == [f"Run started: [run {tid}]({ui}/runs/{tid}) (issue for slow)", f"Run {tid} ended (timed_out: run timeout of 20s) without a comment. [run {tid}]({ui}/runs/{tid})"], said("tm", 1, "timer")
 ferro.succeed("rm /run/hold")
 ferro.succeed(start("dev"))  # the Workspace is free: this Run takes the same user
 ferro.wait_until_succeeds(f"{psql} \"select state || ':' || workspace_user from runs where agent = 'dev' order by id desc limit 1\" | grep -qx 'succeeded:{slow_user}'")
+
+# A Task Run whose Pi dies is failed, and says so on its item the same way.
+ferro.succeed("touch /run/hold")
+ferro.succeed(boss("/orgs/ferro/repos", '{"name":"fl","auto_init":true,"default_branch":"main"}') + " | grep -q 201")
+ferro.succeed(boss("/repos/ferro/fl/issues", '{"title":"dies","assignees":["dev"]}') + " | grep -q 201")
+ferro.wait_until_succeeds(f"test $({psql} \"select count(*) from runs where repo = 'ferro/fl' and state = 'running'\") = 1")
+ferro.wait_until_succeeds("pkill -KILL fake-pi")
+ferro.wait_until_succeeds(f"{psql} \"select state || ': ' || exit_reason from runs where repo = 'ferro/fl'\" | grep -qx 'failed: pi exited before settling'")
+ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from claims') = 0")  # released after the comment
+fid = sql("select id from runs where repo = 'ferro/fl'")
+assert said("fl", 1, "dev")[1:] == [f"Run {fid} ended (failed: pi exited before settling) without a comment. [run {fid}]({ui}/runs/{fid})"], said("fl", 1, "dev")
+ferro.succeed(boss("/repos/ferro/fl/issues/1", '{"state":"closed"}', "PATCH") + " | grep -q 201")
+ferro.succeed("rm /run/hold")
 
 # gt (ticket 89) is on the guest's PATH, offline, and in a Task Run it acts as the Run's Agent against Gitea on the Run's loopback
 # (GITEA_TOKEN and GITEA_CLI_HOST in the environment). The token is in the Run's environment and nowhere else: no file, no argv

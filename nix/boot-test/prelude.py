@@ -8,6 +8,7 @@ gitea = "http://127.0.0.1/gitea/api/v1"
 app_file = "/state/ferromancer-oauth/app.json"
 psql = "sudo -u ferromancer psql -d ferromancer -Atc"
 sql = lambda q: ferro.succeed(f"{psql} \"{q}\"").strip()
+said = lambda repo, n, who: [c["body"] for c in json.loads(ferro.succeed(f"curl -sf -u op:hunter2hunter2 {gitea}/repos/ferro/{repo}/issues/{n}/comments")) if c["user"]["login"] == who]  # what `who` commented on the item, oldest first
 git = "git -c user.name=t -c user.email=t@example.com"
 
 # Gitea, as the Operator and as an Agent (by the token Ferromancer stored for it).

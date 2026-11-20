@@ -274,6 +274,29 @@ pub async fn announce_interrupted(cfg: &Config, db: &PgPool, ui: &str, runs: Vec
     Ok(())
 }
 
+/// Ticket 29: every Task Run leaves a comment. When the Agent said nothing on its item during Run `id`, posts the one failure comment, as the Agent like the
+/// "Run started" one, so that it is no change by someone else: it neither wakes the item nor is it the Operator's, as a comment from their account would be.
+/// Called as the Run ends, before its progress mark and Claim release (`supervisor::launch`), so the mark already covers it and no sweep sees the item without it.
+/// Gitea stamps whole seconds, rounded down, so "during the Run" compares with the Run's start rounded down the same way (one clock for both).
+/// ponytail: an Agent comment of the second before the start, in that same second, passes for one.
+pub async fn comment_if_silent(cfg: &Config, db: &PgPool, t: &Task, agent: &str, id: i64, state: &str, reason: &str, ui: &str) -> Result<()> {
+    let g = gitea(cfg)?;
+    let timeline = pages(&g, &format!("/repos/{}/issues/{}/timeline?", t.repo, t.issue)).await?;
+    let spoke: bool = sqlx::query_scalar("select coalesce(bool_or(c::timestamptz >= date_trunc('second', r.started_at)), false) from unnest($1::text[]) c, runs r where r.id = $2")
+        .bind(agent_words(&timeline, agent)).bind(id).fetch_one(db).await?;
+    if !spoke {
+        comment(&g, &t.token, &t.repo, t.issue, format!("Run {id} ended ({state}: {reason}) without a comment. [run {id}]({ui}/runs/{id})")).await?;
+    }
+    Ok(())
+}
+
+/// When (Gitea's timestamp) each of the Agent's own words on the item was said: its comments, reviews and inline review comments, but not Ferromancer's comments
+/// under its account (the Run started, interrupted and silent-Run ones, which all link to `/runs/`).
+fn agent_words<'a>(timeline: &'a [Value], agent: &str) -> Vec<&'a str> {
+    timeline.iter().filter(|c| matches!(c["type"].as_str(), Some("comment" | "review" | "code")) && c["user"]["login"] == agent && !c["body"].as_str().unwrap_or_default().contains("/runs/"))
+        .filter_map(|c| c["created_at"].as_str()).collect()
+}
+
 /// Starts the Run; returns its id and the Agent's token.
 async fn begin(g: &Gitea, db: &PgPool, supervisor: &Arc<Supervisor>, ws: Workspace, r: &Runnable<'_>) -> Result<(i64, String)> {
     let Runnable { repo, number, title, url, .. } = *r;
@@ -312,6 +335,21 @@ mod tests {
         assert_eq!(operator_assigned(&timeline, "op"), Some("t2"), "not an Agent's assignment, a removal or a comment");
         assert_eq!(operator_assigned(&timeline[..1], "op"), None);
         assert_eq!(operator_assigned(&[timeline[1].clone(), assign(5, "op", false, "t5")], "op"), Some("t5"), "the newest");
+    }
+
+    #[test]
+    fn agent_words_are_the_agents_own_not_ferromancers() {
+        let ev = |kind: &str, by: &str, body: &str, at: &str| json!({ "type": kind, "user": { "login": by }, "body": body, "created_at": at });
+        let timeline = [
+            ev("comment", "dev", "Run started: [run 1](http://x/runs/1) (issue for t)", "t1"),
+            ev("comment", "dev", "Run 1 ended (failed: x) without a comment. [run 1](http://x/runs/1)", "t2"),
+            ev("comment", "op", "my words", "t3"),
+            ev("assignees", "dev", "", "t4"),
+            ev("comment", "dev", "mine", "t5"),
+            ev("review", "dev", "", "t6"),
+        ];
+        assert_eq!(agent_words(&timeline, "dev"), ["t5", "t6"], "not Ferromancer's comments, another user's or other events");
+        assert!(agent_words(&timeline[..4], "dev").is_empty());
     }
 
     #[test]
