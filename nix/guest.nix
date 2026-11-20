@@ -299,7 +299,7 @@ in
 
     # Rootless Podman for the pool users (ticket 20): the build with ticket 60's fix, `docker` as its alias, compose as `docker-compose`.
     virtualisation.podman = { enable = true; dockerCompat = true; package = import ./podman.nix pkgs.podman; };
-    environment.systemPackages = [ pkgs.docker-compose pkgs.passt ];
+    environment.systemPackages = [ pkgs.docker-compose pkgs.passt (pkgs.callPackage ./gitea-cli.nix { }) ]; # `gt` for the Agents (ticket 89); the gitea-cli package, so never nixpkgs' USB `gt`
 
     programs.git.enable = true; # Task Runs clone their repo (seeded by the supervisor) and Agents use git
 

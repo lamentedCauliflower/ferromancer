@@ -90,15 +90,16 @@ struct Live {
 }
 
 /// Runs as the pool user in front of Pi. It reads the token from the first line of stdin, so the token is never in
-/// argv or a world-readable file, stores it for git, and clones the repo (at its default branch) into $HOME/<dir>,
-/// where Pi then starts. $1 is the Agent, $2 the clone URL (empty: no clone, as in a Chat Run), $3 the directory, $4 and $5 Gitea's scheme and host, $6 a ref to check out after the clone (or empty), detached;
+/// argv or a file, exports it for `gt` (with Gitea's address) and for git's credential helper, which reads it from the environment,
+/// and clones the repo (at its default branch) into $HOME/<dir>, where Pi then starts. Only processes of the Run's own user
+/// (`/proc/<pid>/environ` is 0400) and its children see it, as with the provider key. $1 is the Agent, $2 the clone URL (empty: no clone, as in a Chat Run), $3 the directory, $4 and $5 Gitea's scheme and host, $6 a ref to check out after the clone (or empty), detached;
 /// the rest is Pi's command.
-/// ponytail: nixpkgs' `gt` is a USB gadget tool, not Gitea's, so only git is configured; add its login here once Gitea's `gt` is packaged.
 const SEED: &str = r#"set -e
 umask 077
 IFS= read -r token
-echo "$4://$1:$token@$5" > "$HOME/.git-credentials"
-git config --global credential.helper store
+export GITEA_TOKEN=$token GITEA_CLI_HOST="$4://$5"
+git config --global credential.username "$1"
+git config --global credential.helper '!f() { echo password=$GITEA_TOKEN; }; f'
 git config --global user.name "$1"
 git config --global user.email "$1@bots.invalid"
 if [ -n "$2" ]; then git clone -q "$2" "$3"; cd "$3"; fi

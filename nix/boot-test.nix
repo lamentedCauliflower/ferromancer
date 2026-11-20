@@ -34,7 +34,7 @@ let
     [ -d .git ] || exit 0
     echo "remote=$(git remote get-url origin)"
     echo "branch=$(git rev-parse --abbrev-ref HEAD)"
-    tok=$(sed 's|^[^:]*://[^:]*:\([^@]*\)@.*|\1|' ~/.git-credentials)
+    tok=$GITEA_TOKEN
     repo=$(git remote get-url origin | sed 's|.*/\(ferro/.*\)\.git|\1|')
     h="Authorization: token $tok"
     if [ "$(git config user.name)" = rev ] || [ "$(git config user.name)" = rev2 ]; then
@@ -53,6 +53,14 @@ let
     fi
     if [ "$repo" = ferro/quiet ]; then  # only comments on its own issue, which stays open
       curl -sf -H "$h" -H 'Content-Type: application/json' http://127.0.0.1:3000/api/v1/repos/$repo/issues/1/comments -d '{"body":"looked at it"}' >/dev/null
+      exit 0
+    fi
+    if [ "$repo" = ferro/gtr ]; then  # `gt` as the Agent on the Run's loopback, then the same search of the home that must not find the token; closes its issue last
+      echo "path=$(command -v gt)"
+      echo "login=$(gt api user --jq .login)"
+      echo "issues=$(gt issue list --repo $repo --json number)"
+      echo "token-files=$(printf %s "$GITEA_TOKEN" | grep -rlaF -f - $HOME | wc -l) control-files=$(printf %s "$(git config user.name)" | grep -rlaF -f - $HOME | wc -l)"
+      gt issue close 1 --repo $repo >/dev/null && echo gt-done
       exit 0
     fi
     echo hello > fake.txt && git checkout -q -b fake-work && git add fake.txt && git commit -qm fake && git push -q origin fake-work

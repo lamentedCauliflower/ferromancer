@@ -5,7 +5,7 @@ import json, os, re, subprocess, sys, time, urllib.error, urllib.request
 sh = lambda *a: subprocess.check_output(a, text=True, stderr=subprocess.DEVNULL).strip()  # git push chatters on stderr
 who = sh("git", "config", "user.name")
 repo = re.sub(r".*/(ferro/.*)\.git", r"\1", sh("git", "remote", "get-url", "origin"))
-token = re.search(r"://[^:]*:([^@]*)@", open(os.path.expanduser("~/.git-credentials")).read()).group(1)
+token = os.environ["GITEA_TOKEN"]
 
 
 def call(method, path, body=None):

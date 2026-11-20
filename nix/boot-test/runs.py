@@ -81,6 +81,32 @@ ferro.succeed("rm /run/hold")
 ferro.succeed(start("dev"))  # the Workspace is free: this Run takes the same user
 ferro.wait_until_succeeds(f"{psql} \"select state || ':' || workspace_user from runs where agent = 'dev' order by id desc limit 1\" | grep -qx 'succeeded:{slow_user}'")
 
+# gt (ticket 89) is on the guest's PATH, offline, and in a Task Run it acts as the Run's Agent against Gitea on the Run's loopback
+# (GITEA_TOKEN and GITEA_CLI_HOST in the environment). The token is in the Run's environment and nowhere else: no file, no argv
+# (git's credential helper reads it from the environment too: the clone worked), no transcript.
+ferro.succeed("gt --version | grep -q 'gt version 2.0.0' && gt schema | grep -q '\"commands\"'")
+ferro.succeed("touch /run/hold")
+ferro.succeed(boss("/orgs/ferro/repos", '{"name":"gtr","auto_init":true,"default_branch":"main"}') + " | grep -q 201")
+ferro.succeed(boss("/repos/ferro/gtr/issues", '{"title":"gt","assignees":["dev"]}') + " | grep -q 201")
+ferro.wait_until_succeeds(f"{psql} \"select count(*) from runs where repo = 'ferro/gtr' and state = 'running'\" | grep -qx 1")
+grun, guser = sql("select id || ' ' || workspace_user from runs where repo = 'ferro/gtr'").split()
+ferro.wait_until_succeeds(f"grep -q 'issues=\\[{{' /state/ferromancer/runs/{grun}.jsonl")
+gt = dict(l.split("=", 1) for l in next(o for o in tool_out(grun) if "gt-done" in o).splitlines() if "=" in l)
+assert "-gitea-cli-2.0.0/bin/gt" in ferro.succeed(f"readlink -f {gt['path']}"), gt  # Gitea's gt, not nixpkgs' USB one
+assert gt["login"] == "dev" and json.loads(gt["issues"]) == [{"number": 1}], gt
+assert gt["token-files"].startswith("0 ") and not gt["token-files"].endswith("=0"), gt  # nothing in the home holds the token (the control finds the Agent's name in files there)
+gtoken, gpid = sql("select token from agent_tokens where agent = 'dev'"), ferro.succeed(f"pgrep -u {guser} fake-pi").strip()
+assert sorted(ferro.succeed(f"grep -az '^GITEA_' /proc/{gpid}/environ | tr '\\0' '\\n'").splitlines()) == ["GITEA_CLI_HOST=http://127.0.0.1:3000", f"GITEA_TOKEN={gtoken}"]
+status, denied = ferro.execute(f"sudo -u ferromancer cat /proc/{gpid}/environ 2>&1")
+assert status != 0 and "Permission denied" in denied and gtoken not in denied, denied
+for reader in ["ferromancer", "gitea"]:
+    ps = ferro.succeed(f"sudo -u {reader} ps -eo args")
+    assert "fake-pi" in ps and gtoken not in ps, reader  # control: the Run's Pi is listed
+assert gtoken not in ferro.succeed(f"cat /state/ferromancer/runs/{grun}.jsonl")
+assert ferro.succeed(f"printf %s {gtoken} | grep -rlaF -f - /state/workspaces /run/{guser} || true") == ""
+ferro.succeed("rm /run/hold")
+ferro.wait_until_succeeds(f"{psql} \"select state from runs where id = {grun}\" | grep -qx succeeded")
+
 # The backend's user has no systemd rights of its own: not as root, another system user or no user, not under
 # another unit name, and it cannot touch gitea, postgresql or nginx. Its one way in is the ferro-run helper.
 be = "sudo -u ferromancer "

@@ -26,7 +26,7 @@ status, m2 = ask(cid, "$ echo lines=$(wc -l < /conversation/session.jsonl) cwd=$
 assert status == 202 and m2["run"] == run1 and m2["reply"] == "done", m2
 assert tool_out(run1)[-1] == "lines=2 cwd=/workspace\n", tool_out(run1)
 # It acts in Gitea as the Agent: a boss (an owner) creates a repo in the org.
-gitea_cmd = r"""h="Authorization: token $(sed 's|^[^:]*://[^:]*:\([^@]*\)@.*|\1|' ~/.git-credentials)"; curl -s -H "$h" http://127.0.0.1:3000/api/v1/user | grep -o '"login":"[a-z]*"'; curl -s -o /dev/null -w "repo=%{http_code}" -H "$h" -H "Content-Type: application/json" http://127.0.0.1:3000/api/v1/orgs/ferro/repos -d '{"name":"chatrepo"}'"""
+gitea_cmd = r"""h="Authorization: token $GITEA_TOKEN"; curl -s -H "$h" http://127.0.0.1:3000/api/v1/user | grep -o '"login":"[a-z]*"'; curl -s -o /dev/null -w "repo=%{http_code}" -H "$h" -H "Content-Type: application/json" http://127.0.0.1:3000/api/v1/orgs/ferro/repos -d '{"name":"chatrepo"}'"""
 assert ask(cid, "$ " + gitea_cmd)[0] == 202
 out = tool_out(run1)[-1]
 assert '"login":"boss"' in out and out.endswith("repo=201"), out
