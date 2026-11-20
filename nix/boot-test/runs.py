@@ -34,7 +34,7 @@ for row in ferro.succeed(f"{psql} 'select id, workspace_user, exit_reason, ended
     assert out[11].strip() == f"key={keys[agent][1]}", out[11]  # its own Agent's provider key, as Pi's models.json names it
     assert out[12].splitlines() == (["ferro-placeholder", "hi", "---", "name: hi", "description: Say hi.", "---", "Hi."] if agent == "dev" else []), out[12]  # the Agent's own skills, none for the other
     role = {"dev": "implementer", "rev": "reviewer"}[agent]
-    assert "\n".join(prompt) == "\n\n".join([prompts["base"].strip(), prompts[role].strip(), agent.upper() + "-PROMPT"]), prompt  # base, then Role, then the Agent's own
+    assert "\n".join(prompt) == "\n\n".join([prompts["base"].replace("@operator@", "op").strip(), prompts[role].strip(), agent.upper() + "-PROMPT"]), prompt  # base, then Role, then the Agent's own
     assert (settings.get("defaultThinkingLevel"), settings.get("defaultTools")) == (("high", ["-bash"]) if agent == "dev" else (None, None)), settings
     users.add(user)
 assert users == {"pool1", "pool2"}, users

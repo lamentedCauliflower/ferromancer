@@ -52,7 +52,7 @@ let
       fi
     '';
   };
-  bundles = import ./bundle.nix { inherit pkgs lib; inherit (cfg) agents providers; };
+  bundles = import ./bundle.nix { inherit pkgs lib; inherit (cfg) agents providers; operator = cfg.operator.username; };
   # What ferro-run knows of each Agent: its bundle and its provider's key file (in the share). An undeclared provider is host.nix's assertion.
   agentCases = lib.concatStringsSep "\n" (lib.mapAttrsToList (n: b:
     let key = (cfg.providers.${lib.head (lib.splitString "/" cfg.agents.${n}.model)} or { apiKeyFile = ""; }).apiKeyFile;

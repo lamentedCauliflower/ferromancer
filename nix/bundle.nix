@@ -2,10 +2,10 @@
 # agent directory (Pi locks and writes files in it, so the store path itself cannot be used), which Pi reads
 # as settings.json, models.json and APPEND_SYSTEM.md (ticket 15 records the Pi 1.5.2 references), plus skills/ (discovered as <agent dir>/skills/*/SKILL.md) and the
 # extensions as local Pi packages in settings.json (loaded as they are, nothing installed; ticket 17).
-{ pkgs, lib, agents, providers }:
+{ pkgs, lib, agents, providers, operator }:
 let
   prompt = a: lib.concatMapStringsSep "\n\n" lib.trim
-    (map builtins.readFile [ ./prompts/base.md ./prompts/${a.role}.md ] ++ lib.optional (a.prompt != "") a.prompt);
+    (map (f: builtins.replaceStrings [ "@operator@" ] [ operator ] (builtins.readFile f)) [ ./prompts/base.md ./prompts/${a.role}.md ] ++ lib.optional (a.prompt != "") a.prompt);
   skill = s:
     if s ? github then
       let g = s.github; src = pkgs.fetchFromGitHub { inherit (g) owner repo rev hash; };

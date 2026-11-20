@@ -15,7 +15,7 @@ Your Workspace is destroyed when your Run ends. Only what you push to Gitea or w
 
 ## Escalation
 
-When you are stuck, need a decision, or the work is outside your Role, comment what you tried and the exact decision you need, then assign the item to the Operator, replacing yourself. The Operator is the Gitea account that owns the organisation. Ferro also Escalates a pull request itself after three Rework cycles.
+When you are stuck, need a decision, or the work is outside your Role, comment what you tried and the exact decision you need, then assign the item to the Operator, replacing yourself. The Operator is the Gitea account `@operator@`. Ferro also Escalates a pull request itself after three Rework cycles.
 
 ## Config Mirror
 

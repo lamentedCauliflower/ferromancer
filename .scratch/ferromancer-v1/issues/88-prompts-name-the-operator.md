@@ -4,8 +4,8 @@
 
 **Blocked by:** 46 (Ferro base and Role default prompts)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Every Run's system prompt names the Operator's Gitea username exactly
-- [ ] The `pi-bundle` check (or a VM assertion) shows the configured username, not a placeholder, in a built bundle
-- [ ] Changing the Operator's username in config changes the prompt with no other edit
+- [x] Every Run's system prompt names the Operator's Gitea username exactly
+- [x] The `pi-bundle` check (or a VM assertion) shows the configured username, not a placeholder, in a built bundle
+- [x] Changing the Operator's username in config changes the prompt with no other edit

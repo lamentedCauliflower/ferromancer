@@ -78,7 +78,7 @@
             plan = agent // { role = "planner"; };
             bundles = { devAgent ? dev, local ? custom }:
               let c = (hostWith { services.ferromancer = { agents = { inherit rev boss plan; dev = devAgent; }; providers.local = local; }; }).config.services.ferromancer;
-              in import ./nix/bundle.nix { inherit pkgs lib; inherit (c) agents providers; };
+              in import ./nix/bundle.nix { inherit pkgs lib; inherit (c) agents providers; operator = c.operator.username; };
             b = bundles { };
             moved = other: lib.attrNames (lib.filterAttrs (n: v: v.outPath != b.${n}.outPath) other);
           in
@@ -94,13 +94,16 @@
             jq -e '.providers.local == {apiKey: "$FERRO_API_KEY", baseUrl: "http://x/v1", api: "openai-completions", models: [{id: "qwen/7b", reasoning: false}]}' ${b.rev}/models.json
             # Every Role's prompt is the base, its Role default, then the Agent's own, in that order.
             ${lib.concatMapStrings (x: ''
-              { cat ${./nix/prompts/base.md}; echo; cat ${./nix/prompts/${x.role}.md}; ${lib.optionalString (x.own != "") "echo; echo ${x.own};"} } | diff - ${b.${x.name}}/APPEND_SYSTEM.md
+              { sed s/@operator@/op/ ${./nix/prompts/base.md}; echo; cat ${./nix/prompts/${x.role}.md}; ${lib.optionalString (x.own != "") "echo; echo ${x.own};"} } | diff - ${b.${x.name}}/APPEND_SYSTEM.md
             '') [
               { name = "dev"; role = "implementer"; own = "DEV-PROMPT"; }
               { name = "rev"; role = "reviewer"; own = ""; }
               { name = "boss"; role = "owner"; own = "BOSS-PROMPT"; }
               { name = "plan"; role = "planner"; own = ""; }
             ]}
+            # The Operator's configured username is in every prompt, never the placeholder.
+            ${lib.concatMapStrings (n: "grep -qF 'Gitea account `op`' ${b.${n}}/APPEND_SYSTEM.md\n") [ "dev" "rev" "boss" "plan" ]}
+            ! grep -r '@operator@' ${b.dev} ${b.rev}
             # GLOSSARY.md's "Avoid" terms (and bare "chat" and "memory") do not appear in the prompts.
             ! grep -nwiE 'instance|deployment|node|bot|worker|employee|permissions?|rank|session|job|heartbeat|thread|sandbox|container|home|lock|eligible|handoff|alert|ready|unblocked|admin|user|human|config repo|settings repo|knowledge base' ${./nix/prompts}/*.md
             ! grep -nwP 'chat|Chat(?! (Run|Memory))|(?<!Chat )[Mm]emory(?!`)' ${./nix/prompts}/*.md
