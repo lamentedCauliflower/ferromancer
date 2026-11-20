@@ -144,6 +144,17 @@ ferro.succeed(boss("/repos/ferro/park/issues/1", '{"state":"closed"}', "PATCH") 
 ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from runs where ended_at is null') = 0")
 ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from claims') = 0")
 
+# The pull request that closes an issue need not target the default branch (a stacked one): Gitea closes the issue when it merges whatever its base is,
+# which is why `closing_pulls` counts every closing pull request. Were that ever to change, such an issue would stay open and, once assigned,
+# unrunnable behind its merged pull request, so this check fails first: the merge closes the issue.
+ferro.succeed(boss("/orgs/ferro/repos", '{"name":"stack","auto_init":true,"default_branch":"main"}', "POST") + " | grep -q 201")
+ferro.succeed(boss("/repos/ferro/stack/issues", '{"title":"stacked"}', "POST") + " | grep -q 201")
+ferro.succeed(f"cd /tmp && git clone -q http://dev:$({tok.format('dev')})@127.0.0.1/gitea/ferro/stack.git stack && cd stack && git push -q origin main:refs/heads/base2 && git checkout -q -b feat && echo x > x.txt && git add x.txt && {git} commit -qm feat && git push -q origin feat")
+ferro.succeed(bot("dev", "/repos/ferro/stack/pulls", json.dumps({"head": "feat", "base": "base2", "title": "stacked", "body": "Closes #1"})) + " | grep -q 201")  # number 2
+ferro.wait_until_succeeds(op + "/repos/ferro/stack/pulls/2/merge -X POST -d '{\"Do\":\"merge\"}'")
+issue = json.loads(ferro.succeed(f"curl -sf -u op:hunter2hunter2 {gitea}/repos/ferro/stack/issues/1"))
+assert issue["state"] == "closed", issue
+
 # One repo that cannot be read never stops the sweep. With issues and pull requests both disabled Gitea answers 404 to `bad`'s issue
 # listing (the route needs either unit), every time. Its assigned issue is unreachable, so the sweep skips the whole repo, logs it,
 # and still starts a Run in `ok` and protects `late`, created after it. A repo with only pull requests disabled (`nopr`) is no

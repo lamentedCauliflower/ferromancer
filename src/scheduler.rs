@@ -16,11 +16,16 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 /// `ui` is where the Operator reaches the UI (`FERRO_URL`): Gitea comments link to it.
 pub async fn sweep(cfg: &Config, db: &PgPool, supervisor: &Arc<Supervisor>, ui: &str) -> Result<()> {
     let g = gitea(cfg)?;
-    let (issues, pulls) = snapshot(&g, cfg, db).await?;
+    // Everything from the database first, Claims before the rest, and only then Gitea. A Run ends in this order: its Gitea changes (all made before Pi settled),
+    // its progress mark, then its Claim goes. So a Claim missing from the snapshot belongs to a Run that ended before the Gitea read began, whose changes that
+    // read shows, and its mark is already in the table the marks are read from, after the Claims. Read the other way round, a Run ending between the two reads
+    // would be judged on Gitea as it was before the Run's changes, with no Claim to stop a second Run on the item. A Claim that is released after the snapshot
+    // only holds its item back for one more sweep.
     let claims: HashSet<(String, i64)> = sqlx::query_as("select repo, issue from claims").fetch_all(db).await?.into_iter().collect();
     let marks: HashMap<(String, i64, String), i64> = sqlx::query_as("select repo, issue, agent, seen from progress_marks")
         .fetch_all(db).await?.into_iter().map(|(repo, issue, agent, seen)| ((repo, issue, agent), seen)).collect();
     let (last_runs, unavailable) = (last_runs(db).await?, unavailable(db).await?);
+    let (issues, pulls) = snapshot(&g, cfg, db).await?;
     for (repo, number) in runnable::escalations(&issues, &pulls, |a| cfg.has_agent(a)) {
         if let Err(e) = escalate(&g, repo, number, "multiple assignees not allowed: an item has one assignee, so that it is clear who owns it.").await {
             eprintln!("escalating {repo}#{number} failed: {e}");
@@ -78,7 +83,7 @@ pub async fn mark_progress(cfg: &Config, db: &PgPool, repo: &str, number: i64, a
 /// (ref_action "closes", neutered when the pull request drops it), and the comment's `ref_issue` is the pull request as it is now.
 /// A merge closes the issue too, but only after it has marked the pull request merged (and closed), so for that moment, longer on a loaded host,
 /// the issue is open with no open pull request: a merged one counts until the issue is closed and drops out of the listing (ticket 84).
-/// ponytail: a pull request merged into a non-default branch never closes the issue, which then stays unrunnable; look at the base branch if Agents ever do that.
+/// A merge closes the issue whatever branch the pull request targets (the `sweep` check merges one into a non-default branch to keep it so), so the base branch does not matter here.
 fn closing_pulls(timeline: &[Value]) -> usize {
     timeline.iter().filter(|c| c["type"] == "pull_ref" && c["ref_action"] == "closes" && (c["ref_issue"]["state"] == "open" || c["ref_issue"]["pull_request"]["merged"] == true)).count()
 }
