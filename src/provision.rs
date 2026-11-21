@@ -1,6 +1,7 @@
 //! Converges Gitea to the Agents declared in Nix: the four Role teams (which is what enforces each
 //! Role, ADR 0002), then one restricted Bot account per Agent in its Role's team, with a token
-//! kept in our database. Safe to run on every start: it reads before it writes.
+//! kept in our database. An Agent the config dropped is disabled, its tokens revoked. Safe to run
+//! on every start: it reads before it writes.
 use reqwest::{Client, Method, RequestBuilder, StatusCode};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -251,6 +252,12 @@ pub async fn run(cfg: &Config, pool: &PgPool, retry_only: bool) -> Result<()> {
     }
     let gitea = gitea(cfg)?;
     let teams = ensure_teams(&gitea, &cfg.org).await?;
+    if !retry_only {
+        // A stored row whose Agent the config no longer declares: an earlier start left it.
+        let names: Vec<String> = cfg.agents.keys().cloned().collect();
+        let removed: Vec<String> = sqlx::query_scalar("select agent from agent_tokens where agent <> all($1)").bind(&names).fetch_all(pool).await?;
+        deprovision(&gitea, pool, &teams, &removed).await?;
+    }
     // One Agent failing must not stop the others: record why, and the next sweep retries it.
     for (name, agent) in cfg.agents.iter().filter(|(n, _)| !retry_only || unhealthy.contains(n)) {
         let failure = provision(&gitea, pool, &teams, name, agent).await.err().map(|e| e.to_string())
@@ -262,6 +269,40 @@ pub async fn run(cfg: &Config, pool: &PgPool, retry_only: bool) -> Result<()> {
             .bind(name).bind(failure.is_none()).bind(failure).execute(pool).await?;
     }
     if retry_only { Ok(()) } else { mirror(&gitea, cfg).await }
+}
+
+/// Deprovisions the Agents the config no longer declares: the account keeps its history (issues, comments and commits stay attributed to
+/// it) but may no longer log in, and its tokens go in Gitea and here. A removed Agent has no live Run, Claim or Chat Run to end: a config
+/// change restarts the backend, and `recover` stops and releases those before this runs.
+/// One removed Agent failing must not leave the others half-done: log it, keep its row, and retry at the next start.
+async fn deprovision(g: &Gitea, pool: &PgPool, teams: &[(&str, i64)], removed: &[String]) -> Result<()> {
+    for name in removed {
+        if let Err(e) = deprovision_one(g, pool, teams, name).await {
+            eprintln!("deprovisioning {name} failed, retrying at the next start: {e}");
+        }
+    }
+    Ok(())
+}
+
+async fn deprovision_one(g: &Gitea, pool: &PgPool, teams: &[(&str, i64)], name: &str) -> Result<()> {
+    let user = g.as_operator(Method::GET, &format!("/users/{name}")).send().await?;
+    let status = user.status();
+    if status.is_success() {
+        // A same-named account Ferromancer never made is none of its business: the Operator's user keeps working, only our stale row goes.
+        if ours(&user.json().await?, name) {
+            in_teams(g, teams, name, None).await?;
+            revoke_tokens(g, name).await?;
+            g.as_operator(Method::PATCH, &format!("/admin/users/{name}"))
+                .json(&json!({ "prohibit_login": true })).send().await?.error_for_status()?;
+        } else {
+            eprintln!("leaving the account {name} alone: it is not one Ferromancer made");
+        }
+    } else if status != StatusCode::NOT_FOUND {
+        return Err(format!("reading user {name} failed: {status}").into());
+    }
+    sqlx::query("delete from agent_tokens where agent = $1").bind(name).execute(pool).await?;
+    sqlx::query("delete from agents_state where agent = $1").bind(name).execute(pool).await?;
+    Ok(())
 }
 
 fn mirror_repo(cfg: &Config) -> String {
@@ -385,11 +426,8 @@ async fn provision(g: &Gitea, pool: &PgPool, teams: &[(&str, i64)], name: &str, 
     // ponytail: anyone who can set an email can claim a name; there is no sturdier marker once the Bot conversion is done.
     let existing = g.as_operator(Method::GET, &format!("/users/{name}")).send().await?;
     let missing = existing.status() == StatusCode::NOT_FOUND;
-    if !missing {
-        let email = existing.error_for_status()?.json::<Value>().await?["email"].as_str().unwrap_or("").to_string();
-        if !email.eq_ignore_ascii_case(&format!("{name}@bots.invalid")) {
-            return Err("username taken by a non-Agent account".into());
-        }
+    if !missing && !ours(&existing.error_for_status()?.json::<Value>().await?, name) {
+        return Err("username taken by a non-Agent account".into());
     }
 
     // Reuse the stored token while Gitea still accepts it and it carries exactly its Role's scopes.
@@ -416,34 +454,18 @@ async fn provision(g: &Gitea, pool: &PgPool, teams: &[(&str, i64)], name: &str, 
             .send().await?.error_for_status()?;
     }
 
-    // Converge on every start. An Agent is a Bot (Gitea refuses a password or login name on one, so neither is sent). No
-    // Agent gets a personal repo quota (owners create in the org) or may create orgs.
+    // Converge on every start. An Agent is a Bot (Gitea refuses a password or login name on one, so neither is sent), and re-adding a removed
+    // Agent (ticket 67) lifts the login prohibition it was left with. No Agent gets a personal repo quota (owners create in the org) or may create orgs.
     g.as_operator(Method::PATCH, &format!("/admin/users/{name}"))
-        .json(&json!({ "type": "Bot", "restricted": true, "max_repo_creation": 0, "allow_create_organization": false }))
+        .json(&json!({ "type": "Bot", "restricted": true, "prohibit_login": false, "max_repo_creation": 0, "allow_create_organization": false }))
         .send().await?.error_for_status()?;
     // In exactly one Role team: join its own, leave the others (a changed Role moves the Agent).
-    for (role, id) in teams {
-        let url = format!("/teams/{id}/members/{name}");
-        let is_member = g.as_operator(Method::GET, &url).send().await?.status() == StatusCode::OK;
-        let should = *role == agent.role;
-        if is_member != should {
-            g.as_operator(if should { Method::PUT } else { Method::DELETE }, &url).send().await?.error_for_status()?;
-        }
-    }
+    in_teams(g, teams, name, Some(&agent.role)).await?;
     if token_ok {
         return Ok(());
     }
 
-    // Every token the account holds goes first, ours included (names are unique), so a stale one stops working.
-    loop {
-        let held: Vec<Value> = g.as_operator(Method::GET, &format!("/users/{name}/tokens?limit=50")).send().await?.error_for_status()?.json().await?;
-        if held.is_empty() {
-            break;
-        }
-        for t in held {
-            g.as_operator(Method::DELETE, &format!("/users/{name}/tokens/{}", t["id"])).send().await?.error_for_status()?;
-        }
-    }
+    revoke_tokens(g, name).await?;
     let made: Value = g.as_operator(Method::POST, &format!("/users/{name}/tokens"))
         .json(&json!({ "name": "ferromancer", "scopes": scopes(&agent.role) }))
         .send().await?.error_for_status()?.json().await?;
@@ -451,6 +473,37 @@ async fn provision(g: &Gitea, pool: &PgPool, teams: &[(&str, i64)], name: &str, 
     sqlx::query("insert into agent_tokens (agent, token) values ($1, $2) on conflict (agent) do update set token = excluded.token")
         .bind(name).bind(token).execute(pool).await?;
     Ok(())
+}
+
+/// Whether a Gitea account is one Ferromancer made: its `<name>@bots.invalid` email is the marker (an Operator can see every email).
+fn ours(user: &Value, name: &str) -> bool {
+    user["email"].as_str().is_some_and(|e| e.eq_ignore_ascii_case(&format!("{name}@bots.invalid")))
+}
+
+/// Puts an Agent in its Role's team and out of the others; `role` none takes it out of every team (a removed Agent).
+async fn in_teams(g: &Gitea, teams: &[(&str, i64)], name: &str, role: Option<&str>) -> Result<()> {
+    for (team, id) in teams {
+        let url = format!("/teams/{id}/members/{name}");
+        let is_member = g.as_operator(Method::GET, &url).send().await?.status() == StatusCode::OK;
+        let should = role == Some(*team);
+        if is_member != should {
+            g.as_operator(if should { Method::PUT } else { Method::DELETE }, &url).send().await?.error_for_status()?;
+        }
+    }
+    Ok(())
+}
+
+/// Deletes every token the account holds, ours included (names are unique), so a stale one stops working.
+async fn revoke_tokens(g: &Gitea, name: &str) -> Result<()> {
+    loop {
+        let held: Vec<Value> = g.as_operator(Method::GET, &format!("/users/{name}/tokens?limit=50")).send().await?.error_for_status()?.json().await?;
+        if held.is_empty() {
+            return Ok(());
+        }
+        for t in held {
+            g.as_operator(Method::DELETE, &format!("/users/{name}/tokens/{}", t["id"])).send().await?.error_for_status()?;
+        }
+    }
 }
 
 pub fn random_secret() -> Result<String> {

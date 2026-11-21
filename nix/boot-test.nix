@@ -333,6 +333,11 @@ in
     '';
     extra = { environment.systemPackages = [ pkgs.jq ]; environment.etc."ferro-nix-inputs".text = lib.concatMapStringsSep "\n" toString devenvInputs; };
   };
+  # Deprovisioning an Agent the config dropped: its account is disabled and its tokens revoked, its rows go, a same-named plain user stays,
+  # and adding the name back reactivates the account with a new token. The test swaps in a config without two of them and restarts.
+  deprovision = mk "deprovision" {
+    extra.environment.systemPackages = [ pkgs.jq ];
+  };
   # Recovery after the backend stops under live Runs (restart, SIGKILL): interrupted Runs, their units and Claims, the comment, Chat Runs, and `ferro-run start` never reusing a pool user under a live unit.
   recovery = mk "recovery" { };
   # The whole delivery flow, from a Ferro with one Agent per Role: PRD, blocked tickets, pull requests, reviews, merges, back to the planner.
