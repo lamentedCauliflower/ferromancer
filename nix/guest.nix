@@ -42,6 +42,9 @@ let
   # Where bootstrap leaves the Operator's access token for the backend (ticket 65): all the backend's Gitea calls use it. A file next to the OAuth
   # one, not a database row: bootstrap runs as the gitea user, which cannot write Ferromancer's database, and the token must exist before the backend works.
   tokenFile = "/state/ferromancer-oauth/admin-token";
+  # Where bootstrap leaves the HMAC secret of Gitea's system webhook for the backend (ticket 31), made once like the token (a lost file means a new secret and webhook).
+  hookSecretFile = "/state/ferromancer-oauth/webhook-secret";
+  backendPort = 8080; # what FERRO_LISTEN defaults to, and where nginx and the webhook go
   # What the backend does as the Operator: Agents (write:admin, and write:user for their tokens), teams (write:organization), repos, protection
   # and the mirror (write:repository), Escalations (write:issue). Sorted, as the token list shows them.
   tokenScopes = [ "write:admin" "write:issue" "write:organization" "write:repository" "write:user" ];
@@ -70,6 +73,25 @@ let
         (umask 037; gitea admin user generate-access-token --raw --username ${lib.escapeShellArg cfg.operator.username} --token-name ferromancer \
           --scopes "$(jq -r 'join(",")' <<<"$scopes")" >${tokenFile}.new)
         mv ${tokenFile}.new ${tokenFile}
+      fi
+      # Gitea's system webhook (ticket 31): wakes the backend's sweep early on an assignment, a review request or a new repository, and nothing else, as the sweep stays the truth (ADR 0004).
+      # Loopback only (nginx does not proxy it; Gitea's security.ALLOWED_HOST_LIST allows it). Gitea never shows a webhook's secret again, so a hook is kept only while the secret file
+      # exists, and changed only when it differs: one with a lost secret goes, then a new secret and hook are made.
+      hookUrl=http://127.0.0.1:${toString backendPort}/api/hooks/gitea
+      hookEvents='["issue_assign","pull_request_assign","pull_request_review_request","repository"]'
+      hooks() { call -f "${api}/v1/admin/hooks?limit=50"; }
+      unhook() { for id in $(hooks | jq '.[] | select(.name == "ferromancer") | .id'); do call -f -o /dev/null -X DELETE ${api}/v1/admin/hooks/"$id"; done; }
+      if [ ! -s ${hookSecretFile} ]; then
+        unhook
+        # Group ferromancer (the directory is setgid) reads it, nobody else.
+        (umask 037; od -An -N24 -tx1 /dev/urandom | tr -d ' \n' >${hookSecretFile}.new)
+        mv ${hookSecretFile}.new ${hookSecretFile}
+      fi
+      if ! hooks | jq -e --arg u "$hookUrl" --argjson e "$hookEvents" \
+          '[.[] | select(.name == "ferromancer")] | length == 1 and (.[0] | .active and .config.url == $u and .config.content_type == "json" and (.events | sort) == ($e | sort))' >/dev/null; then
+        unhook
+        call -f -o /dev/null -d "$(jq -n --arg u "$hookUrl" --arg s "$(cat ${hookSecretFile})" --argjson e "$hookEvents" \
+          '{type: "gitea", name: "ferromancer", active: true, events: $e, config: {url: $u, content_type: "json", secret: $s, is_system_webhook: "true"}}')" ${api}/v1/admin/hooks
       fi
       if [ "$(call -o /dev/null -w '%{http_code}' ${api}/v1/orgs/${lib.escapeShellArg cfg.org})" = 404 ]; then
         call -f -o /dev/null -d ${lib.escapeShellArg (builtins.toJSON { username = cfg.org; visibility = "private"; })} ${api}/v1/orgs
@@ -409,6 +431,8 @@ in
       environment.FERRO_URL = ferroUrl;
       environment.FERRO_OAUTH_FILE = oauthFile;
       environment.FERRO_GITEA_TOKEN_FILE = tokenFile;
+      environment.FERRO_WEBHOOK_SECRET_FILE = hookSecretFile;
+      environment.FERRO_LISTEN = "127.0.0.1:${toString backendPort}";
       environment.FERRO_WEB = "${cfg.package.web}";
       environment.DATABASE_URL = "postgres://ferromancer@localhost/ferromancer?host=/run/postgresql"; # socket wins over host; peer auth
       serviceConfig = {
@@ -449,6 +473,7 @@ in
       };
       settings.admin.DISABLE_REGULAR_ORG_CREATION = true;
       settings.service.REQUIRE_SIGNIN_VIEW = true; # nothing is readable anonymously; only the Operator and Agents get in
+      settings.security.ALLOWED_HOST_LIST = "loopback"; # Gitea's own webhook may reach the backend on the loopback (ticket 31); it applies to no other private address
       settings.repository.ALLOW_FORK_WITHOUT_MAXIMUM_LIMIT = false; # forks then count against max_repo_creation (0)
     };
 
@@ -477,7 +502,9 @@ in
       virtualHosts."_" = {
         default = true;
         extraConfig = "absolute_redirect off;"; # the forwarded port is not the guest's port 80
-        locations."/".proxyPass = "http://127.0.0.1:8080";
+        # The webhook is for the guest's own Gitea (ticket 31): never through nginx. The HMAC guards it either way.
+        locations."= /api/hooks/gitea".return = "404";
+        locations."/".proxyPass = "http://127.0.0.1:${toString backendPort}";
         locations."= /gitea".return = "301 /gitea/";
         # Strip /gitea but proxy the raw request URI, so %2F and friends stay escaped (ADR 0003).
         locations."/gitea/".extraConfig = ''

@@ -266,6 +266,14 @@ in
   };
   # The sweep: claims, parking, a repo that cannot be read, multiple assignees and the no-progress rule.
   sweep = mk "sweep" { };
+  # The webhook wake-up (ticket 31): a Run starts within seconds of an assignment or a review request and a new repo is protected at once, though the periodic sweep is minutes away;
+  # a bad signature is refused, nginx does not publish the endpoint, and with the hook gone the periodic sweep still starts Runs.
+  webhook = mk "webhook" {
+    header = nodes: ''
+      ferro_ip = "${nodes.ferro.networking.primaryIPAddress}"
+    '';
+    extra.systemd.services.ferromancer.environment.FERRO_SWEEP_SECS = lib.mkForce "600";
+  };
   # The review trigger, reviewers in series, Rework (through two reviewers too, with a reviewer that pushes) and merge.
   review = mk "review" { };
   # The Rework cap, for an implementer's and an owner's pull request.

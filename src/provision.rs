@@ -126,7 +126,7 @@ fn rule(cfg: &Config, repo: &str) -> Value {
 /// rule is then reset (or recreated) to: no direct push, one approval from the reviewer team and no reviewer still
 /// requested (so reviewers in series all review), only the reviewer team
 /// merges, no admin override, no file patterns that bypass it. The Config Mirror gets its own rule (`rule`). A repo that fails is logged and skipped; only the org listing failing fails the sweep.
-/// ponytail: lists every repo each sweep; fine for a LAN-sized Ferro, use the repo-created webhook (ticket 31) to narrow.
+/// ponytail: lists every repo each sweep; fine for a LAN-sized Ferro. A repo-created webhook (ticket 31) protects a new repo at once; this pass stays the truth.
 pub async fn protect(cfg: &Config) -> Result<()> {
     let g = gitea(cfg)?;
     for page in 1.. {
@@ -143,6 +143,11 @@ pub async fn protect(cfg: &Config) -> Result<()> {
         }
     }
     unreachable!()
+}
+
+/// One repo, as `protect` does each: for a repo-created delivery (ticket 31).
+pub async fn protect_one(cfg: &Config, name: &str) -> Result<()> {
+    protect_repo(&gitea(cfg)?, cfg, name, &rule(cfg, name)).await
 }
 
 async fn protect_repo(g: &Gitea, cfg: &Config, name: &str, rule: &Value) -> Result<()> {

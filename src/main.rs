@@ -1,6 +1,7 @@
 mod agents;
 mod auth;
 mod conversations;
+mod hooks;
 mod memory;
 mod provision;
 mod runnable;
@@ -45,29 +46,40 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let chats = conversations::router(pool.clone(), cfg.clone(), supervisor.clone(), provision::gitea(&cfg)?.base.trim_end_matches("/api/v1").into());
     let api_pool = pool.clone();
     let cancel = Router::new().route("/api/runs/{id}/cancel", post(runs::cancel)).with_state((pool.clone(), supervisor.clone()));
+    // A delivery of Gitea's system webhook (ticket 31) wakes the sweep early. At most one wake-up is kept, so a burst costs one more sweep.
+    let wake = Arc::new(tokio::sync::Notify::new());
+    let hooks = hooks::router(std::env::var("FERRO_WEBHOOK_SECRET_FILE").unwrap_or_else(|_| "/state/ferromancer-oauth/webhook-secret".into()), wake.clone(), cfg.clone());
     tokio::spawn(async move {
-        let every = std::env::var("FERRO_SWEEP_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(60);
+        let every = std::time::Duration::from_secs(std::env::var("FERRO_SWEEP_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(60));
         let mut provisioned = false;
+        // The periodic pass (provisioning, protection of every repo, the sweep) is due at `due`; a wake-up only runs the sweep, and never moves `due`.
+        let mut due = tokio::time::Instant::now();
         loop {
-            // Only the shared setup (Gitea down, teams) fails here; a failing Agent is recorded as unhealthy instead,
-            // and each sweep retries just the unhealthy ones, which is how they recover without a restart.
-            if let Err(e) = provision::run(&cfg, &pool, provisioned).await {
-                eprintln!("provisioning failed, retrying: {e}");
-                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-                continue;
-            }
-            provisioned = true;
-            // Once, with Gitea up and the Agents' tokens in place, before the first sweep starts the items again.
-            if let Err(e) = scheduler::announce_interrupted(&cfg, &pool, &auth::ferro_url(), std::mem::take(&mut interrupted)).await {
-                eprintln!("commenting on interrupted runs failed: {e}");
-            }
-            if let Err(e) = provision::protect(&cfg).await {
-                eprintln!("protecting repositories failed: {e}");
+            let full = tokio::time::Instant::now() >= due;
+            if full {
+                // Only the shared setup (Gitea down, teams) fails here; a failing Agent is recorded as unhealthy instead,
+                // and each sweep retries just the unhealthy ones, which is how they recover without a restart.
+                if let Err(e) = provision::run(&cfg, &pool, provisioned).await {
+                    eprintln!("provisioning failed, retrying: {e}");
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                    continue;
+                }
+                provisioned = true;
+                // Once, with Gitea up and the Agents' tokens in place, before the first sweep starts the items again.
+                if let Err(e) = scheduler::announce_interrupted(&cfg, &pool, &auth::ferro_url(), std::mem::take(&mut interrupted)).await {
+                    eprintln!("commenting on interrupted runs failed: {e}");
+                }
+                if let Err(e) = provision::protect(&cfg).await {
+                    eprintln!("protecting repositories failed: {e}");
+                }
             }
             if let Err(e) = scheduler::sweep(&cfg, &pool, &supervisor, &auth::ferro_url()).await {
                 eprintln!("sweeping for runnable items failed: {e}");
             }
-            tokio::time::sleep(std::time::Duration::from_secs(every)).await;
+            if full {
+                due = tokio::time::Instant::now() + every;
+            }
+            tokio::select! { _ = tokio::time::sleep_until(due) => {}, _ = wake.notified() => {} }
         }
     });
 
@@ -87,7 +99,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .layer(from_fn_with_state(login.clone(), auth::require))
         .merge(auth::router(login))
         // Outermost, so the logout is covered too.
-        .layer(from_fn_with_state(auth::ferro_url(), auth::csrf));
+        .layer(from_fn_with_state(auth::ferro_url(), auth::csrf))
+        .merge(hooks);
     axum::serve(tokio::net::TcpListener::bind(listen).await?, app).await?;
     Ok(())
 }

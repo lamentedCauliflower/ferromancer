@@ -1,0 +1,100 @@
+# The webhook wake-up (ticket 31, ADR 0004): Gitea's system webhook only wakes the sweep early. The periodic sweep is 600 s here, so whatever
+# happens within seconds below was woken by a delivery. The sweep stays the truth: with the hook gone, a short periodic sweep still starts Runs.
+import hashlib
+import hmac
+import time
+
+up()
+ferro.wait_until_succeeds(op + "/repos/ferro/config/branch_protections | grep -q '\"rule_name\"'")  # the first pass has provisioned and protected
+ferro.sleep(8)  # and swept: the next periodic pass is 600 s away
+hooks = lambda: json.loads(ferro.succeed(op + "/admin/hooks"))
+
+# Bootstrap made one system hook, to the backend's loopback, with the events the wake-up needs, and the secret only the backend's group reads.
+[hook] = hooks()
+assert (hook["name"], hook["active"], hook["config"]["url"], hook["config"]["content_type"]) == ("ferromancer", True, "http://127.0.0.1:8080/api/hooks/gitea", "json"), hook
+assert sorted(hook["events"]) == ["issue_assign", "pull_request_assign", "pull_request_review_request", "repository"], hook
+assert ferro.succeed("stat -c '%a %U:%G' /state/ferromancer-oauth/webhook-secret").strip() == "640 gitea:ferromancer"
+secret = ferro.succeed("cat /state/ferromancer-oauth/webhook-secret").strip()
+assert len(secret) == 48, secret
+# Bootstrap changes a hook only when it differs: again, the same hook; a deleted one is made again (below, once the hook is not wanted).
+ferro.succeed("systemctl restart ferromancer-bootstrap")
+assert [h["id"] for h in hooks()] == [hook["id"]]
+
+# The endpoint authenticates by the HMAC alone: no Origin (Gitea sends none) passes the same-origin check, and anything unsigned or wrongly signed is refused.
+sign = lambda body, key=secret: hmac.new(key.encode(), body.encode(), hashlib.sha256).hexdigest()
+def deliver(url, body="{}", sig=None, more=""):
+    header = f"-H 'X-Gitea-Signature: {sig}'" if sig is not None else ""
+    return ferro.execute(f"curl -s -m 5 -o /dev/null -w '%{{http_code}}' -X POST {more} {header} -H 'Content-Type: application/json' -d '{body}' {url}")[1].strip()  # 000: no connection
+direct = "http://127.0.0.1:8080/api/hooks/gitea"
+assert deliver(direct) == "401"  # unsigned
+assert deliver(direct, sig="0" * 64) == "401"  # wrong
+assert deliver(direct, sig=sign("{}", "not-the-secret")) == "401"  # signed under another secret
+assert deliver(direct, sig=sign('{"x":1}')) == "401"  # a signature of another body
+assert deliver(direct, more=f"-H 'X-Hub-Signature-256: sha256={sign('{}')}'") == "401"  # only Gitea's own header counts
+assert deliver(direct, sig=sign("{}")) == "204"  # right
+assert deliver(direct, sig=sign("{}"), more="-H 'Origin: http://evil.example'") == "204"  # the same-origin layer is not in its way
+
+# nginx does not publish it, on the guest's own address as an outside machine would see it; the backend listens on the loopback only.
+assert deliver(f"http://{ferro_ip}/api/hooks/gitea", sig=sign("{}")) == "404"
+assert deliver(f"http://{ferro_ip}:8080/api/hooks/gitea", sig=sign("{}")) == "000"
+
+# A repository an owner Agent creates is protected within seconds, and the admin Gitea gave its creator is gone, so its push to main is refused.
+t0 = time.monotonic()
+ferro.succeed(boss("/orgs/ferro/repos", '{"name":"r2","auto_init":true,"default_branch":"main"}', "POST") + " | grep -q 201")
+ferro.wait_until_succeeds(op + "/repos/ferro/r2/branch_protections/main | grep -q '\"required_approvals\":1'")
+ferro.wait_until_succeeds(f"test $(curl -s -o /dev/null -w '%{{http_code}}' -u op:hunter2hunter2 {gitea}/repos/ferro/r2/collaborators/boss) = 404")
+protected = time.monotonic() - t0
+print(f"repository protected {protected:.1f}s after its creation")
+assert protected < 15, protected
+ferro.succeed(f"cd /tmp && git clone -q http://boss:$({tok.format('boss')})@127.0.0.1/gitea/ferro/r2.git r2 && cd r2 && echo x > x.txt && git add x.txt && {git} commit -qm x")
+ferro.fail("cd /tmp/r2 && git push origin HEAD:main")
+
+# A Run starts within seconds of an assignment (the fake Pi's Run closes r2#2 at the end, or the item would start again).
+ferro.succeed(boss("/repos/ferro/r2/issues", '{"title":"blocker"}', "POST") + " | grep -q 201")
+ferro.succeed(boss("/repos/ferro/r2/issues", '{"title":"build it"}', "POST") + " | grep -q 201")
+task = "select count(*) from runs where repo = 'ferro/r2' and issue = 2"
+assert ferro.succeed(f"{psql} \"{task}\"").strip() == "0"
+t0 = time.monotonic()
+ferro.succeed(boss("/repos/ferro/r2/issues/2", '{"assignees":["dev"]}', "PATCH") + " | grep -q 201")
+ferro.wait_until_succeeds(f"test $({psql} \"{task}\") = 1")
+started = time.monotonic() - t0
+print(f"Run started {started:.1f}s after the assignment")
+assert started < 10, started
+ferro.wait_until_succeeds(f"test $({psql} \"{task} and state = 'succeeded'\") = 1")
+ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from claims') = 0")
+
+# A review request wakes the sweep too, which starts the review once the request has stood quiet (5 s, ticket 96), not at the next periodic sweep.
+ferro.succeed(boss("/orgs/ferro/repos", '{"name":"r5","auto_init":true,"default_branch":"main"}', "POST") + " | grep -q 201")
+ferro.succeed(boss("/repos/ferro/r5/issues", '{"title":"ship it"}', "POST") + " | grep -q 201")
+ferro.succeed(f"cd /tmp && git clone -q http://dev:$({tok.format('dev')})@127.0.0.1/gitea/ferro/r5.git r5 && cd r5 && git checkout -q -b feat && echo from-the-pr > pr.txt && git add pr.txt && {git} commit -qm feat && git push -q origin feat")
+ferro.succeed(bot("dev", "/repos/ferro/r5/pulls", json.dumps({"head": "feat", "base": "main", "title": "ship", "body": "Closes #1"})) + " | grep -q 201")  # number 2
+review_runs = "select count(*) from runs where repo = 'ferro/r5' and issue = 2 and trigger = 'review'"
+t0 = time.monotonic()
+ferro.succeed(bot("dev", "/repos/ferro/r5/pulls/2/requested_reviewers", '{"reviewers":["rev"]}') + " | grep -q 201")
+ferro.wait_until_succeeds(f"test $({psql} \"{review_runs}\") = 1")
+reviewed = time.monotonic() - t0
+print(f"review Run started {reviewed:.1f}s after the request")
+assert 4 < reviewed < 20, reviewed  # after the quiet, long before the periodic sweep
+ferro.wait_until_succeeds(f"test $({psql} \"{review_runs} and state = 'succeeded'\") = 1")
+ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from claims') = 0")
+assert json.loads(ferro.succeed(f"curl -sf -u op:hunter2hunter2 {gitea}/repos/ferro/r5/pulls/2"))["merged"] is True
+
+# The sweep is the truth: with the hook deleted and the periodic sweep short, a Run still starts on the next sweep.
+for h in hooks():
+    ferro.succeed(op + f"/admin/hooks/{h['id']} -X DELETE")
+assert hooks() == []
+ferro.succeed("mkdir -p /run/systemd/system/ferromancer.service.d && printf '[Service]\\nEnvironment=FERRO_SWEEP_SECS=3\\n' > /run/systemd/system/ferromancer.service.d/sweep.conf && systemctl daemon-reload && systemctl restart ferromancer")
+ferro.wait_for_open_port(8080)
+ferro.sleep(8)  # the first pass is over: what starts a Run now is a periodic sweep
+ferro.succeed(boss("/repos/ferro/r2/issues", '{"title":"no hook"}', "POST") + " | grep -q 201")
+task = "select count(*) from runs where repo = 'ferro/r2' and issue = 3"
+ferro.succeed(boss("/repos/ferro/r2/issues/3", '{"assignees":["dev"]}', "PATCH") + " | grep -q 201")
+ferro.wait_until_succeeds(f"test $({psql} \"{task}\") = 1")
+ferro.succeed(boss("/repos/ferro/r2/issues/3", '{"state":"closed"}', "PATCH") + " | grep -q 201")  # or it would start again
+ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from runs where ended_at is null') = 0")
+
+# Bootstrap makes the deleted hook again, and the secret file it kept still fits it.
+ferro.succeed("systemctl restart ferromancer-bootstrap")
+[again] = hooks()
+assert again["id"] != hook["id"] and again["config"]["url"] == hook["config"]["url"], again
+assert ferro.succeed("cat /state/ferromancer-oauth/webhook-secret").strip() == secret
