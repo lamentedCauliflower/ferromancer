@@ -121,6 +121,10 @@ let
     let key = (cfg.providers.${lib.head (lib.splitString "/" cfg.agents.${n}.model)} or { apiKeyFile = ""; }).apiKeyFile;
     in "${lib.escapeShellArg n}) bundle=${b} keyfile=${lib.escapeShellArg key} timeout=${toString cfg.agents.${n}.runTimeout} ;;") bundles);
   poolUsers = lib.genList (i: "pool${toString (i + 1)}") cfg.maxConcurrentRuns;
+  # Fixed uids (ticket 75), so the firewall below names the pool users by number and its build-time check can run. NixOS keeps system users in 400-999, accounts
+  # in 1000-29999, the nixbld users in 30000-31000, systemd's DynamicUser in 61184-65519 and the auto subuid ranges from 100000 up: 40001 and above, one per
+  # pool user, collides with none of them (a clash with another declared user is NixOS's own assertion).
+  poolUid = n: 40000 + n;
   # The Run's own Podman (ticket 20), started inside its namespaces so it ends with the unit: `docker` and `docker compose`
   # talk to this service through DOCKER_HOST. There is no user systemd session, hence cgroupfs and the file events logger.
   # Podman keeps its images and layers in the Workspace's `containers` directory on the Workspaces volume (FERRO_CONTAINERS, wiped by ferro-run after
@@ -408,6 +412,7 @@ in
     } // lib.listToAttrs (lib.genList (i: lib.nameValuePair "pool${toString (i + 1)}" {
       isNormalUser = true;
       home = "/state/workspaces/pool${toString (i + 1)}/home";
+      uid = poolUid (i + 1);
       createHome = false; # ferro-run makes it, on the Workspaces volume
       autoSubUidGidRange = true;
     }) cfg.maxConcurrentRuns);
@@ -520,14 +525,13 @@ in
     # outside world, but not the hypervisor's gateway (user-mode networking maps it to the host's loopback) and not the
     # guest's own non-loopback addresses, where pasta would connect from the host side of the namespace.
     networking.nftables.enable = true;
-    networking.nftables.checkRuleset = false; # the build sandbox has no pool users to resolve `meta skuid` names against
     networking.nftables.tables.ferro-runs = {
       family = "inet";
       content = let
-        pool = "meta skuid { ${lib.concatStringsSep ", " poolUsers} }";
+        pool = "meta skuid { ${lib.concatMapStringsSep ", " (u: toString config.users.users.${u}.uid) poolUsers} }";
         # A Run can have the daemon build a fixed-output derivation, which runs as a nixbld user in the guest's own network namespace
         # (no sandbox netns, so it would reach the backend, Gitea and the gateway as the guest): the build users get no local address at all.
-        build = "meta skgid nixbld";
+        build = "meta skgid ${toString config.ids.gids.nixbld}";
         v6 = lib.partition (lib.hasInfix ":") cfg.runBlockedAddresses;
         drop = who: family: addrs: lib.optionalString (addrs != [ ]) "${who} ${family} daddr { ${lib.concatStringsSep ", " addrs} } drop";
       in ''

@@ -74,11 +74,23 @@ async fn unavailable(db: &PgPool) -> Result<HashSet<String>> {
     Ok(sqlx::query_scalar("select agent from agents_state where not healthy or paused_until > now()").fetch_all(db).await?.into_iter().collect())
 }
 
-/// Every Task Run, for the evaluator's last Run and Rework count (`runnable::PastRun`).
-/// ponytail: the whole table each sweep, which is fine at a Ferro's volume; fold it in SQL when the table outgrows that.
+const LAST_RUNS: &str = "select distinct on (agent, repo, issue) repo, issue, agent, floor(extract(epoch from started_at))::bigint from runs
+    where repo is not null and state <> 'interrupted' order by agent, repo, issue, started_at desc";
+
+/// The latest Task Run of each Agent on each item that was not interrupted, for the evaluator's last Run (`runnable::PastRun`).
+/// The database folds it over the `runs_last` index, so only one row per Agent and item is read, not the Run table.
+/// ponytail: one row per Agent and item ever run, each sweep; pass in the open items instead (a lateral lookup per item) when that outgrows a Ferro's volume.
 async fn past_runs(db: &PgPool) -> Result<Vec<PastRun>> {
-    Ok(sqlx::query_as("select repo, issue, agent, coalesce(trigger, ''), state, floor(extract(epoch from started_at))::bigint from runs where repo is not null")
-        .fetch_all(db).await?.into_iter().map(|(repo, number, agent, trigger, state, started)| PastRun { repo, number, agent, trigger, state, started }).collect())
+    Ok(sqlx::query_as(LAST_RUNS).fetch_all(db).await?.into_iter().map(|(repo, number, agent, started)| PastRun { repo, number, agent, started }).collect())
+}
+
+const REWORKS: &str = "select count(*) from runs where repo = $1 and issue = $2 and trigger = 'rework' and state <> 'interrupted'
+    and started_at >= to_timestamp(($3 + 1)::double precision)";
+
+/// Rework cycles a pull request has used (`Pull::reworks`): its Rework Runs that are not interrupted and started after `assigned`, seconds since the epoch
+/// (a Run in the very second of the assignment is not counted, as Gitea's times are whole seconds). Over the `runs_reworks` index.
+async fn reworks(db: &PgPool, repo: &str, number: i64, assigned: i64) -> Result<usize> {
+    Ok(sqlx::query_scalar::<_, i64>(REWORKS).bind(repo).bind(number).bind(assigned).fetch_one(db).await? as usize)
 }
 
 /// A Task Run on `repo#number` has ended in a state that leaves a mark (`runnable::leaves_mark`; the caller checks): when the item is still Runnable for `agent`,
@@ -185,11 +197,11 @@ async fn repo_snapshot(g: &Gitea, cfg: &Config, db: &PgPool, repo: &str, no_pull
         // so the position of a reviewer's latest review (the request, while pending) is the request order.
         let mut latest: HashMap<&str, (usize, &str)> = HashMap::new();
         let assignees: Vec<String> = p["assignees"].as_array().into_iter().flatten().filter_map(|a| Some(a["login"].as_str()?.to_string())).collect();
-        let (reviews, events, operator_assigned, last_request) = if requested.is_empty() && !matches!(assignees.as_slice(), [a] if cfg.has_agent(a)) { (vec![], vec![], 0, 0) } else {
+        let (reviews, events, reworks, last_request) = if requested.is_empty() && !matches!(assignees.as_slice(), [a] if cfg.has_agent(a)) { (vec![], vec![], 0, 0) } else {
             let timeline = pages(g, &format!("/repos/{repo}/issues/{number}/timeline?")).await?;
             let assigned = match operator_assigned(&timeline, &g.operator) { Some(at) => epoch(db, at).await?, None => 0 };
             let requested_at = match last_request(&timeline) { Some(at) => epoch(db, at).await?, None => 0 };
-            (pages(g, &format!("/repos/{repo}/pulls/{number}/reviews?")).await?, events(&timeline), assigned, requested_at)
+            (pages(g, &format!("/repos/{repo}/pulls/{number}/reviews?")).await?, events(&timeline), reworks(db, repo, number, assigned).await?, requested_at)
         };
         for (at, r) in reviews.iter().enumerate().filter(|(_, r)| r["dismissed"] != true) {
             if let (Some(user), Some(state @ ("APPROVED" | "REQUEST_CHANGES" | "REQUEST_REVIEW"))) = (r["user"]["login"].as_str(), r["state"].as_str()) {
@@ -218,7 +230,7 @@ async fn repo_snapshot(g: &Gitea, cfg: &Config, db: &PgPool, repo: &str, no_pull
             changes_requested,
             events,
             last_request,
-            operator_assigned,
+            reworks,
         });
     }
     Ok((issues, pulls))
@@ -341,6 +353,93 @@ async fn begin(g: &Gitea, db: &PgPool, supervisor: &Arc<Supervisor>, ws: Workspa
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testdb;
+
+    /// A Run of `agent` on `repo#issue` that started `at` seconds after the epoch.
+    async fn insert(db: &PgPool, agent: &str, repo: &str, issue: i64, trigger: &str, state: &str, at: f64) {
+        sqlx::query("insert into runs (agent, workspace_user, repo, issue, trigger, state, started_at) values ($1, 'pool1', $2, $3, $4, $5, to_timestamp($6))")
+            .bind(agent).bind(repo).bind(issue).bind(trigger).bind(state).bind(at).execute(db).await.unwrap();
+    }
+
+    /// What the sweep read before ticket 75, kept as the reference: every Task Run, folded in Rust (ticket 26's `last_runs` and `reworks`).
+    type Old = (String, i64, String, String, String, i64);
+    async fn every_run(db: &PgPool) -> Vec<Old> {
+        sqlx::query_as("select repo, issue, agent, coalesce(trigger, ''), state, floor(extract(epoch from started_at))::bigint from runs where repo is not null").fetch_all(db).await.unwrap()
+    }
+    fn old_last_runs(runs: &[Old]) -> HashMap<(String, i64, String), i64> {
+        let mut last = HashMap::new();
+        for (repo, number, agent, _, _, started) in runs.iter().filter(|r| r.4 != "interrupted") {
+            last.entry((repo.clone(), *number, agent.clone())).and_modify(|t: &mut i64| *t = (*started).max(*t)).or_insert(*started);
+        }
+        last
+    }
+    fn old_reworks(runs: &[Old], repo: &str, number: i64, assigned: i64) -> usize {
+        runs.iter().filter(|r| r.0 == repo && r.1 == number && r.3 == "rework" && r.4 != "interrupted" && r.5 > assigned).count()
+    }
+
+    /// The same Runs in, the same last Runs and Rework counts out as the whole-table read, on 100k Runs of a varied past (interrupted ones, chats, ties, every trigger),
+    /// and both reads are served by their indexes.
+    #[tokio::test]
+    async fn the_sweeps_sql_reads_what_the_whole_table_read_gave() {
+        let (db, _pg) = testdb::migrated().await;
+        testdb::seed(&db, 100_000).await;
+        let old = every_run(&db).await;
+        let new: HashMap<_, _> = past_runs(&db).await.unwrap().into_iter().map(|r| ((r.repo, r.number, r.agent), r.started)).collect();
+        assert_eq!(new, old_last_runs(&old));
+        assert!(new.len() > 10_000, "{}", new.len());
+        // Strictly after each assignment second, with the second of a Run's own start among them, and a pull request nothing ran on.
+        let mut items: Vec<_> = old.iter().filter(|r| r.3 == "rework").map(|r| (r.0.clone(), r.1)).collect();
+        items.sort();
+        items.dedup();
+        assert!(items.len() > 5000);
+        items.push(("o/none".into(), 1));
+        let t = 1_767_225_600;
+        let mut most = 0;
+        for (i, (repo, number)) in items.iter().enumerate().filter(|(i, _)| i % 50 == 0) {
+            let own = old.iter().find(|r| &r.0 == repo && r.1 == *number && r.3 == "rework").map_or(0, |r| r.5);
+            for assigned in [0, own - 1, own, t + 50_000 + i as i64, t + 200_000] {
+                let counted = reworks(&db, repo, *number, assigned).await.unwrap();
+                assert_eq!(counted, old_reworks(&old, repo, *number, assigned), "{repo}#{number} after {assigned}");
+                most = most.max(counted);
+            }
+        }
+        assert!(most >= 2, "{most}");
+        // The plans: the fold reads the partial index alone, and a count reads the item's own Rework Runs.
+        let plan: Vec<String> = sqlx::query_scalar(&format!("explain {LAST_RUNS}")).fetch_all(&db).await.unwrap();
+        eprintln!("{}", plan.join("\n"));
+        assert!(plan.iter().any(|l| l.contains("runs_last")) && !plan.iter().any(|l| l.contains("Seq Scan")), "{plan:?}");
+        let mut conn = db.acquire().await.unwrap();
+        sqlx::query(&format!("prepare p(text, bigint, bigint) as {REWORKS}")).execute(&mut *conn).await.unwrap();
+        let plan: Vec<String> = sqlx::query_scalar("explain execute p('o/r1', 1, 0)").fetch_all(&mut *conn).await.unwrap();
+        eprintln!("{}", plan.join("\n"));
+        assert!(plan.iter().any(|l| l.contains("runs_reworks")) && !plan.iter().any(|l| l.contains("Seq Scan")), "{plan:?}");
+    }
+
+    /// Ticket 26 and 35's rules, on a few Runs: an interrupted Run is neither an Agent's last Run on an item nor a Rework cycle, and only Rework Runs on the pull request after
+    /// the Operator's assignment count.
+    #[tokio::test]
+    async fn interrupted_runs_are_not_last_runs_or_rework_cycles() {
+        let (db, _pg) = testdb::migrated().await;
+        for (agent, repo, issue, trigger, state, at) in [
+            ("dev", "o/r", 1, "issue", "succeeded", 10.5), ("dev", "o/r", 1, "rework", "failed", 30.0), ("dev", "o/r", 1, "rework", "cancelled", 20.0), ("dev", "o/r", 1, "rework", "interrupted", 40.0),
+            ("rev", "o/r", 1, "review", "succeeded", 50.0), ("dev", "o/r", 2, "rework", "interrupted", 30.0), ("dev", "o/r", 3, "rework", "succeeded", 60.0), ("dev", "x/r", 1, "rework", "succeeded", 70.0),
+        ] {
+            insert(&db, agent, repo, issue, trigger, state, at).await;
+        }
+        sqlx::query("insert into runs (agent, workspace_user) values ('dev', 'pool1')").execute(&db).await.unwrap(); // a chat's: no item
+        let last: HashMap<_, _> = past_runs(&db).await.unwrap().into_iter().map(|r| ((r.repo, r.number, r.agent), r.started)).collect();
+        let key = |repo: &str, number, agent: &str| (repo.to_string(), number, agent.to_string());
+        assert_eq!(last.len(), 4);
+        assert_eq!(last[&key("o/r", 1, "dev")], 30, "the latest, whatever the state or the order, and not the interrupted one after it");
+        assert_eq!(last[&key("o/r", 1, "rev")], 50, "another Agent's Run is its own");
+        assert!(!last.contains_key(&key("o/r", 2, "dev")), "an interrupted Run alone: the Agent has not run here");
+        assert_eq!(last[&key("o/r", 3, "dev")], 60);
+        // Cycles: the failed and the cancelled one count (and the other pull requests', the review and the interrupted do not), and a Run in the assignment's second does not.
+        assert_eq!(reworks(&db, "o/r", 1, 0).await.unwrap(), 2);
+        assert_eq!(reworks(&db, "o/r", 1, 25).await.unwrap(), 1);
+        assert_eq!(reworks(&db, "o/r", 1, 30).await.unwrap(), 0);
+        assert_eq!((reworks(&db, "o/r", 2, 0).await.unwrap(), reworks(&db, "o/r", 3, 59).await.unwrap(), reworks(&db, "o/r", 3, 60).await.unwrap()), (0, 1, 0));
+    }
 
     #[test]
     fn operator_assigned_is_the_latest_assignment_by_the_operator() {

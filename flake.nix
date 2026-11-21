@@ -190,9 +190,11 @@
             guest = host.config.microvm.vms.ferro.config.config;
             rules = guest.networking.nftables.tables.ferro-runs.content;
           in
-          assert lib.hasInfix "meta skuid { pool1, pool2, pool3, pool4 } ip daddr { 10.0.2.2 } drop" rules;
+          # The build-time ruleset check is on (ticket 73 had to turn it off: names did not resolve in the build sandbox; numbers do).
+          assert guest.networking.nftables.checkRuleset;
+          assert lib.hasInfix "meta skuid { 40001, 40002, 40003, 40004 } ip daddr { 10.0.2.2 } drop" rules;
           # The Nix build users (a Run's fixed-output builds share the guest's network namespace) get neither its services nor the gateway.
-          assert lib.hasInfix "meta skgid nixbld fib daddr type local drop" rules && lib.hasInfix "meta skgid nixbld ip daddr { 10.0.2.2 } drop" rules;
+          assert lib.hasInfix "meta skgid 30000 fib daddr type local drop" rules && lib.hasInfix "meta skgid 30000 ip daddr { 10.0.2.2 } drop" rules;
           pkgs.runCommand "run-firewall" { } "touch $out";
         # Secrets reach the guest through a read-only share of a root-only copy of the declared files
         # and systemd credentials, never the store, and never the rest of the host's secrets directory.

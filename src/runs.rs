@@ -6,7 +6,7 @@ use axum::{extract::{Path, Query, State}, http::{HeaderMap, StatusCode}, respons
 use ferromancer::pi::Record;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, QueryBuilder};
 use std::{collections::HashMap, convert::Infallible, time::Duration};
 use tokio_stream::wrappers::ReceiverStream;
 
@@ -51,20 +51,27 @@ pub struct Page {
     next: Option<i64>,
 }
 
-/// Ids grow with start time, so the primary key is the sort and the cursor: a page costs the same however deep it is.
-/// ponytail: a filter that matches few Runs scans the key backwards; add an index on (agent, id) etc. when that is slow.
+/// The query, with a condition only for each filter given, so its plan never has to cover the ones that are not (a prepared statement's cached plan with
+/// `$1 is null or agent = $1` could not use an index).
+fn list_query(f: &Filters, limit: i64) -> QueryBuilder<'_, Postgres> {
+    let mut q = QueryBuilder::new(format!("select {COLUMNS} from runs where true"));
+    for (column, value) in [("agent", &f.agent), ("state", &f.state), ("repo", &f.repo), ("trigger", &f.trigger)] {
+        if let Some(v) = value {
+            q.push(format!(" and {column} = ")).push_bind(v);
+        }
+    }
+    if let Some(before) = f.before {
+        q.push(" and id < ").push_bind(before);
+    }
+    q.push(" order by id desc limit ").push_bind(limit + 1); // one more says whether there is a next page
+    q
+}
+
+/// Ids grow with start time, so the primary key is the sort and the cursor: a page costs the same however deep it is. Each filter has an index on (column, id)
+/// (migration 14), so one that matches few Runs reads only them; several at once use whichever is cheapest.
 pub async fn list(State(db): State<PgPool>, Query(f): Query<Filters>) -> Result<Json<Page>, (StatusCode, String)> {
     let limit = f.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
-    let mut runs: Vec<Run> = sqlx::query_as(&format!(
-        "select {COLUMNS} from runs
-         where ($1::text is null or agent = $1) and ($2::text is null or state = $2) and ($3::text is null or repo = $3)
-           and ($4::text is null or trigger = $4) and ($5::bigint is null or id < $5)
-         order by id desc limit $6"
-    ))
-    .bind(f.agent).bind(f.state).bind(f.repo).bind(f.trigger).bind(f.before).bind(limit + 1) // one more says whether there is a next page
-    .fetch_all(&db)
-    .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let mut runs: Vec<Run> = list_query(&f, limit).build_query_as().fetch_all(&db).await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let more = runs.len() as i64 > limit;
     runs.truncate(limit as usize);
     let next = runs.last().map(|r| r.id).filter(|_| more);
@@ -288,6 +295,37 @@ pub async fn events(State(db): State<PgPool>, Path(id): Path<i64>, headers: Head
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With 100k Runs, each filter that matches few of them (`testdb::seed`) is served by its index, never by a scan of the table or the key.
+    #[tokio::test]
+    async fn each_filter_is_an_index_scan_with_100k_runs() {
+        let (db, _pg) = crate::testdb::migrated().await;
+        crate::testdb::seed(&db, 100_000).await;
+        let mut conn = db.acquire().await.unwrap();
+        let cases = [
+            (Filters { agent: Some("rare".into()), ..Default::default() }, "runs_agent_id"),
+            (Filters { state: Some("cancelled".into()), ..Default::default() }, "runs_state_id"),
+            (Filters { repo: Some("o/rare".into()), ..Default::default() }, "runs_repo_id"),
+            (Filters { trigger: Some("x".into()), ..Default::default() }, "runs_trigger_id"),
+        ];
+        for (f, index) in cases {
+            // The server's own plan for the handler's statement, as the first executions of a prepared statement get it (the parameters' values count).
+            sqlx::query(&format!("prepare p(text, bigint) as {}", list_query(&f, 50).sql())).execute(&mut *conn).await.unwrap();
+            let value = f.agent.or(f.state).or(f.repo).or(f.trigger).unwrap();
+            let plan: Vec<String> = sqlx::query_scalar(&format!("explain execute p('{value}', 51)")).fetch_all(&mut *conn).await.unwrap();
+            sqlx::query("deallocate p").execute(&mut *conn).await.unwrap();
+            let plan = plan.join("\n");
+            eprintln!("{index}:\n{plan}");
+            // An index scan, or a bitmap scan of the index and a sort of its few rows, when the planner finds that cheaper.
+            assert!(plan.contains(&format!("Index Scan Backward using {index}")) || plan.contains(&format!("Bitmap Index Scan on {index}")), "{plan}");
+            assert!(!plan.contains("Seq Scan") && !plan.contains("runs_pkey"), "{plan}");
+        }
+        // The handler's own query returns what it should: the rare agent's Runs, newest first, with the next page's cursor.
+        let f = Filters { agent: Some("rare".into()), ..Default::default() };
+        let runs: Vec<Run> = list_query(&f, 10).build_query_as().fetch_all(&db).await.unwrap();
+        assert_eq!(runs.len(), 11);
+        assert!(runs.iter().all(|r| r.agent == "rare") && runs.windows(2).all(|w| w[0].id > w[1].id));
+    }
 
     #[test]
     fn parses_messages_tool_calls_and_usage_and_skips_the_rest() {

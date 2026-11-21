@@ -8,6 +8,8 @@ mod runnable;
 mod runs;
 mod scheduler;
 mod supervisor;
+#[cfg(test)]
+mod testdb;
 
 use axum::{extract::State, http::StatusCode, middleware::from_fn_with_state, routing::{get, post}, Json, Router};
 use sqlx::postgres::PgPoolOptions;
