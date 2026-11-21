@@ -51,7 +51,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // A delivery of Gitea's system webhook (ticket 31) or an unpause (ticket 44) wakes the sweep early. At most one wake-up is kept, so a burst costs one more sweep.
     let wake = Arc::new(tokio::sync::Notify::new());
     let agents = agents::router(pool.clone(), cfg.clone(), wake.clone());
-    let chats = conversations::router(pool.clone(), cfg.clone(), supervisor.clone(), provision::gitea(&cfg)?.base.trim_end_matches("/api/v1").into());
+    let chats = conversations::router(
+        pool.clone(),
+        cfg.clone(),
+        supervisor.clone(),
+        provision::gitea(&cfg)?.base.trim_end_matches("/api/v1").into(),
+        std::env::var("FERRO_CONVERSATIONS_DIR").unwrap_or_else(|_| "/state/ferromancer/conversations".into()).into(),
+    );
     let api_pool = pool.clone();
     let detail = Router::new().route("/api/runs/{id}", get(runs::detail)).with_state((pool.clone(), days));
     let expiry = pool.clone();

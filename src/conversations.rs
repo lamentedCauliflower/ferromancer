@@ -1,14 +1,16 @@
 //! `POST /api/conversations {agent}`: a new Conversation with a chatable Agent.
+//! `GET /api/conversations`: every Conversation, the most recently used first, with its title and last activity.
+//! `GET /api/conversations/{id}`: one Conversation with its history, parsed from its Pi session file.
 //! `GET /api/conversations/{id}/questions`: the questions its Chat Run's Agent has asked (`ask_operator`) and the Operator has not yet answered.
 //! `POST /api/conversations/{id}/questions/{qid}/answer`: answers one, which Pi receives.
 //! `POST /api/conversations/{id}/messages {text}`: posts a message to its Chat Run (started, resuming the session, when none is live) and returns the Run's id at once (202); the reply streams from `/api/runs/{id}/events`.
-use crate::{provision::Config, supervisor::Supervisor};
+use crate::{provision::Config, runs::Item, supervisor::Supervisor};
 use axum::{extract::{Path, State}, http::StatusCode, routing::{get, post}, Json, Router};
 use ferromancer::pi::Answer;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::PgPool;
-use std::sync::Arc;
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 type Failure = (StatusCode, String);
 
@@ -19,15 +21,18 @@ struct Chats {
     supervisor: Arc<Supervisor>,
     /// Gitea as a Run reaches it (see `Task`).
     gitea: String,
+    /// Where each Conversation's Pi session file is (`<dir>/<id>/session.jsonl`, as `ferro-run` binds it).
+    conversations_dir: PathBuf,
 }
 
-pub fn router(db: PgPool, cfg: Arc<Config>, supervisor: Arc<Supervisor>, gitea: String) -> Router {
+pub fn router(db: PgPool, cfg: Arc<Config>, supervisor: Arc<Supervisor>, gitea: String, conversations_dir: PathBuf) -> Router {
     Router::new()
-        .route("/api/conversations", post(create))
+        .route("/api/conversations", post(create).get(list))
+        .route("/api/conversations/{id}", get(history))
         .route("/api/conversations/{id}/messages", post(message))
         .route("/api/conversations/{id}/questions", get(questions))
         .route("/api/conversations/{id}/questions/{qid}/answer", post(answer))
-        .with_state(Chats { db, cfg, supervisor, gitea })
+        .with_state(Chats { db, cfg, supervisor, gitea, conversations_dir })
 }
 
 fn ise(e: impl std::fmt::Display) -> Failure {
@@ -60,6 +65,95 @@ async fn create(State(s): State<Chats>, Json(req): Json<New>) -> Result<(StatusC
     Ok((StatusCode::CREATED, Json(json!({ "id": id, "agent": req.agent }))))
 }
 
+#[derive(Serialize, sqlx::FromRow)]
+struct Conversation {
+    id: i64,
+    agent: String,
+    /// Its first message, cut to 80 characters; null until the Operator sends one.
+    title: Option<String>,
+    created_at: String,
+    /// When its last message went in (its creation, while it has none).
+    updated_at: String,
+}
+
+const COLUMNS: &str = r#"id, agent, title,
+    to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as created_at,
+    to_char(updated_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as updated_at"#;
+
+/// Every Conversation, the most recently used first: the Operator's list (the UI groups them by Agent).
+async fn list(State(s): State<Chats>) -> Result<Json<Vec<Conversation>>, Failure> {
+    sqlx::query_as(&format!("select {COLUMNS} from conversations order by updated_at desc, id desc")).fetch_all(&s.db).await.map(Json).map_err(ise)
+}
+
+#[derive(Serialize)]
+struct Detail {
+    #[serde(flatten)]
+    conversation: Conversation,
+    /// The Conversation's live Chat Run, if it has one: the page opens its stream, which replays it from its start.
+    run: Option<i64>,
+    /// Its Pi session file as the Run transcript's items, oldest first, which the chat page renders like a live chat; empty while it has no messages.
+    /// It is empty too while a Chat Run is live: the file is that Run's user's then (ticket 51), and the stream covers the Run.
+    history: Vec<Item>,
+}
+
+async fn history(State(s): State<Chats>, Path(id): Path<i64>) -> Result<Json<Detail>, Failure> {
+    let conversation: Conversation = sqlx::query_as(&format!("select {COLUMNS} from conversations where id = $1"))
+        .bind(id).fetch_optional(&s.db).await.map_err(ise)?.ok_or((StatusCode::NOT_FOUND, format!("no Conversation {id}")))?;
+    let run: Option<i64> = sqlx::query_scalar("select id from runs where conversation = $1 and state in ('starting', 'running') order by id desc limit 1")
+        .bind(id).fetch_optional(&s.db).await.map_err(ise)?;
+    // Only the path derived from the id, as `ferro-run` builds it; no file (or not ours right now) is an empty history, not an error.
+    let file = s.conversations_dir.join(id.to_string()).join("session.jsonl");
+    let session = tokio::fs::read(file).await.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    Ok(Json(Detail { history: session_items(&session), conversation, run }))
+}
+
+/// A Conversation's history from its Pi session file (docs/session-format.md): messages in order, and tool calls, which are content blocks of an assistant
+/// message with their results in separate `toolResult` messages. The fake Pi of the tests writes the message flat rather than nested; both are read. Other
+/// entries (the session header, usage, custom state) are skipped.
+/// ponytail: the file as written, without following its branch tree or compaction; add that when an Agent edits its own history.
+fn session_items(session: &str) -> Vec<Item> {
+    let (mut items, mut calls) = (Vec::new(), HashMap::new());
+    for entry in session.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
+        if entry["type"] != "message" {
+            continue;
+        }
+        let message = if entry["message"].is_object() { &entry["message"] } else { &entry };
+        let role = message["role"].as_str().unwrap_or("");
+        let blocks: &[Value] = message["content"].as_array().map_or(&[], |b| b.as_slice());
+        let text = match &message["content"] {
+            Value::String(s) => s.clone(),
+            _ => blocks.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n"),
+        };
+        match role {
+            "user" | "assistant" => {
+                if !text.is_empty() {
+                    items.push(Item::Message { role: role.into(), text });
+                }
+                for call in blocks.iter().filter(|b| b["type"] == "toolCall") {
+                    calls.insert(call["id"].as_str().unwrap_or_default().to_string(), items.len());
+                    items.push(Item::ToolCall {
+                        id: call["id"].as_str().unwrap_or_default().into(),
+                        name: call["name"].as_str().unwrap_or_default().into(),
+                        args: call["arguments"].clone(),
+                        result: None,
+                        is_error: false,
+                    });
+                }
+            }
+            // What the tool returned belongs to the call that made it.
+            "toolResult" => {
+                let at = calls.get(message["toolCallId"].as_str().unwrap_or_default()).copied();
+                if let Some(Item::ToolCall { result, is_error, .. }) = at.and_then(|i| items.get_mut(i)) {
+                    *result = Some(if text.is_empty() { message["content"].to_string() } else { text });
+                    *is_error = message["isError"].as_bool().unwrap_or(false);
+                }
+            }
+            _ => {}
+        }
+    }
+    items
+}
+
 #[derive(Deserialize)]
 struct Message {
     text: String,
@@ -69,6 +163,8 @@ async fn message(State(s): State<Chats>, Path(id): Path<i64>, Json(req): Json<Me
     let agent: String = sqlx::query_scalar("select agent from conversations where id = $1").bind(id).fetch_optional(&s.db).await.map_err(ise)?
         .ok_or((StatusCode::NOT_FOUND, format!("no Conversation {id}")))?;
     check(&s, &agent).await?;
+    // The list's title (the first message) and its last activity, which a message to a waiting Chat Run also moves.
+    sqlx::query("update conversations set title = coalesce(title, left($2, 80)), updated_at = now() where id = $1").bind(id).bind(&req.text).execute(&s.db).await.map_err(ise)?;
     match s.supervisor.chat(id, &agent, req.text, &s.gitea).await.map_err(ise)? {
         Some(run) => Ok((StatusCode::ACCEPTED, Json(json!({ "run": run })))),
         // The Agent's own cap first: it is the one the Operator can wait out (a Run of that Agent has to end), and the pool-full sentence would mislead.
@@ -122,5 +218,32 @@ async fn answer(State(s): State<Chats>, Path((id, qid)): Path<(i64, String)>, Js
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err((StatusCode::CONFLICT, "the question was answered already, or its Run is over".into()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A real Pi session's lines (docs/session-format.md) and the fake Pi's flatter one: the messages in order, each tool call with its result, the rest skipped.
+    #[test]
+    fn a_session_becomes_the_chat_items_it_holds() {
+        let session = [
+            r#"{"type":"session","version":3,"id":"s","cwd":"/workspace"}"#,
+            r#"{"type":"message","id":"a","message":{"role":"user","content":"hello"}}"#,
+            r#"{"type":"message","id":"b","message":{"role":"assistant","content":[{"type":"text","text":"running it"},{"type":"toolCall","id":"c1","name":"bash","arguments":{"command":"id"}}]}}"#,
+            r#"{"type":"message","id":"c","message":{"role":"toolResult","toolCallId":"c1","toolName":"bash","content":[{"type":"text","text":"root"}],"isError":false}}"#,
+            r#"{"type":"usage","kind":"cache_warm","usage":{"totalTokens":5}}"#,
+            r#"{"type":"message","role":"user","content":"flat, as the fake Pi writes it"}"#,
+            "not json",
+        ]
+        .join("\n");
+        assert_eq!(session_items(&session), vec![
+            Item::Message { role: "user".into(), text: "hello".into() },
+            Item::Message { role: "assistant".into(), text: "running it".into() },
+            Item::ToolCall { id: "c1".into(), name: "bash".into(), args: serde_json::json!({"command":"id"}), result: Some("root".into()), is_error: false },
+            Item::Message { role: "user".into(), text: "flat, as the fake Pi writes it".into() },
+        ]);
+        assert_eq!(session_items(""), []);
     }
 }

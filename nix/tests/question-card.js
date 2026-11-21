@@ -5,12 +5,21 @@
 // The Agent page (ticket 44): an unpaused Agent has no Unpause button; a paused one has it, declining the confirmation posts nothing, and confirming POSTs to
 // the Agent's unpause URL and the page then shows it unpaused, with the last unpause (who, when).
 // The header's Escalation count (ticket 45): the figures render and each links to its assigned-to-me view in Gitea.
+// The Conversation list and history (ticket 54): every Conversation, newest first with its title, and opening one shows its session's messages
+// and tool calls rendered as the live chat renders them.
 const http = require("http"), fs = require("fs"), os = require("os"), path = require("path"), assert = require("assert"), { spawn } = require("child_process");
 const [chromium, dist] = process.argv.slice(2);
 const q = (id, kind, title, options = [], answer = null) => ({ type: "question", id, kind, title, options, answer });
 const items = [
   q("q1", "choice", "Which colour?", ["red", "blue"]), q("q2", "confirm", "Sure?"), q("q3", "text", "Your name?"),
   q("q4", "confirm", "Already done?", [], { confirmed: false }), q("q5", "choice", "Skip this?", ["a"]),
+];
+const conversation = (id, title, updated_at) => ({ id, agent: "dev", title, created_at: "2026-01-01T00:00:00Z", updated_at });
+const conversations = [conversation(1, "earlier hello", "2026-01-02T00:00:00Z"), conversation(2, "an older question", "2026-01-01T00:00:00Z")];
+const history = [
+  { type: "message", role: "user", text: "earlier hello" },
+  { type: "message", role: "assistant", text: "earlier reply" },
+  { type: "tool_call", id: "c1", name: "bash", args: { command: "id" }, result: "root\n", is_error: false },
 ];
 const posts = {}; // question id to the bodies posted for it
 const cancels = []; // every POST to a Run's cancel URL
@@ -25,7 +34,9 @@ const server = http.createServer((req, res) => {
   req.on("data", d => (body += d));
   req.on("end", () => {
     const [, , , , , qid] = req.url.split("/");
-    if (req.url === "/api/conversations/1/questions") return res.end(JSON.stringify([{ run: 7, ...items[0], answer: undefined }]));
+    if (req.url === "/api/conversations") return res.end(JSON.stringify(conversations));
+    if (req.url === "/api/conversations/1") return res.end(JSON.stringify({ ...conversations[0], run: 7, history }));
+    if (req.url === "/api/agents") return res.end(JSON.stringify([{ ...agent("dev", false, null), chatable: true }]));
     if (req.url === "/api/escalations") return res.end(JSON.stringify({ issues: 2, pulls: 1 }));
     if (req.url === "/api/runs/7/events") {
       res.writeHead(200, { "content-type": "text/event-stream" });
@@ -92,7 +103,16 @@ server.listen(0, "127.0.0.1", async () => {
   const dialogs = []; let accept = false;
   ws.addEventListener("message", m => { const r = JSON.parse(m.data); if (r.method === "Page.javascriptDialogOpening") { dialogs.push(r.params.message); cdp("Page.handleJavaScriptDialog", { accept }); } });
   await cdp("Page.enable", {});
+  await cdp("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/chat` });
+  // The list: both Conversations, each linked by its title, in the API's order (the newest activity first).
+  await text("an older question");
+  assert((await ev("document.body.innerText")).indexOf("earlier hello") < (await ev("document.body.innerText")).indexOf("an older question"));
+  assert.strictEqual(await ev(`[...document.querySelectorAll("a")].filter(a => a.textContent === "earlier hello").map(a => a.getAttribute("href"))[0]`), "/chat/1");
   await cdp("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/chat/1` });
+  // Its history from the session file, rendered like the live chat, and no error about loading it.
+  for (const t of ["earlier hello", "earlier reply"]) await text(t);
+  await text("bash");
+  assert(!(await ev("document.body.innerText")).includes("Could not load the Conversation"));
   for (const t of ["Which colour?", "Sure?", "Your name?", "Already done?", "Skip this?"]) await text(t);
   // The header's Escalation count (ticket 45): the open items assigned to the Operator, each figure linking to its assigned-to-me view in Gitea.
   const href = async (t) => ev(`(() => { const a = [...document.querySelectorAll("a")].find(a => a.textContent.trim() === ${JSON.stringify(t)}); return a?.getAttribute("href") ?? null; })()`);

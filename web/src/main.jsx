@@ -277,12 +277,15 @@ function RunDetail({ id }) {
 
 const failure = (r) => r.text().then((t) => Promise.reject(new Error(`${r.status} ${t}`)));
 
-// Only chatable Agents are offered; starting a Conversation opens it.
+// Only chatable Agents are offered; starting a Conversation opens it. Below them, every Conversation the Operator has had, the most recently
+// used first (ticket 54): its title is the first message, and opening one shows its history.
 function ChatStart() {
   const [agents, setAgents] = useState([]);
+  const [conversations, setConversations] = useState([]);
   const [error, setError] = useState(null);
   useEffect(() => {
     fetch("/api/agents").then((r) => (r.ok ? r.json() : failure(r))).then((as) => setAgents(as.filter((a) => a.chatable)), (e) => setError(e.message));
+    fetch("/api/conversations").then((r) => (r.ok ? r.json() : failure(r))).then(setConversations, (e) => setError(e.message));
   }, []);
   const start = (agent) =>
     fetch("/api/conversations", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ agent }) })
@@ -294,11 +297,18 @@ function ChatStart() {
     { key: "health", header: "Health", renderCell: (a) => <Health agent={a} /> },
     { key: "chat", header: "", renderCell: (a) => <Button label="New Conversation" onClick={() => start(a.name)} /> },
   ];
+  const conversationColumns = [
+    { key: "agent", header: "Agent", renderCell: (c) => <Nav to={`/agents/${c.agent}`}>{c.agent}</Nav> },
+    { key: "title", header: "Conversation", renderCell: (c) => <Nav to={`/chat/${c.id}`}>{c.title ?? "(no messages yet)"}</Nav> },
+    { key: "updated_at", header: "Last activity", renderCell: (c) => <Timestamp value={c.updated_at} format="date_time" /> },
+  ];
   return (
     <VStack gap={4} padding={4}>
       <Heading level={1}>Chat</Heading>
       {error && <Banner status="error" title={`Could not start a Conversation: ${error}`} />}
       <Table data={agents} columns={chatColumns} idKey="name" />
+      <Heading level={2}>Conversations</Heading>
+      <Table data={conversations} columns={conversationColumns} idKey="id" />
     </VStack>
   );
 }
@@ -380,15 +390,20 @@ function ChatItem({ item, conversation }) {
 }
 
 // The reply streams from the Chat Run's events (the Run page's stream): each message goes to the Run, which stays up between
-// them, so the stream is opened once per Run. This page shows every Run it has seen the Conversation use, since it was opened;
-// the history of earlier ones is ticket 54's.
+// them, so the stream is opened once per Run. The history of earlier Runs (and of before this page was opened) comes from
+// `GET /api/conversations/{id}`, which parses the Conversation's session file; both render as the same items.
 function Conversation({ id }) {
   const [run, setRun] = useState(null);
+  const [history, setHistory] = useState([]);
   const [turns, setTurns] = useState({}); // Run id to its transcript
   const [error, setError] = useState(null);
-  // After a reload the Run is not known, but a pending question names it, and the stream replays the Run from its start, questions included.
+  const [loadError, setLoadError] = useState(null);
+  // After a reload the Run is not known either, but the Conversation names its live one, whose stream replays it from its start.
+  // ponytail: a reload while a Run is live shows its replay on top of what the history holds of it (usually nothing: the file is the Run's).
   useEffect(() => {
-    fetch(`/api/conversations/${id}/questions`).then((r) => (r.ok ? r.json() : [])).then((qs) => qs[0] && setRun((r) => r ?? qs[0].run), () => {});
+    fetch(`/api/conversations/${id}`)
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(r.status === 404 ? "no such Conversation" : `${r.status}`))))
+      .then((c) => (setHistory(c.history ?? []), setRun((r) => r ?? c.run), setLoadError(null)), (e) => setLoadError(e.message));
   }, [id]);
   useEffect(() => {
     if (run == null) return;
@@ -409,8 +424,10 @@ function Conversation({ id }) {
       <Heading level={1}>Conversation #{id}</Heading>
       <Nav to="/chat">All chatable Agents</Nav>
       {error && <Banner status="error" title={`Could not send: ${error}`} />}
+      {loadError && <Banner status="error" title={`Could not load the Conversation: ${loadError}`} />}
       <ChatLayout composer={<ChatComposer onSubmit={send} />}>
         <ChatMessageList>
+          {history.map((item, i) => <ChatItem key={`history-${i}`} item={item} conversation={id} />)}
           {Object.values(turns).flatMap((items) => items).map((item, i) => <ChatItem key={i} item={item} conversation={id} />)}
         </ChatMessageList>
       </ChatLayout>

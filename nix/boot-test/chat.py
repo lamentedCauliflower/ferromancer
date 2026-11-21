@@ -149,3 +149,39 @@ ferro.succeed("rm /run/hold")
 ferro.wait_until_succeeds(f"{psql} \"select state from runs where id = {tr}\" | grep -qx succeeded")
 task_out = "".join(tool_out(tr))
 assert "dir=/run/" in task_out and "Chat Memory" not in task_out and "Prefers spaces." not in task_out, task_out
+
+# The Conversation list and history (ticket 54). Each Conversation has a title (its first message) and last activity, and the list is newest
+# first. While a Chat Run is live its session file is that Run's user's (ticket 51), so the history is empty and the Run is named instead;
+# once it ends the directory is the backend's again and the file is the history. Continuing an older Conversation starts a new Chat Run on
+# the same session, which still has what was said before.
+convs = lambda: json.loads(ferro.succeed(f"curl -sf -b /tmp/op2 {ui}/api/conversations"))
+detail = lambda c: json.loads(ferro.succeed(f"curl -sf -b /tmp/op2 {ui}/api/conversations/{c}"))
+older = chat_post("/api/conversations", {"agent": "boss"})[1]["id"]
+m_old = ask(older, "the older words")[1]
+newer = chat_post("/api/conversations", {"agent": "boss"})[1]["id"]
+m_new = ask(newer, "the newer words")[1]
+empty = chat_post("/api/conversations", {"agent": "boss"})[1]["id"]
+listed = convs()
+assert [c["id"] for c in listed[:3]] == [empty, newer, older], listed[:3]
+assert (listed[1]["agent"], listed[1]["title"], listed[2]["title"]) == ("boss", "the newer words", "the older words"), listed[:3]
+assert listed[1]["updated_at"] >= listed[2]["updated_at"] and listed[0]["title"] is None, listed[:3]
+live = detail(older)
+assert (live["run"], live["history"]) == (m_old["run"], []), live
+assert ferro.succeed(f"curl -s -b /tmp/op2 -o /dev/null -w '%{{http_code}}' {ui}/api/conversations/999999") == "404"
+for r in (m_old["run"], m_new["run"]):
+    ferro.succeed(f"systemctl stop ferro-run-{r}.service")
+ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from runs where ended_at is null') = 0")
+cdir = f"/state/ferromancer/conversations/{older}"
+ferro.wait_until_succeeds(f"test $(stat -c %U {cdir}) = ferromancer")
+earlier = [{"type": "message", "role": "user", "text": "the older words"}]
+assert (detail(older)["run"], detail(older)["history"]) == (None, earlier), detail(older)
+assert detail(newer)["history"] == [{"type": "message", "role": "user", "text": "the newer words"}], detail(newer)
+assert detail(empty)["history"] == [], detail(empty)
+# Continuing the older one: a new Chat Run, which resumes its session, so the fake Pi's command reads the earlier message from it.
+status, m_again = ask(older, "$ head -1 /conversation/session.jsonl")
+assert status == 202 and m_again["run"] not in (m_old["run"], m_new["run"]), m_again
+assert json.loads(tool_out(m_again["run"])[-1]) == {"type": "message", "role": "user", "content": "the older words"}, tool_out(m_again["run"])
+ferro.succeed(f"systemctl stop ferro-run-{m_again['run']}.service")
+ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from runs where ended_at is null') = 0")
+ferro.wait_until_succeeds(f"test $(stat -c %U {cdir}) = ferromancer")
+assert [i["text"] for i in detail(older)["history"]] == ["the older words", "$ head -1 /conversation/session.jsonl"], detail(older)
