@@ -93,6 +93,12 @@ const ABORT_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
 /// Where Pi finds the Conversation's directory in a Chat Run (ferro-run binds it there), and so its session file.
 const SESSION: &str = "/conversation/session.jsonl";
 
+/// Where a Conversation's history as it was when its Chat Run started is kept: beside the Conversation's own directory, which `ferro-run` hands to the Run's
+/// pool user, so that this copy stays the backend's and is readable while the Run lasts (`Supervisor::chat` writes it, `conversations` reads it).
+pub fn history_path(conversations_dir: &std::path::Path, conversation: i64) -> PathBuf {
+    conversations_dir.join(format!("{conversation}.history.jsonl"))
+}
+
 /// What a Chat Run is given: the Conversation it serves, the Agent's Gitea token and address (see `Task`), and the messages to come.
 struct Chat {
     conversation: i64,
@@ -160,6 +166,8 @@ pub struct Supervisor {
     db: PgPool,
     pool: Arc<Pool>,
     runs_dir: PathBuf,
+    /// Where the Conversations' session files are (one directory each, as `ferro-run` binds it).
+    conversations_dir: PathBuf,
     /// Where Chat Memory files are (`memory`).
     memory_dir: PathBuf,
     /// Conversation to its live Chat Run. Held across the insert of a new Run, so two messages never start two.
@@ -170,11 +178,12 @@ pub struct Supervisor {
 }
 
 impl Supervisor {
-    pub fn new(cfg: Arc<Config>, db: PgPool, runs_dir: PathBuf, memory_dir: PathBuf) -> Result<Arc<Self>> {
+    pub fn new(cfg: Arc<Config>, db: PgPool, runs_dir: PathBuf, conversations_dir: PathBuf, memory_dir: PathBuf) -> Result<Arc<Self>> {
         std::fs::create_dir_all(&runs_dir)?;
+        std::fs::create_dir_all(&conversations_dir)?;
         std::fs::create_dir_all(&memory_dir)?;
         let pool = Pool::new(cfg.max_concurrent_runs);
-        Ok(Arc::new(Self { cfg, db, pool, runs_dir, memory_dir, chats: Default::default(), cancels: Default::default() }))
+        Ok(Arc::new(Self { cfg, db, pool, runs_dir, conversations_dir, memory_dir, chats: Default::default(), cancels: Default::default() }))
     }
 
     /// Startup recovery (ticket 35), before anything else starts a Run: no Run of an earlier backend is still driven, so every unit is stopped
@@ -257,6 +266,13 @@ impl Supervisor {
             Some(run) => run,
             None => {
                 let Some(ws) = self.try_workspace(agent) else { return Ok(None) };
+                // `ferro-run` hands the Conversation's directory to the pool user for the Run, where its session file is 0600 under that uid, so the
+                // backend copies the history so far out first (ticket 108): `conversations`' history reads that copy while this Run is live, and the Run's
+                // own stream covers whatever comes after it, so no turn is in both. A Conversation with no session yet copies nothing (an empty history).
+                let _ = std::fs::write(
+                    history_path(&self.conversations_dir, conversation),
+                    std::fs::read(self.conversations_dir.join(conversation.to_string()).join("session.jsonl")).unwrap_or_default(),
+                );
                 let token: String = sqlx::query_scalar("select token from agent_tokens where agent = $1").bind(agent).fetch_one(&self.db).await?;
                 let (tx, rx) = mpsc::unbounded_channel();
                 let (answers_tx, answers) = mpsc::unbounded_channel();

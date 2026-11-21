@@ -4,7 +4,7 @@
 //! `GET /api/conversations/{id}/questions`: the questions its Chat Run's Agent has asked (`ask_operator`) and the Operator has not yet answered.
 //! `POST /api/conversations/{id}/questions/{qid}/answer`: answers one, which Pi receives.
 //! `POST /api/conversations/{id}/messages {text}`: posts a message to its Chat Run (started, resuming the session, when none is live) and returns the Run's id at once (202); the reply streams from `/api/runs/{id}/events`.
-use crate::{provision::Config, runs::Item, supervisor::Supervisor};
+use crate::{provision::Config, runs::Item, supervisor::{self, Supervisor}};
 use axum::{extract::{Path, State}, http::StatusCode, routing::{get, post}, Json, Router};
 use ferromancer::pi::Answer;
 use serde::{Deserialize, Serialize};
@@ -92,7 +92,7 @@ struct Detail {
     /// The Conversation's live Chat Run, if it has one: the page opens its stream, which replays it from its start.
     run: Option<i64>,
     /// Its Pi session file as the Run transcript's items, oldest first, which the chat page renders like a live chat; empty while it has no messages.
-    /// It is empty too while a Chat Run is live: the file is that Run's user's then (ticket 51), and the stream covers the Run.
+    /// While a Chat Run is live it is the history as it was when that Run started (ticket 108), so it never repeats what the Run's stream replays.
     history: Vec<Item>,
 }
 
@@ -101,8 +101,9 @@ async fn history(State(s): State<Chats>, Path(id): Path<i64>) -> Result<Json<Det
         .bind(id).fetch_optional(&s.db).await.map_err(ise)?.ok_or((StatusCode::NOT_FOUND, format!("no Conversation {id}")))?;
     let run: Option<i64> = sqlx::query_scalar("select id from runs where conversation = $1 and state in ('starting', 'running') order by id desc limit 1")
         .bind(id).fetch_optional(&s.db).await.map_err(ise)?;
-    // Only the path derived from the id, as `ferro-run` builds it; no file (or not ours right now) is an empty history, not an error.
-    let file = s.conversations_dir.join(id.to_string()).join("session.jsonl");
+    // A live Chat Run's own file is its pool user's (0600, in a directory `ferro-run` chowns to it), so the history is the copy the backend took when the Run
+    // started (`Supervisor::chat`), which stops where the Run's stream begins; with no Run live the file is the backend's again and is the whole history.
+    let file = if run.is_some() { supervisor::history_path(&s.conversations_dir, id) } else { s.conversations_dir.join(id.to_string()).join("session.jsonl") };
     let session = tokio::fs::read(file).await.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
     Ok(Json(Detail { history: session_items(&session), conversation, run }))
 }

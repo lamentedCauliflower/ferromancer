@@ -473,7 +473,7 @@ function Conversation({ id }) {
   const [error, setError] = useState(null);
   const [loadError, setLoadError] = useState(null);
   // After a reload the Run is not known either, but the Conversation names its live one, whose stream replays it from its start.
-  // ponytail: a reload while a Run is live shows its replay on top of what the history holds of it (usually nothing: the file is the Run's).
+  // The history stops where that Run began (`GET /api/conversations/{id}` copies the session file out when the Run starts), so nothing shows twice.
   useEffect(() => {
     fetch(`/api/conversations/${id}`)
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(r.status === 404 ? "no such Conversation" : `${r.status}`))))

@@ -200,9 +200,9 @@ ferro.succeed(f"systemctl stop ferro-run-{m['run']}.service")
 ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from runs where ended_at is null') = 0")
 
 # The Conversation list and history (ticket 54). Each Conversation has a title (its first message) and last activity, and the list is newest
-# first. While a Chat Run is live its session file is that Run's user's (ticket 51), so the history is empty and the Run is named instead;
-# once it ends the directory is the backend's again and the file is the history. Continuing an older Conversation starts a new Chat Run on
-# the same session, which still has what was said before.
+# first. While a Chat Run is live its session file is that Run's user's (ticket 51), so the history is the copy the backend took when the Run
+# started (ticket 108) and the Run is named as well; once it ends the directory is the backend's again and the file is the history. Continuing an
+# older Conversation starts a new Chat Run on the same session, which still has what was said before.
 convs = lambda: json.loads(ferro.succeed(f"curl -sf -b /tmp/op2 {ui}/api/conversations"))
 detail = lambda c: json.loads(ferro.succeed(f"curl -sf -b /tmp/op2 {ui}/api/conversations/{c}"))
 older = chat_post("/api/conversations", {"agent": "boss"})[1]["id"]
@@ -214,7 +214,7 @@ listed = convs()
 assert [c["id"] for c in listed[:3]] == [empty, newer, older], listed[:3]
 assert (listed[1]["agent"], listed[1]["title"], listed[2]["title"]) == ("boss", "the newer words", "the older words"), listed[:3]
 assert listed[1]["updated_at"] >= listed[2]["updated_at"] and listed[0]["title"] is None, listed[:3]
-live = detail(older)
+live = detail(older)  # a new Conversation: nothing came before this Run, so there is no earlier history to show
 assert (live["run"], live["history"]) == (m_old["run"], []), live
 assert ferro.succeed(f"curl -s -b /tmp/op2 -o /dev/null -w '%{{http_code}}' {ui}/api/conversations/999999") == "404"
 for r in (m_old["run"], m_new["run"]):
@@ -230,6 +230,10 @@ assert detail(empty)["history"] == [], detail(empty)
 status, m_again = ask(older, "$ head -1 /conversation/session.jsonl")
 assert status == 202 and m_again["run"] not in (m_old["run"], m_new["run"]), m_again
 assert json.loads(tool_out(m_again["run"])[-1]) == {"type": "message", "role": "user", "content": "the older words"}, tool_out(m_again["run"])
+# Opened mid-Run, the Conversation shows the turn from before this Run, from the copy the backend made of the session file when the Run
+# started, beside the live Run whose stream replays what came after that copy: no turn is in both.
+mid = detail(older)
+assert (mid["run"], mid["history"]) == (m_again["run"], earlier), mid
 ferro.succeed(f"systemctl stop ferro-run-{m_again['run']}.service")
 ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from runs where ended_at is null') = 0")
 ferro.wait_until_succeeds(f"test $(stat -c %U {cdir}) = ferromancer")

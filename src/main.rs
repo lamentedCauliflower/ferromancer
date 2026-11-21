@@ -30,10 +30,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let cfg = Arc::new(provision::Config::load()?);
     // Chat Memory (tickets 57, 58): read by Chat Runs, written by the `memory` tool and the Operator's editor.
     let memory_dir: std::path::PathBuf = std::env::var("FERRO_MEMORY_DIR").unwrap_or_else(|_| "/state/ferromancer/memory".into()).into();
+    // A Conversation's Pi session file, in a directory per Conversation (`ferro-run` binds it into the Run).
+    let conversations_dir: std::path::PathBuf = std::env::var("FERRO_CONVERSATIONS_DIR").unwrap_or_else(|_| "/state/ferromancer/conversations".into()).into();
     let supervisor = supervisor::Supervisor::new(
         cfg.clone(),
         pool.clone(),
         std::env::var("FERRO_RUNS_DIR").unwrap_or_else(|_| "/state/ferromancer/runs".into()).into(),
+        conversations_dir.clone(),
         memory_dir.clone(),
     )?;
     // Before a Run can start or a Chat Run be served: the Runs an earlier backend left are interrupted, their units stopped and Claims released.
@@ -58,7 +61,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         cfg.clone(),
         supervisor.clone(),
         provision::gitea(&cfg)?.base.trim_end_matches("/api/v1").into(),
-        std::env::var("FERRO_CONVERSATIONS_DIR").unwrap_or_else(|_| "/state/ferromancer/conversations".into()).into(),
+        conversations_dir,
     );
     let api_pool = pool.clone();
     let detail = Router::new().route("/api/runs/{id}", get(runs::detail)).with_state((pool.clone(), days));
