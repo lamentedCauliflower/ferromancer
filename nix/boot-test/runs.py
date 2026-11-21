@@ -101,7 +101,7 @@ ferro.succeed("rm /run/hold")
 # gt (ticket 89) is on the guest's PATH, offline, and in a Task Run it acts as the Run's Agent against Gitea on the Run's loopback
 # (GITEA_TOKEN and GITEA_CLI_HOST in the environment). The token is in the Run's environment and nowhere else: no file, no argv
 # (git's credential helper reads it from the environment too: the clone worked), no transcript.
-ferro.succeed("gt --version | grep -q 'gt version 2.0.0'")
+ferro.succeed("gt --version | grep 'gt version 2.0.0' >/dev/null")  # not -q: grep quitting early would SIGPIPE gt under pipefail (flaked once under load)
 ferro.succeed("s=$(gt schema) && grep -q '\"commands\"' <<<\"$s\"")  # not `gt schema | grep -q`: grep -q quits early, gt gets SIGPIPE, and pipefail makes that 141
 ferro.succeed("touch /run/hold")
 ferro.succeed(boss("/orgs/ferro/repos", '{"name":"gtr","auto_init":true,"default_branch":"main"}') + " | grep -q 201")
