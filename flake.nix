@@ -18,11 +18,13 @@
         inherit system;
         modules = [ self.nixosModules.default ] ++ modules;
       };
+      # A host with the required options only. `address` has no default (ticket 66): a localhost one would put unusable clone URLs into Gitea.
       hostWith = extra: nixos [
         extra
         {
           services.ferromancer = {
             enable = true;
+            address = "localhost";
             operator = { username = "op"; email = "op@example.com"; passwordFile = "/run/secrets/op"; };
             providers.anthropic.apiKeyFile = "/run/secrets/anthropic";
           };
@@ -47,7 +49,7 @@
           share = lib.findFirst (s: s.tag == "secrets") (throw "the dev Ferro has no secrets share") guest.microvm.shares;
         };
       devVm = devVmFor { };
-      # Messages of the failed assertions of a host with `extra` config on top.
+      # Messages of the failed assertions of a host with `extra` config on top (and at least the required options).
       failures = extra: lib.concatStringsSep "\n"
         (map (a: a.message) (lib.filter (a: !a.assertion) (hostWith extra).config.assertions));
       agent = { role = "implementer"; description = "d"; model = "anthropic/m"; };
@@ -74,8 +76,40 @@
 
       # boot, runs, sweep, caps, webhook, review, rework-cap, web, chat, chat-questions, flow, containers, workspaces, nix and recovery: the VM test, split into themed checks (nix/boot-test.nix).
       checks.${system} = import ./nix/boot-test.nix { inherit self pkgs; } // {
-        # Builds the real microVM runner from a host config with the required options only.
-        runner = host.config.microvm.vms.ferro.config.config.microvm.declaredRunner;
+        # Builds the real microVM runner from a host config with the required options only and non-default `vm` sizes (ticket 66),
+        # which must reach the guest's microvm options and so qemu's `-smp` and `-m`.
+        runner =
+          let
+            sized = hostWith { services.ferromancer.vm = { vcpu = 3; memory = 3072; }; };
+            guest = sized.config.microvm.vms.ferro.config.config;
+          in
+          assert lib.assertMsg (guest.microvm.vcpu == 3 && guest.microvm.mem == 3072)
+            "services.ferromancer.vm must reach the microVM (got ${toString guest.microvm.vcpu} vCPU, ${toString guest.microvm.mem} MiB)";
+          guest.microvm.declaredRunner;
+        # The `vm` options and the required address (ticket 66): the spec defaults are 4 vCPU and 8 GiB, exactly 2048 MiB is
+        # refused with the qemu hang named, and a host that leaves `address` out does not evaluate at all.
+        vm-options =
+          let
+            guest = host.config.microvm.vms.ferro.config.config;
+            # The same host with nothing but the required options, minus `address`.
+            noAddress = nixos [{
+              services.ferromancer = {
+                enable = true;
+                operator = { username = "op"; email = "op@example.com"; passwordFile = "/run/secrets/op"; };
+              };
+              boot.loader.grub.enable = false;
+              fileSystems."/" = { device = "none"; fsType = "tmpfs"; };
+              system.stateVersion = "26.05";
+            }];
+          in
+          assert lib.assertMsg (guest.microvm.vcpu == 4 && guest.microvm.mem == 8192) "the default vm size must be 4 vCPU and 8192 MiB";
+          assert lib.assertMsg (guest.ferromancer.rootUrl == "http://localhost/gitea/") "the address must reach Gitea's ROOT_URL";
+          assert lib.assertMsg (lib.hasInfix "qemu hangs" (failures { services.ferromancer.vm.memory = 2048; }))
+            "2048 MiB must be refused with the qemu hang named:\n${failures { services.ferromancer.vm.memory = 2048; }}";
+          assert lib.assertMsg (failures { services.ferromancer.vm.memory = 2047; } == "") "2047 MiB must be accepted";
+          assert lib.assertMsg (!(builtins.tryEval (noAddress.config.microvm.vms.ferro.config.config.ferromancer.rootUrl)).success)
+            "a host without services.ferromancer.address must not evaluate";
+          pkgs.runCommand "vm-options" { } "touch $out";
         # The unprivileged dev runner builds (booting it needs KVM and real time, which a build sandbox has not).
         dev-vm = devVm;
         # The same app with the Operator's own config on top (ticket 105): the example in this repo, one Agent on DeepSeek.

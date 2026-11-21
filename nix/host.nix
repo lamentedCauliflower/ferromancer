@@ -33,8 +33,8 @@ in
     enable = lib.mkEnableOption "a Ferromancer microVM (Gitea + Postgres)";
     address = lib.mkOption {
       type = lib.types.str;
-      default = "localhost";
-      description = "Host name or IP the Ferro is reached at. Pinned into Gitea's ROOT_URL, so it appears in clone URLs.";
+      # No default: a `localhost` one would pin clone URLs only the host itself can use into Gitea.
+      description = "Host name or IP the Ferro is reached at, required: it is pinned into Gitea's ROOT_URL, so it appears in the clone URLs Agents and the Operator use.";
     };
     org = lib.mkOption {
       type = lib.types.str;
@@ -98,6 +98,16 @@ in
       default = 4;
       description = "Global cap on concurrent Runs; also the size of the Workspace pool.";
     };
+    vm.vcpu = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 4;
+      description = "Virtual CPUs of the Ferro's microVM.";
+    };
+    vm.memory = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 8192;
+      description = "RAM of the Ferro's microVM in MiB. Never 2048: qemu hangs at exactly 2 GiB (microvm.nix#171, asserted below).";
+    };
     vm.stateSize = lib.mkOption {
       type = lib.types.ints.positive;
       default = 10;
@@ -147,8 +157,8 @@ in
       ferromancer.rootUrl = "http://${cfg.address}${lib.optionalString (cfg.port != 80) ":${toString cfg.port}"}/gitea/";
       microvm = {
         hypervisor = "qemu";
-        vcpu = 2;
-        mem = 2560; # not 2048: qemu hangs at exactly 2GB (microvm.nix#171)
+        inherit (cfg.vm) vcpu;
+        mem = cfg.vm.memory;
         # User-mode networking: the host's network config is untouched.
         interfaces = [{ type = "user"; id = "ferro"; mac = "02:00:00:00:00:01"; }];
         forwardPorts = [{ host.port = cfg.port; guest.port = 80; }];
@@ -196,6 +206,10 @@ in
         message = "services.ferromancer: secret file ${p} must be inside services.ferromancer.secretsDir (${cfg.secretsDir}).";
       }) declared
       ++ [{
+        # microvm.nix only warns about this (lib/runners/qemu.nix, `mem == 2048 && machine == "microvm"`): refuse it instead.
+        assertion = cfg.vm.memory != 2048;
+        message = "services.ferromancer.vm.memory: qemu hangs when the microVM has exactly 2048 MiB of RAM (microvm.nix#171); use 2047, 2049 or any other size.";
+      } {
         # Gitea usernames ignore case, so `Dev` and `dev` would be one account.
         assertion = lib.length (lib.unique (lower names)) == lib.length names;
         message = "${mine}: names must be unique ignoring case (Gitea usernames are case-insensitive): ${toString names}.";

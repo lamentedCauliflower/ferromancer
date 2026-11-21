@@ -5,6 +5,7 @@
 {
   services.ferromancer = {
     enable = true;
+    address = "localhost"; # the Operator's own machine: the forward below is on its loopback
     port = 8080; # 80 needs root
     secretsDir = "/secrets"; # a placeholder: only the file names below reach the guest, as /run/host-secrets/*
     operator = { username = "op"; email = "op@example.com"; passwordFile = "/secrets/op"; };
