@@ -189,8 +189,9 @@ let
   ] ]);
   # `net` adds those two machines (and blocks the second from the Runs); `header` is Python that runs before the prelude;
   # `only` keeps just those Agents; `pi` is the fake Pi script; `timeout` is the Run timeout of the Agent `timer`, in seconds; `workspacesMiB` sizes the Workspaces volume;
-  # `memoryMiB` is the node's RAM (the default is the test driver's); `extra` is more NixOS config for the node.
-  mk = name: { net ? false, header ? (_: ""), only ? null, pi ? script net, timeout ? 20, workspacesMiB ? 1024, memoryMiB ? null, extra ? { } }: pkgs.testers.runNixOSTest {
+  # `memoryMiB` is the node's RAM (the default is the test driver's); `nixStoreMiB` puts the store overlay on a disk of its own, as the microVM does;
+  # `extra` is more NixOS config for the node.
+  mk = name: { net ? false, header ? (_: ""), only ? null, pi ? script net, timeout ? 20, workspacesMiB ? 1024, memoryMiB ? null, nixStoreMiB ? null, extra ? { } }: pkgs.testers.runNixOSTest {
     name = "ferro-${name}";
     nodes = lib.optionalAttrs net {
       outside = webNode "hello-internet";
@@ -239,10 +240,14 @@ let
         ferromancer.package = package;
         # Mimic the microVM: tmpfs root, one persistent state disk (vda, as there is no root disk).
         virtualisation.diskImage = null;
-        virtualisation.emptyDiskImages = [ 1024 workspacesMiB ]; # vda: the state volume; vdb: the Workspaces volume, which a Run can fill (`workspaces` check)
+        virtualisation.emptyDiskImages = [ 1024 workspacesMiB ] ++ lib.optional (nixStoreMiB != null) nixStoreMiB; # vda: the state volume; vdb: the Workspaces volume, which a Run can fill (`workspaces` check); vdc: the Nix store volume, when asked for
         environment.systemPackages = [ pkgs.git pkgs.curl ];
         virtualisation.fileSystems."/state" = { device = "/dev/vda"; fsType = "ext4"; autoFormat = true; };
         virtualisation.fileSystems."/state/workspaces" = { device = "/dev/vdb"; fsType = "ext4"; autoFormat = true; };
+        # The store overlay's upper layer and the Nix database on a disk, as microvm.nix's store volume has them (ticket 103): what root builds in
+        # the store, and the database that knows it, both outlive a restart.
+        virtualisation.writableStoreUseTmpfs = lib.mkIf (nixStoreMiB != null) false;
+        virtualisation.fileSystems."/nix/.rw-store" = lib.mkIf (nixStoreMiB != null) { device = "/dev/vdc"; fsType = "ext4"; autoFormat = true; neededForBoot = true; };
       };
     };
     testScript = { nodes, ... }: ''
@@ -313,15 +318,18 @@ in
       { bash = "while [ -e /run/hold ]; do sleep 1; done"; }
     ] ]);
   };
-  # Nix and devenv in a Run, offline: the daemon, the shared store, the substituters, reuse by a second Run, and the GC with a Run alive.
+  # Nix and devenv in a Run, offline: the daemon, the shared store, the substituters, reuse by a second Run, and the GC with a Run alive. Root using Nix
+  # directly (no daemon) keeps its path across a restart, on the store volume's database (ticket 103).
   nix = mk "nix" {
     net = true;
     memoryMiB = 3072; # devenv evaluates nixpkgs
+    nixStoreMiB = 4096; # the store overlay on a disk, as in the microVM; sparse, and devenv's build fills a good part of it
     pi = pkgs.writeText "fake-pi-nix.json" (builtins.toJSON [ [ { bash = "sh ${./boot-test/nix-pi.sh} ${nixSample}"; } ] ]);
     header = nodes: ''
       outside_ip = "${nodes.outside.networking.primaryIPAddress}"
       outside.wait_for_unit("http.service")
       fakehost.wait_for_unit("http.service")
+      nix_sample = "${nixSample}"
     '';
     extra = { environment.systemPackages = [ pkgs.jq ]; environment.etc."ferro-nix-inputs".text = lib.concatMapStringsSep "\n" toString devenvInputs; };
   };

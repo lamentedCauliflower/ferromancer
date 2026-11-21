@@ -1,8 +1,8 @@
 # Nix and devenv in a Run (ticket 21), offline: the Run is an unprivileged user on the guest's nix-daemon, not a trusted one, with the
 # daemon-wide substituters; a second Run of the same repository reuses what the first built; a GC meanwhile spares what a live Run holds
 # (its devenv profile, by the links in the Workspace) and takes what nothing holds; a build cannot reach the guest's services.
-# Not proven here: the real substituters (no internet), and that the store overlay and the Nix database survive a restart (the test node's store is
-# the test driver's, not microvm.nix's: the `runner` check builds the real one).
+# Root using Nix directly, with no daemon (ticket 103): the database it writes to is the one on the store volume, and the GC takes what it built.
+# Not proven here: the real substituters (no internet).
 up()
 ferro.succeed(f"echo {outside_ip} > /run/nix-outside")
 done_runs = 0
@@ -84,4 +84,17 @@ ferro.succeed(f"nix-store --check-validity {profile}")
 # With every Run gone nothing holds the profile, and the GC takes it, and the guest's own system stays.
 ferro.succeed("systemctl start nix-gc")
 ferro.fail(f"nix-store --check-validity {profile}")
+ferro.succeed("nix-store --check-validity /run/current-system")
+
+# Root using Nix directly, with no daemon: it writes the store and the database the guest runs on. The node's store overlay and database are on a
+# disk, as the microVM's are, so both outlive a restart; and the GC started by hand then takes what nothing roots.
+assert ferro.succeed('echo "x${NIX_REMOTE:-}"').strip() == "x"  # the local store, not the daemon
+rooted = ferro.succeed(f"nix build -f {nix_sample}/default.nix --no-link --print-out-paths").strip()
+ferro.succeed(f"nix-store --check-validity {rooted}")
+ferro.shutdown()
+ferro.start()
+ferro.succeed(f"nix-store --check-validity {rooted}")  # still in the store, still in the database
+ferro.succeed(f"test -s {rooted}")
+ferro.succeed("systemctl start nix-gc")
+ferro.fail(f"nix-store --check-validity {rooted}")
 ferro.succeed("nix-store --check-validity /run/current-system")

@@ -406,6 +406,31 @@ in
     # are runtime roots (/proc).
     nix.gc = { automatic = true; dates = "weekly"; options = "--delete-older-than 14d"; };
 
+    # The Nix database goes with the store volume (ticket 21): microvm.nix keeps /nix/var/nix/db in RAM, so a path built into the writable overlay
+    # would be forgotten after a restart and the next GC would unlink it. A sysinit unit — the default dependencies would put it after basic.target,
+    # which is after the daemon socket it must precede — wanted by sysinit.target and not by the daemon alone, so root using Nix directly (no
+    # NIX_REMOTE=daemon) finds the same database. microvm.nix loads the closure from `boot.postBootCommands`, which may run either side of this,
+    # hence the second load. A host without the volume has nothing to keep and leaves the database alone.
+    systemd.services.ferromancer-nix-db = {
+      description = "Keep the Nix database on the store volume";
+      wantedBy = [ "sysinit.target" ];
+      before = [ "sysinit.target" "shutdown.target" "nix-daemon.service" "nix-daemon.socket" "nix-gc.service" ];
+      conflicts = [ "shutdown.target" ];
+      unitConfig = {
+        DefaultDependencies = false;
+        RequiresMountsFor = "/nix/.rw-store";
+      };
+      path = [ config.nix.package ];
+      serviceConfig = { Type = "oneshot"; RemainAfterExit = true; };
+      script = ''
+        [ -d /nix/.rw-store ] || exit 0
+        mkdir -p /nix/.rw-store/db /nix/var/nix
+        [ -L /nix/var/nix/db ] || rm -rf /nix/var/nix/db
+        ln -sfn /nix/.rw-store/db /nix/var/nix/db
+        if [[ "$(cat /proc/cmdline)" =~ regInfo=([^ ]*) ]]; then nix-store --load-db < "''${BASH_REMATCH[1]}"; fi
+      '';
+    };
+
     programs.git.enable = true; # Task Runs clone their repo (seeded by the supervisor) and Agents use git
     # Gitea hands out clone URLs under its root URL, which a Run cannot reach: git (clone, fetch, push) goes to Gitea on the Run's
     # own loopback instead (ticket 90). `gt repo clone` still refuses (the instance itself would have to be the root URL, and a

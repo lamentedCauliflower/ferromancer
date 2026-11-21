@@ -154,7 +154,7 @@ in
         forwardPorts = [{ host.port = cfg.port; guest.port = 80; }];
         # Only these volumes survive a VM restart; the rest of the guest is tmpfs.
         # The guest's /nix/store is read-only (its own closure, in the store disk, never the host's store) under a writable overlay
-        # on a volume of its own (ticket 21): what Runs build and download. The Nix database is kept beside it, below.
+        # on a volume of its own (ticket 21): what Runs build and download. The Nix database is kept beside it, by the guest (guest.nix).
         writableStoreOverlay = "/nix/.rw-store";
         shares = [{
           proto = "virtiofs";
@@ -178,20 +178,8 @@ in
           mountPoint = "/nix/.rw-store";
           size = cfg.vm.nixStoreSize * 1024;
         }];
-      };
-      # The database goes with the overlay, or after a restart the paths in it would be unknown: microvm.nix keeps it in RAM and
-      # loads the guest's own closure into it at boot. Once the volume is up, point it there (before anything uses Nix) and load the closure again.
-      systemd.services.ferromancer-nix-db = {
-        wantedBy = [ "nix-daemon.service" "nix-gc.service" ];
-        before = [ "nix-daemon.service" "nix-gc.service" ];
-        path = [ config.nix.package ];
-        serviceConfig = { Type = "oneshot"; RemainAfterExit = true; };
-        script = ''
-          mkdir -p /nix/.rw-store/db
-          [ -L /nix/var/nix/db ] || rm -rf /nix/var/nix/db
-          ln -sfn /nix/.rw-store/db /nix/var/nix/db
-          if [[ "$(cat /proc/cmdline)" =~ regInfo=([^ ]*) ]]; then nix-store --load-db < "''${BASH_REMATCH[1]}"; fi
-        '';
+        # The guest's own `ferromancer-nix-db` (guest.nix) puts the Nix database on this volume and loads the closure again, so what the overlay
+        # holds is known after a restart.
       };
     };
 
