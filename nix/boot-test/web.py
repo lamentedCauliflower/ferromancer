@@ -406,3 +406,25 @@ assert sql("select count(*) from runs where repo = 'ferro/cx'") == "2"
 assert said("cx", 1, "dev") == [started(cid, "stop me"), cancelled(cid), started(cid2, "stop me"), cancelled(cid2)]
 ferro.succeed(boss("/repos/ferro/cx/issues/1", '{"state":"closed"}', "PATCH") + " | grep -q 201")
 ferro.succeed("rm /run/hold")
+
+# The Escalation count (ticket 45): the open issues and pull requests assigned to the Operator, counted by Gitea's own search as the Operator
+# (one request per type, not one per repo), for the UI's header. Nothing is assigned to them yet, so the count starts empty.
+escalations = lambda: json.loads(ferro.succeed(f"curl -sf -b /tmp/op2 {ui}/api/escalations"))
+assert code("/tmp/anon", ui + "/api/escalations").startswith("401")
+before = escalations()
+assert before == {"issues": 0, "pulls": 0}, before
+ferro.succeed(boss("/orgs/ferro/repos", '{"name":"esc","auto_init":true,"default_branch":"main"}') + " | grep -q 201")
+ferro.succeed(boss("/repos/ferro/esc/issues", '{"title":"an Issue for the Operator"}') + " | grep -q 201")
+ferro.succeed(boss("/repos/ferro/esc/contents/f.txt", '{"content":"aGk=","message":"f","new_branch":"feat"}', "PUT") + " | grep -q 201")
+ferro.succeed(boss("/repos/ferro/esc/pulls", '{"head":"feat","base":"main","title":"a pull request for the Operator"}') + " | grep -q 201")
+assert escalations() == before, "assigned to nobody: neither item is an Escalation"
+# The item and the pull request (#2), each assigned to the Operator alone. Gitea's issue indexer fills in behind the writes, so the count is waited for.
+counted = lambda want: ferro.wait_until_succeeds(f"curl -sf -b /tmp/op2 {ui}/api/escalations | grep -qx '{json.dumps(want, separators=(',', ':'))}'")
+for n in (1, 2):
+    ferro.succeed(boss(f"/repos/ferro/esc/issues/{n}", '{"assignees":["op"]}', "PATCH") + " | grep -q 201")
+counted({"issues": 1, "pulls": 1})
+assert escalations() == {"issues": 1, "pulls": 1}  # one issue and one pull request: two items
+# Closing one leaves one: only open items count.
+ferro.succeed(boss("/repos/ferro/esc/issues/1", '{"state":"closed"}', "PATCH") + " | grep -q 201")
+counted({"issues": 0, "pulls": 1})
+assert escalations() == {"issues": 0, "pulls": 1}

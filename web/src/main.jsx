@@ -429,6 +429,21 @@ function SignedOut() {
   );
 }
 
+// Escalations (ticket 45): how many open items are assigned to the Operator, counted by the API as it. The items themselves are listed in
+// Gitea, so each figure links to its assigned-to-me view there.
+function Escalations() {
+  const [counts, setCounts] = useState(null);
+  useEffect(() => {
+    fetch("/api/escalations").then((r) => (r.ok ? r.json() : Promise.reject(new Error(`${r.status}`)))).then(setCounts, () => {});
+  }, []);
+  return counts && (
+    <HStack gap={3}>
+      <Link href="/gitea/issues?type=assigned&state=open">Escalated issues: {counts.issues}</Link>
+      <Link href="/gitea/pulls?type=assigned&state=open">Escalated pull requests: {counts.pulls}</Link>
+    </HStack>
+  );
+}
+
 function App() {
   const path = useRoute();
   const [out, setOut] = useState(false);
@@ -443,7 +458,7 @@ function App() {
       ) : (
         <>
           <HStack padding={4} justify="between">
-            <HStack gap={4}><Nav to="/">Runs</Nav><Nav to="/agents">Agents</Nav><Nav to="/chat">Chat</Nav></HStack>
+            <HStack gap={4}><Nav to="/">Runs</Nav><Nav to="/agents">Agents</Nav><Nav to="/chat">Chat</Nav><Escalations /></HStack>
             <Button label="Sign out" onClick={signOut} />
           </HStack>
           {run ? <RunDetail id={run[1]} /> : chat ? <Conversation key={chat[1]} id={chat[1]} /> : /^\/chat\/?$/.test(path) ? <ChatStart /> : agent ? <AgentDetail name={decodeURIComponent(agent[1])} /> : /^\/agents\/?$/.test(path) ? <AgentList /> : <RunList />}

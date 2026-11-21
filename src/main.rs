@@ -1,6 +1,7 @@
 mod agents;
 mod auth;
 mod conversations;
+mod escalations;
 mod hooks;
 mod memory;
 mod provision;
@@ -65,6 +66,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         }
     });
     let cancel = Router::new().route("/api/runs/{id}/cancel", post(runs::cancel)).with_state((pool.clone(), supervisor.clone()));
+    let escalations = escalations::router(cfg.clone());
     let hooks = hooks::router(std::env::var("FERRO_WEBHOOK_SECRET_FILE").unwrap_or_else(|_| "/state/ferromancer-oauth/webhook-secret".into()), wake.clone(), cfg.clone());
     tokio::spawn(async move {
         let every = std::time::Duration::from_secs(std::env::var("FERRO_SWEEP_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(60));
@@ -111,6 +113,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .with_state(api_pool)
         .merge(chats)
         .merge(agents)
+        .merge(escalations)
         .merge(cancel)
         .merge(detail)
         .layer(from_fn_with_state(login.clone(), auth::require))

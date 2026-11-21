@@ -4,6 +4,7 @@
 // and the page then shows the state the API now reports); a finished Run has no button.
 // The Agent page (ticket 44): an unpaused Agent has no Unpause button; a paused one has it, declining the confirmation posts nothing, and confirming POSTs to
 // the Agent's unpause URL and the page then shows it unpaused, with the last unpause (who, when).
+// The header's Escalation count (ticket 45): the figures render and each links to its assigned-to-me view in Gitea.
 const http = require("http"), fs = require("fs"), os = require("os"), path = require("path"), assert = require("assert"), { spawn } = require("child_process");
 const [chromium, dist] = process.argv.slice(2);
 const q = (id, kind, title, options = [], answer = null) => ({ type: "question", id, kind, title, options, answer });
@@ -25,6 +26,7 @@ const server = http.createServer((req, res) => {
   req.on("end", () => {
     const [, , , , , qid] = req.url.split("/");
     if (req.url === "/api/conversations/1/questions") return res.end(JSON.stringify([{ run: 7, ...items[0], answer: undefined }]));
+    if (req.url === "/api/escalations") return res.end(JSON.stringify({ issues: 2, pulls: 1 }));
     if (req.url === "/api/runs/7/events") {
       res.writeHead(200, { "content-type": "text/event-stream" });
       return items.forEach((item, index) => res.write(`event: item\nid: ${index + 1}\ndata: ${JSON.stringify({ index, item })}\n\n`)); // left open, like a live Run
@@ -92,6 +94,11 @@ server.listen(0, "127.0.0.1", async () => {
   await cdp("Page.enable", {});
   await cdp("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/chat/1` });
   for (const t of ["Which colour?", "Sure?", "Your name?", "Already done?", "Skip this?"]) await text(t);
+  // The header's Escalation count (ticket 45): the open items assigned to the Operator, each figure linking to its assigned-to-me view in Gitea.
+  const href = async (t) => ev(`(() => { const a = [...document.querySelectorAll("a")].find(a => a.textContent.trim() === ${JSON.stringify(t)}); return a?.getAttribute("href") ?? null; })()`);
+  await until(`[...document.querySelectorAll("a")].some(a => a.textContent.trim() === "Escalated issues: 2")`, "the Escalation count");
+  assert.strictEqual(await href("Escalated issues: 2"), "/gitea/issues?type=assigned&state=open");
+  assert.strictEqual(await href("Escalated pull requests: 1"), "/gitea/pulls?type=assigned&state=open");
   // A question the stream says is answered is read-only: no buttons, the answer shown.
   assert.strictEqual(await ev(`(() => { let e = [...document.querySelectorAll("*")].find(x => !x.children.length && x.textContent === "Already done?"); return e.parentElement.innerText + "|" + e.parentElement.querySelectorAll("button").length })()`), "Already done?\nAnswer: No|0");
 
