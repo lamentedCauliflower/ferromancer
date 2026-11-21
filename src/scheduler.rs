@@ -24,8 +24,8 @@ pub async fn sweep(cfg: &Config, db: &PgPool, supervisor: &Arc<Supervisor>, ui: 
     // would be judged on Gitea as it was before the Run's changes, with no Claim to stop a second Run on the item. A Claim that is released after the snapshot
     // only holds its item back for one more sweep.
     let claims: HashSet<(String, i64)> = sqlx::query_as("select repo, issue from claims").fetch_all(db).await?.into_iter().collect();
-    let marks: HashMap<(String, i64, String), i64> = sqlx::query_as("select repo, issue, agent, seen from progress_marks")
-        .fetch_all(db).await?.into_iter().map(|(repo, issue, agent, seen)| ((repo, issue, agent), seen)).collect();
+    let marks: runnable::Marks = sqlx::query_as("select repo, issue, agent, seen, edited from progress_marks")
+        .fetch_all(db).await?.into_iter().map(|(repo, issue, agent, seen, edited)| ((repo, issue, agent), (seen, edited))).collect();
     let (runs, unavailable) = (past_runs(db).await?, unavailable(db).await?);
     let (issues, pulls) = snapshot(&g, cfg, db).await?;
     for (repo, number) in runnable::escalations(&issues, &pulls, |a| cfg.has_agent(a)) {
@@ -103,8 +103,8 @@ pub async fn mark_progress(cfg: &Config, db: &PgPool, repo: &str, number: i64, a
     // Whether it is Runnable at all is the question here, not whether its requests have settled yet.
     let runnable = runnable::runnable(&issues, &pulls, |a| cfg.has_agent(a), |a| cfg.has_reviewer(a), &runs, &HashMap::new(), &HashSet::new(), &unavailable, i64::MAX, &HashMap::new(), |_| None);
     if let Some(r) = runnable.iter().find(|r| r.number == number && r.agent == agent) {
-        sqlx::query("insert into progress_marks (agent, repo, issue, seen) values ($1, $2, $3, $4) on conflict (agent, repo, issue) do update set seen = $4")
-            .bind(agent).bind(repo).bind(number).bind(r.seen).execute(db).await?;
+        sqlx::query("insert into progress_marks (agent, repo, issue, seen, edited) values ($1, $2, $3, $4, $5) on conflict (agent, repo, issue) do update set seen = $4, edited = $5")
+            .bind(agent).bind(repo).bind(number).bind(r.seen).bind(&r.edited).execute(db).await?;
     }
     Ok(())
 }
@@ -116,6 +116,13 @@ pub async fn mark_progress(cfg: &Config, db: &PgPool, repo: &str, number: i64, a
 /// A merge closes the issue whatever branch the pull request targets (the `sweep` check merges one into a non-default branch to keep it so), so the base branch does not matter here.
 fn closing_pulls(timeline: &[Value]) -> usize {
     timeline.iter().filter(|c| c["type"] == "pull_ref" && c["ref_action"] == "closes" && (c["ref_issue"]["state"] == "open" || c["ref_issue"]["pull_request"]["merged"] == true)).count()
+}
+
+/// Whether the timeline's newest `close` or `reopen` event is a close: the item is closed, whatever the listing it came from said. A close that lands between a sweep's
+/// listing and its timeline read leaves the item open in the one and closed in the other, and the closer's event would read as a change and start a Run on a closed item.
+fn closed(timeline: &[Value]) -> bool {
+    let status = |c: &&Value| matches!(c["type"].as_str(), Some("close" | "reopen"));
+    timeline.iter().filter(status).max_by_key(|c| c["id"].as_i64()).is_some_and(|c| c["type"] == "close")
 }
 
 /// When the Operator last assigned someone to the item (`Pull::operator_assigned`): the newest timeline `assignees` event by them that adds an assignee,
@@ -139,6 +146,15 @@ async fn epoch(db: &PgPool, at: &str) -> Result<i64> {
 /// it comments on items only through the Agent's own token, which never counts for that Agent.
 fn events(timeline: &[Value]) -> Vec<(i64, String)> {
     timeline.iter().filter_map(|c| Some((c["id"].as_i64()?, c["user"]["login"].as_str().unwrap_or_default().to_string()))).collect()
+}
+
+/// Edits that add no timeline event (`Issue::edits`) of `item` (its listing entry) with its `timeline`: the item's own `updated_at` with no editor, which a body edit
+/// moves (as do events, which the mark's `seen` covers anyway), and each comment edited since it was posted, with its poster. Costs no request: the timeline is read already.
+/// A comment edit moves the comment's `updated_at` alone, not the item's. Only the poster, or an admin, edits a comment, so an admin's edit of an Agent's comment reads as the Agent's.
+fn edits(item: &Value, timeline: &[Value]) -> Vec<(String, String)> {
+    let stamp = |c: &Value| c["updated_at"].as_str().unwrap_or_default().to_string();
+    let edited = timeline.iter().filter(|c| c["type"] == "comment" && c["updated_at"] != c["created_at"]);
+    std::iter::once((stamp(item), String::new())).chain(edited.map(|c| (stamp(c), c["user"]["login"].as_str().unwrap_or_default().to_string()))).collect()
 }
 
 /// Every open issue and pull request of the org's repos. Blockers and closing pull requests are fetched only for issues that could be Runnable.
@@ -168,13 +184,15 @@ async fn repo_snapshot(g: &Gitea, cfg: &Config, db: &PgPool, repo: &str, no_pull
     for i in pages(g, &format!("/repos/{repo}/issues?state=open&type=issues&")).await? {
         let number = i["number"].as_i64().ok_or("issue without number")?;
         let assignees: Vec<String> = i["assignees"].as_array().into_iter().flatten().filter_map(|a| Some(a["login"].as_str()?.to_string())).collect();
-        let (open_blockers, closing_pulls, events) = match assignees.as_slice() {
+        let mut open = i["state"] == "open";
+        let (open_blockers, closing_pulls, events, edits) = match assignees.as_slice() {
             [agent] if cfg.has_agent(agent) => {
                 let blockers = pages(g, &format!("/repos/{repo}/issues/{number}/dependencies?")).await?.iter().filter(|b| b["state"] == "open").count();
                 let timeline = pages(g, &format!("/repos/{repo}/issues/{number}/timeline?")).await?;
-                (blockers, closing_pulls(&timeline), events(&timeline))
+                open &= !closed(&timeline);
+                (blockers, closing_pulls(&timeline), events(&timeline), edits(&i, &timeline))
             }
-            _ => (0, 0, vec![]),
+            _ => (0, 0, vec![], vec![]),
         };
         issues.push(Issue {
             repo: repo.into(),
@@ -182,11 +200,12 @@ async fn repo_snapshot(g: &Gitea, cfg: &Config, db: &PgPool, repo: &str, no_pull
             title: i["title"].as_str().unwrap_or_default().into(),
             url: i["html_url"].as_str().unwrap_or_default().into(),
             created: i["created_at"].as_str().unwrap_or_default().into(),
-            open: i["state"] == "open",
+            open,
             assignees,
             open_blockers,
             closing_pulls,
             events,
+            edits,
         });
     }
     for p in if no_pulls { vec![] } else { pages(g, &format!("/repos/{repo}/pulls?state=open&")).await? } {
@@ -197,11 +216,11 @@ async fn repo_snapshot(g: &Gitea, cfg: &Config, db: &PgPool, repo: &str, no_pull
         // so the position of a reviewer's latest review (the request, while pending) is the request order.
         let mut latest: HashMap<&str, (usize, &str)> = HashMap::new();
         let assignees: Vec<String> = p["assignees"].as_array().into_iter().flatten().filter_map(|a| Some(a["login"].as_str()?.to_string())).collect();
-        let (reviews, events, reworks, last_request) = if requested.is_empty() && !matches!(assignees.as_slice(), [a] if cfg.has_agent(a)) { (vec![], vec![], 0, 0) } else {
+        let (reviews, events, edits, reworks, last_request) = if requested.is_empty() && !matches!(assignees.as_slice(), [a] if cfg.has_agent(a)) { (vec![], vec![], vec![], 0, 0) } else {
             let timeline = pages(g, &format!("/repos/{repo}/issues/{number}/timeline?")).await?;
             let assigned = match operator_assigned(&timeline, &g.operator) { Some(at) => epoch(db, at).await?, None => 0 };
             let requested_at = match last_request(&timeline) { Some(at) => epoch(db, at).await?, None => 0 };
-            (pages(g, &format!("/repos/{repo}/pulls/{number}/reviews?")).await?, events(&timeline), reworks(db, repo, number, assigned).await?, requested_at)
+            (pages(g, &format!("/repos/{repo}/pulls/{number}/reviews?")).await?, events(&timeline), edits(&p, &timeline), reworks(db, repo, number, assigned).await?, requested_at)
         };
         for (at, r) in reviews.iter().enumerate().filter(|(_, r)| r["dismissed"] != true) {
             if let (Some(user), Some(state @ ("APPROVED" | "REQUEST_CHANGES" | "REQUEST_REVIEW"))) = (r["user"]["login"].as_str(), r["state"].as_str()) {
@@ -229,6 +248,7 @@ async fn repo_snapshot(g: &Gitea, cfg: &Config, db: &PgPool, repo: &str, no_pull
             branch: p["head"]["ref"].as_str().unwrap_or_default().into(),
             changes_requested,
             events,
+            edits,
             last_request,
             reworks,
         });
@@ -463,6 +483,15 @@ mod tests {
         ];
         assert_eq!(agent_words(&timeline, "dev"), ["t5", "t6"], "not Ferromancer's comments, another user's or other events");
         assert!(agent_words(&timeline[..4], "dev").is_empty());
+    }
+
+    #[test]
+    fn closed_by_the_newest_close_or_reopen() {
+        let ev = |id: i64, ty: &str| json!({ "id": id, "type": ty });
+        assert!(closed(&[ev(1, "comment"), ev(2, "close")]));
+        assert!(!closed(&[ev(3, "reopen"), ev(2, "close")]), "by id, not by position");
+        assert!(closed(&[ev(2, "reopen"), ev(3, "close")]));
+        assert!(!closed(&[ev(1, "comment")]));
     }
 
     #[test]

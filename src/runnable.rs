@@ -17,6 +17,9 @@ pub struct Issue {
     pub closing_pulls: usize,
     /// Timeline events as (id, actor), only read for an issue with one Agent assignee. Ids grow with time, so they order events finer than a second.
     pub events: Vec<(i64, String)>,
+    /// Edits that add no timeline event, as (Gitea timestamp, editor), read with `events`: an edited comment's `updated_at` with its poster (only the poster edits it,
+    /// short of an admin), and the item's own `updated_at` with an empty editor, as Gitea records no one for a body edit (its content history is session-only, not in the API).
+    pub edits: Vec<(String, String)>,
 }
 
 /// An open pull request. Gitea numbers it in the same space as issues, so a Claim on it is keyed like an issue's.
@@ -38,6 +41,8 @@ pub struct Pull {
     pub changes_requested: Option<i64>,
     /// Timeline events as (id, actor), read only when the pull request can have a review or Rework trigger.
     pub events: Vec<(i64, String)>,
+    /// As `Issue::edits`, read with `events`.
+    pub edits: Vec<(String, String)>,
     /// When the newest review request (or withdrawal of one) on it happened, seconds since the epoch, 0 if never, read with `events`.
     pub last_request: i64,
     /// Rework cycles used since the Operator last assigned someone to it (Ferro's own Escalation counts): its Rework Runs that started after that, whichever Agent,
@@ -79,6 +84,8 @@ pub struct Runnable<'a> {
     pub branch: &'a str,
     /// The newest event id on its timeline, which is what a progress mark for this Run records.
     pub seen: i64,
+    /// The newest edit stamp (`Issue::edits`), recorded with `seen`; empty when none was read.
+    pub edited: String,
 }
 
 /// Whether a Run that ended in `state` leaves a progress mark. Only `interrupted` (Ferro restarted under it, ticket 35) does not: it was cut short,
@@ -127,10 +134,22 @@ fn seen(events: &[(i64, String)]) -> i64 {
     events.iter().map(|e| e.0).max().unwrap_or(0)
 }
 
+fn edited(edits: &[(String, String)]) -> String {
+    edits.iter().map(|e| e.0.clone()).max().unwrap_or_default()
+}
+
+/// A progress mark: the newest event id seen and the newest edit stamp (empty for a mark from before edits were tracked, which then ignores them).
+pub type Marks = HashMap<(String, i64, String), (i64, String)>;
+
 /// The no-progress rule: with a mark (`marks`: (repo, number, Agent) to the newest event id seen when the Agent's last Run ended with the item still Runnable),
-/// the item waits for an event after it by someone other than the Agent. The Agent's own comments, labels and pushes never count.
-fn changed_by_others(marks: &HashMap<(String, i64, String), i64>, repo: &str, number: i64, agent: &str, events: &[(i64, String)]) -> bool {
-    marks.get(&(repo.to_string(), number, agent.to_string())).is_none_or(|&mark| events.iter().any(|(id, by)| *id > mark && by != agent))
+/// the item waits for an event after it by someone other than the Agent, or an edit (`Issue::edits`) stamped after the mark's by someone other than the Agent
+/// (an unknown editor, a body edit, counts as someone else: the Agent is asleep on the item, and its own edits during a Run are in the mark).
+/// The Agent's own comments, labels, pushes and comment edits never count.
+/// ponytail: stamps compare as strings, right while Gitea prints one time zone; a DST change in a non-UTC zone can miss or add one wake.
+fn changed_by_others(marks: &Marks, repo: &str, number: i64, agent: &str, events: &[(i64, String)], edits: &[(String, String)]) -> bool {
+    marks.get(&(repo.to_string(), number, agent.to_string())).is_none_or(|(mark, stamp)| {
+        events.iter().any(|(id, by)| id > mark && by != agent) || !stamp.is_empty() && edits.iter().any(|(at, by)| at > stamp && by != agent)
+    })
 }
 
 /// An open issue with exactly one assignee who is an available (healthy, unpaused) Agent, no open blockers, no open closing pull request and no Claim; an open, non-draft
@@ -148,7 +167,7 @@ pub fn runnable<'a>(
     is_agent: impl Fn(&str) -> bool,
     is_reviewer: impl Fn(&str) -> bool,
     runs: &[PastRun],
-    marks: &HashMap<(String, i64, String), i64>,
+    marks: &Marks,
     claims: &HashSet<(String, i64)>,
     unavailable: &HashSet<String>,
     now: i64,
@@ -160,8 +179,8 @@ pub fn runnable<'a>(
     let mut out: Vec<(&str, Runnable)> = vec![];
     for i in issues.iter().filter(|i| i.open && i.open_blockers == 0 && i.closing_pulls == 0 && free(&i.repo, i.number)) {
         if let [agent] = i.assignees.as_slice() {
-            if is_agent(agent) && !unavailable.contains(agent) && changed_by_others(marks, &i.repo, i.number, agent, &i.events) {
-                out.push((&i.created, Runnable { repo: &i.repo, number: i.number, title: &i.title, url: &i.url, agent, trigger: "issue", later: 0, branch: "", seen: seen(&i.events) }));
+            if is_agent(agent) && !unavailable.contains(agent) && changed_by_others(marks, &i.repo, i.number, agent, &i.events, &i.edits) {
+                out.push((&i.created, Runnable { repo: &i.repo, number: i.number, title: &i.title, url: &i.url, agent, trigger: "issue", later: 0, branch: "", seen: seen(&i.events), edited: edited(&i.edits) }));
             }
         }
     }
@@ -170,8 +189,8 @@ pub fn runnable<'a>(
         if due.is_some() && p.reworks >= REWORK_CAP {
             continue;
         }
-        if let Some(agent) = due.filter(|a| !unavailable.contains(*a) && changed_by_others(marks, &p.repo, p.number, a, &p.events)) {
-            out.push((&p.created, Runnable { repo: &p.repo, number: p.number, title: &p.title, url: &p.url, agent, trigger: "rework", later: 0, branch: &p.branch, seen: seen(&p.events) }));
+        if let Some(agent) = due.filter(|a| !unavailable.contains(*a) && changed_by_others(marks, &p.repo, p.number, a, &p.events, &p.edits)) {
+            out.push((&p.created, Runnable { repo: &p.repo, number: p.number, title: &p.title, url: &p.url, agent, trigger: "rework", later: 0, branch: &p.branch, seen: seen(&p.events), edited: edited(&p.edits) }));
             continue;
         }
         if now - p.last_request < REQUESTS_SETTLE {
@@ -179,8 +198,8 @@ pub fn runnable<'a>(
         }
         let mut agents = p.reviewers.iter().filter(|a| is_reviewer(a));
         // Series: an unavailable first reviewer holds the later ones back too.
-        if let Some(agent) = agents.next().filter(|a| !unavailable.contains(*a) && changed_by_others(marks, &p.repo, p.number, a, &p.events)) {
-            out.push((&p.created, Runnable { repo: &p.repo, number: p.number, title: &p.title, url: &p.url, agent, trigger: "review", later: agents.count(), branch: &p.branch, seen: seen(&p.events) }));
+        if let Some(agent) = agents.next().filter(|a| !unavailable.contains(*a) && changed_by_others(marks, &p.repo, p.number, a, &p.events, &p.edits)) {
+            out.push((&p.created, Runnable { repo: &p.repo, number: p.number, title: &p.title, url: &p.url, agent, trigger: "review", later: agents.count(), branch: &p.branch, seen: seen(&p.events), edited: edited(&p.edits) }));
         }
     }
     // Oldest item first (spec: by the item's creation, not by when it became Runnable), ties by repo and number so the order never depends on Gitea's listing.
@@ -203,11 +222,11 @@ mod tests {
     const NOW: i64 = 1_000;
 
     fn issue(number: i64) -> Issue {
-        Issue { repo: "o/r".into(), number, title: "t".into(), url: "u".into(), created: format!("2026-01-0{number}T00:00:00Z"), open: true, assignees: vec!["dev".into()], open_blockers: 0, closing_pulls: 0, events: vec![] }
+        Issue { repo: "o/r".into(), number, title: "t".into(), url: "u".into(), created: format!("2026-01-0{number}T00:00:00Z"), open: true, assignees: vec!["dev".into()], open_blockers: 0, closing_pulls: 0, events: vec![], edits: vec![] }
     }
 
     fn pull(number: i64) -> Pull {
-        Pull { repo: "o/r".into(), number, title: "t".into(), url: "u".into(), created: format!("2026-01-0{number}T00:00:00Z"), draft: false, reviewers: vec!["rev".into()], assignees: vec![], branch: "feat".into(), changes_requested: None, events: vec![], last_request: 0, reworks: 0 }
+        Pull { repo: "o/r".into(), number, title: "t".into(), url: "u".into(), created: format!("2026-01-0{number}T00:00:00Z"), draft: false, reviewers: vec!["rev".into()], assignees: vec![], branch: "feat".into(), changes_requested: None, events: vec![], edits: vec![], last_request: 0, reworks: 0 }
     }
 
     fn numbers(issues: &[Issue], claims: &[(&str, i64)]) -> Vec<i64> {
@@ -404,13 +423,19 @@ mod tests {
         assert_eq!((go(&HashSet::new(), &HashSet::new()), go(&claims, &HashSet::new()), go(&HashSet::new(), &unhealthy)), (1, 0, 0), "free, Claimed, unhealthy");
     }
 
-    /// (number, newest event seen) of what may start for issue 1 (agent `dev`) and pull request 2 (reviewer `rev`), both with `events` and a mark at `mark`.
-    fn marked(mark: Option<i64>, events: &[(i64, &str)]) -> Vec<(i64, i64)> {
+    /// (number, newest event seen) of what may start for issue 1 (agent `dev`) and pull request 2 (reviewer `rev`), both with `events` and `edits`, and a mark at `mark`
+    /// (newest event id, newest edit stamp).
+    fn marked_edits(mark: Option<(i64, &str)>, events: &[(i64, &str)], edits: &[(&str, &str)]) -> Vec<(i64, i64)> {
         let events: Vec<_> = events.iter().map(|(id, by)| (*id, by.to_string())).collect();
+        let edits: Vec<_> = edits.iter().map(|(at, by)| (at.to_string(), by.to_string())).collect();
         let (mut i, mut p) = (issue(1), pull(2));
-        (i.events, p.events) = (events.clone(), events);
-        let marks = mark.into_iter().flat_map(|m| [(("o/r".to_string(), 1, "dev".to_string()), m), (("o/r".to_string(), 2, "rev".to_string()), m)]).collect();
+        (i.events, p.events, i.edits, p.edits) = (events.clone(), events, edits.clone(), edits);
+        let marks = mark.into_iter().flat_map(|(m, at)| [(("o/r".to_string(), 1, "dev".to_string()), (m, at.to_string())), (("o/r".to_string(), 2, "rev".to_string()), (m, at.to_string()))]).collect();
         runnable(&[i], &[p], |_| true, |a| a == "rev", &[], &marks, &HashSet::new(), &HashSet::new(), NOW, &HashMap::new(), |_| None).iter().map(|r| (r.number, r.seen)).collect()
+    }
+
+    fn marked(mark: Option<i64>, events: &[(i64, &str)]) -> Vec<(i64, i64)> {
+        marked_edits(mark.map(|m| (m, "")), events, &[])
     }
 
     #[test]
@@ -422,6 +447,32 @@ mod tests {
         assert_eq!(marked(Some(5), &[(5, "dev"), (6, "dev")]), [(2, 6)], "changed only by dev: not Runnable for dev, but it is a change by someone else to rev");
         assert_eq!(marked(Some(5), &[(5, "dev"), (6, "rev")]), [(1, 6)], "changed only by rev: not Runnable for rev, but it is a change by someone else to dev");
         assert_eq!(marked(Some(5), &[(5, "dev"), (6, "op")]), [(1, 6), (2, 6)], "the Operator commented since: both are Runnable again");
+    }
+
+    #[test]
+    fn edits_wake_unless_the_agents_own() {
+        let mark = Some((5, "t5"));
+        // Body edits: the item's own `updated_at`, with no known editor.
+        assert_eq!(marked_edits(mark, &[(5, "dev")], &[("t7", "")]), [(1, 5), (2, 5)], "the body was edited after the mark: someone else's, for both");
+        assert!(marked_edits(mark, &[(5, "dev")], &[("t5", "")]).is_empty(), "the body edit is in the mark: the Agent's own, during its Run");
+        assert!(marked_edits(mark, &[(5, "dev")], &[("t3", "")]).is_empty(), "older than the mark");
+        // Comment edits: stamped with the poster.
+        assert_eq!(marked_edits(mark, &[(5, "dev")], &[("t7", "op")]), [(1, 5), (2, 5)], "the Operator edited their comment after the mark");
+        assert_eq!(marked_edits(mark, &[(5, "dev")], &[("t7", "dev")]), [(2, 5)], "dev edited its own comment: no change for dev, one for rev");
+        assert_eq!(marked_edits(mark, &[(5, "dev")], &[("t7", "rev")]), [(1, 5)], "rev edited its own comment: no change for rev, one for dev");
+        assert!(marked_edits(mark, &[(5, "dev")], &[("t4", "op"), ("t5", "op")]).is_empty(), "edits up to the mark were seen");
+        // A mark from before edits were tracked has no stamp: it ignores them, and the next Run records one.
+        assert!(marked_edits(Some((5, "")), &[(5, "dev")], &[("t7", "op")]).is_empty());
+        assert_eq!(marked_edits(None, &[(5, "dev")], &[("t7", "op"), ("t3", "dev")]), [(1, 5), (2, 5)], "no mark: Runnable, and a Run records the newest stamp");
+    }
+
+    #[test]
+    fn a_run_records_the_newest_edit_stamp() {
+        let mut i = issue(1);
+        i.edits = vec![("t3".into(), "".into()), ("t9".into(), "op".into()), ("t4".into(), "dev".into())];
+        let issues = [i];
+        let got = runnable(&issues, &[], |_| true, |_| false, &[], &HashMap::new(), &HashSet::new(), &HashSet::new(), NOW, &HashMap::new(), |_| None);
+        assert_eq!(got[0].edited, "t9");
     }
 
     #[test]

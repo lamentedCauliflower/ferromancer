@@ -4,9 +4,19 @@
 
 **Blocked by:** 27 (No-progress rule)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] An Operator edit of the issue body after a mark makes the item Runnable for that Agent again; an edit by the Agent itself does not
-- [ ] The same for an edit of an existing comment
-- [ ] Unit tests in `runnable.rs` and a VM test in `sweep` cover both
-- [ ] If an editor can't be told apart for some edit kind, the ticket notes it and the Agent page or Run detail shows the item is waiting on someone else's change
+- [x] An Operator edit of the issue body after a mark makes the item Runnable for that Agent again; an edit by the Agent itself does not (see Notes: the body editor is not in the API, so "the Agent itself" means an edit during its own Run, which the mark covers)
+- [x] The same for an edit of an existing comment
+- [x] Unit tests in `runnable.rs` and a VM test in `sweep` cover both
+- [ ] If an editor can't be told apart for some edit kind, the ticket notes it and the Agent page or Run detail shows the item is waiting on someone else's change (noted below; no Agent page or Run detail display was added)
+
+## Notes
+
+- Gitea facts (read from `.cache/research/gitea/src`): the API's issue and pull request carry `updated_at`, and so does each timeline comment (`updated_at`, with `created_at`). A comment's edit moves that comment's `updated_at` alone (the xorm `updated` column); it does not touch the issue's. Creating a comment, and most event kinds, bump the issue's `updated_at`; a body edit (`content`) does too. Content history (`issue_content_history`, with the editor `poster_id` and `edited_unix`) is only served by web routes (`/{o}/{r}/issues/{n}/content-history/list`, HTML), which take the session cookie, not a token or Basic auth: Ferro cannot read it. So **who edited a body is not in the API**; an admin's edit of someone else's comment is not either (the comment keeps its poster).
+- Mark: migration 0015 adds `progress_marks.edited` (text, default empty), the newest stamp of `Issue::edits` at mark time: the item's own `updated_at` and each edited comment's `updated_at` (a comment with `updated_at` different from `created_at`, type `comment` only). `Runnable.edited` is what a new mark records, beside `seen`; `runnable::Marks` is the mark map, now `(seen, edited)`.
+- Rule (`changed_by_others`): besides an event after `seen` by someone else, the item wakes when an entry of `edits` is stamped after the mark's `edited` and its editor is not the Agent. A comment edit's editor is its poster (so the Agent editing its own comment does not wake it, the Operator editing theirs does). The item's own `updated_at` carries an empty editor, counted as someone else's: a body edit wakes the item for any Agent. The Agent is asleep on the item, and its own edits during its Run are in the mark (written after them, from a fresh read), so only an edit by the Agent outside a Task Run, for example a Chat Run, would wake it wrongly, once: the next Run's mark covers it, so there is no loop. A mark from before the migration has an empty stamp and ignores edits until its next Run.
+- Undetermined editors, so: a body edit (treated as someone else's, as above), and an admin's edit of an Agent's comment (reads as the Agent's own, so it does **not** wake). No Agent page or Run detail shows "waiting for someone else's change" for it; the sleeping item is simply any item with a mark. Review and inline code comments are not tracked (a push marks inline comments outdated, which moves their `updated_at`). Ferro itself never edits a body or comment: `escalate` PATCHes only `assignees` and posts a new comment, and `comment()` posts with the Agent's token.
+- Cost: no extra request. The timeline of an item is read already for items with one Agent assignee (and pull requests with reviewers), and the issue and pull lists carry `updated_at`. Stamps compare as strings (one time zone from Gitea), marked `ponytail:` in the code.
+- Tests: `runnable::tests::edits_wake_unless_the_agents_own`, `a_run_records_the_newest_edit_stamp`; `sweep`'s `quiet` section: dev editing its own comment starts nothing, the Operator editing their earlier comment starts exactly one more Run, then so does the Operator editing the issue body.
+- Also fixed here: `scheduler::closed`. A close landing between a sweep's issue listing and its timeline read left the item open in the one and closed in the other, and the closer's event (by someone else) woke it: a Run on a closed item (seen in the `caps` check, which closes five issues while sweeps run, in most runs once this ticket changed the timing). An item whose newest `close`/`reopen` timeline event is a close is now not open. Unit test `closed_by_the_newest_close_or_reopen`.

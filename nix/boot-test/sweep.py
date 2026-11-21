@@ -115,7 +115,8 @@ ferro.succeed(op + "/repos/ferro/bad -X DELETE")
 ferro.succeed(op + "/repos/ferro/nopr -X DELETE")
 
 # The no-progress rule: a fake Pi that only comments on its issue leaves it Runnable, and the Agent is not started on it again however many
-# sweeps go by, since its own comments are no change by someone else. The Operator's comment is, and starts exactly one more Run.
+# sweeps go by, since its own comments are no change by someone else. The Operator's comment is, and starts exactly one more Run. So does an edit by someone else
+# that adds no event (ticket 85): of the issue body, or of the Operator's own earlier comment; the Agent editing its own comment after its Run does not.
 ferro.succeed(boss("/orgs/ferro/repos", '{"name":"quiet","auto_init":true,"default_branch":"main"}', "POST") + " | grep -q 201")
 ferro.succeed(boss("/repos/ferro/quiet/issues", '{"title":"talks only","assignees":["dev"]}', "POST") + " | grep -q 201")
 quiet = "select count(*) from runs where repo = 'ferro/quiet' and issue = 1"
@@ -129,11 +130,27 @@ ferro.wait_until_succeeds(f"test $({psql} \"{quiet} and state = 'succeeded'\") =
 ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from claims') = 0")
 ferro.sleep(7)  # three more: dev commented again, and that is not a change by someone else
 assert ferro.succeed(f"{psql} \"{quiet}\"").strip() == "2"
+comments = lambda: json.loads(ferro.succeed(f"curl -sf -u op:hunter2hunter2 {gitea}/repos/ferro/quiet/issues/1/comments"))
+mine = next(c["id"] for c in comments() if c["body"].startswith("looked at it"))
+theirs = next(c["id"] for c in comments() if c["user"]["login"] == "op")
+ferro.succeed(bot("dev", f"/repos/ferro/quiet/issues/comments/{mine}", '{"body":"looked at it: edited"}') + " -X PATCH | grep -q 200")
+ferro.sleep(7)  # three sweeps go by: dev edited its own comment, which is no change by someone else
+assert ferro.succeed(f"{psql} \"{quiet}\"").strip() == "2"
+ferro.succeed(op + f"/repos/ferro/quiet/issues/comments/{theirs} -X PATCH -d '{{\"body\":\"try once more\"}}'")
+ferro.wait_until_succeeds(f"test $({psql} \"{quiet} and state = 'succeeded'\") = 3")
+ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from claims') = 0")
+ferro.sleep(7)
+assert ferro.succeed(f"{psql} \"{quiet}\"").strip() == "3"
+ferro.succeed(op + "/repos/ferro/quiet/issues/1 -X PATCH -d '{\"body\":\"talk less, then\"}'")
+ferro.wait_until_succeeds(f"test $({psql} \"{quiet} and state = 'succeeded'\") = 4")
+ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from claims') = 0")
+ferro.sleep(7)  # exactly one more Run each time
+assert ferro.succeed(f"{psql} \"{quiet}\"").strip() == "4"
 ferro.succeed(boss("/repos/ferro/quiet/issues/1", '{"state":"closed"}', "PATCH") + " | grep -q 201")
 
 # Every Run leaves a comment (ticket 29). `quiet`'s Pi commented, so it got none of Ferromancer's: the Run started and its own, per Run. `silent`'s Pi (the default script
 # comments on r2's issue, not its own) leaves none, and gets exactly one, as the Agent, so that it is no change by someone else: one Run however many sweeps go by.
-assert [b.split(":")[0] for b in said("quiet", 1, "dev")] == ["Run started", "looked at it"] * 2, said("quiet", 1, "dev")
+assert [b.split(":")[0] for b in said("quiet", 1, "dev")] == ["Run started", "looked at it"] * 4, said("quiet", 1, "dev")
 ferro.succeed(boss("/orgs/ferro/repos", '{"name":"silent","auto_init":true,"default_branch":"main"}', "POST") + " | grep -q 201")
 ferro.succeed(boss("/repos/ferro/silent/issues", '{"title":"says nothing","assignees":["dev"]}', "POST") + " | grep -q 201")
 ferro.wait_until_succeeds(f"test $({psql} \"select count(*) from runs where repo = 'ferro/silent' and state = 'succeeded'\") = 1")
