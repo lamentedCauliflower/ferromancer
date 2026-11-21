@@ -26,6 +26,11 @@ nix run .#dev-vm -- --dir ~/ferro-dev/state --secrets ~/ferro-dev/secrets
 - The terminal is the guest's serial console, already logged in as root, for `findmnt /state/workspaces` or `journalctl -b`.
 - Ctrl-C stops the VM and virtiofsd.
 
+`nix run .#e2e-host` boots that same dev Ferro and checks it from the host: the backend at `/`, Gitea at `/gitea/`, and a
+clone and push through the forwarded port as the Operator (`op`), which also proves the secrets share reached the guest;
+then it restarts the VM on the same directory and checks the clone is still there. It makes its own throwaway state and
+secrets directories and needs `/dev/kvm`.
+
 ### Bring your own Agents and providers
 
 `nix run .#dev-vm` boots no Agents and only the `anthropic` provider. To boot your own, declare them in a Nix file outside this

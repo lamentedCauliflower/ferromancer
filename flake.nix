@@ -49,6 +49,16 @@
           share = lib.findFirst (s: s.tag == "secrets") (throw "the dev Ferro has no secrets share") guest.microvm.shares;
         };
       devVm = devVmFor { };
+      # The host-to-Ferro end-to-end test (ticket 64): boots that dev VM and checks it from the host, by a script.
+      e2eHost = pkgs.writeShellApplication {
+        name = "ferromancer-e2e-host";
+        runtimeInputs = [ pkgs.curl pkgs.git pkgs.jq ];
+        text = ''
+          devVm=${lib.getExe devVm}
+          shutdown=${lib.getExe' (devHost { }).config.microvm.vms.ferro.config.config.microvm.declaredRunner "microvm-shutdown"}
+          ${builtins.readFile ./nix/e2e-host.sh}
+        '';
+      };
       # Messages of the failed assertions of a host with `extra` config on top (and at least the required options).
       failures = extra: lib.concatStringsSep "\n"
         (map (a: a.message) (lib.filter (a: !a.assertion) (hostWith extra).config.assertions));
@@ -67,11 +77,19 @@
       packages.${system} = {
         default = pkgs.callPackage ./nix/package.nix { };
         dev-vm = devVm;
+        e2e-host = e2eHost;
       };
-      apps.${system}.dev-vm = {
-        type = "app";
-        program = lib.getExe devVm;
-        meta.description = "Boot a Ferro as an ordinary user (needs /dev/kvm)";
+      apps.${system} = {
+        dev-vm = {
+          type = "app";
+          program = lib.getExe devVm;
+          meta.description = "Boot a Ferro as an ordinary user (needs /dev/kvm)";
+        };
+        e2e-host = {
+          type = "app";
+          program = lib.getExe e2eHost;
+          meta.description = "Boot a Ferro with the dev VM and check it from the host (needs /dev/kvm)";
+        };
       };
 
       # boot, runs, sweep, caps, webhook, review, rework-cap, web, chat, chat-questions, flow, containers, workspaces, nix and recovery: the VM test, split into themed checks (nix/boot-test.nix).
