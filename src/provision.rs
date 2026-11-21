@@ -115,14 +115,28 @@ pub fn gitea(cfg: &Config) -> Result<Gitea> {
     })
 }
 
-/// The branch protection rule of an org repo: the standard one on `main`, or, for the Config Mirror, one on every branch that only the Operator may push to.
-fn rule(cfg: &Config, repo: &str) -> Value {
+/// The branch protection rules of an org repo. The Config Mirror has one on every branch that only the Operator may push to. Any other repo has the
+/// standard one on `main` and one on every other branch (`**`) that keeps the reviewers off every pull request branch (ticket 92): a reviewer needs
+/// `repo.code: write` to merge, because Gitea's merge is the doer's push to the base branch, so no unit permission can stop its pushes, but a push
+/// whitelist can. It names the Operator and the Roles that write code; a Rework may still force-push. A merge into a branch other than `main` is
+/// unchanged (the rule has no merge whitelist or required approvals), and no branch can be deleted.
+/// Gitea takes the first matching rule by `priority`, and a new rule gets the highest so far, so both are set: a `main` rule deleted and recreated
+/// would otherwise rank after `**` and lose its merge whitelist. A glob rule is not sent a `branch_name`: Gitea answers it empty, which reads as drift.
+fn rules(cfg: &Config, repo: &str) -> Vec<Value> {
     if repo == mirror_repo(cfg) {
-        return json!({ "branch_name": "**", "rule_name": "**", "enable_push": true, "enable_push_whitelist": true,
-            "push_whitelist_usernames": [cfg.operator], "push_whitelist_teams": [], "enable_merge_whitelist": false });
+        return vec![json!({ "rule_name": "**", "enable_push": true, "enable_push_whitelist": true,
+            "push_whitelist_usernames": [cfg.operator], "push_whitelist_teams": [], "enable_merge_whitelist": false })];
     }
+    // In the order Gitea answers a rule's teams (by name), so `differs` finds nothing to write.
+    let writers = [team_name("implementer"), team_name("owner")];
+    vec![main_rule(), json!({ "rule_name": "**", "priority": 2, "enable_push": true, "enable_push_whitelist": true,
+        "push_whitelist_usernames": [cfg.operator], "push_whitelist_teams": writers, "enable_force_push": true, "enable_force_push_allowlist": true,
+        "force_push_allowlist_usernames": [cfg.operator], "force_push_allowlist_teams": writers, "enable_merge_whitelist": false })]
+}
+
+fn main_rule() -> Value {
     let reviewers = team_name("reviewer");
-    json!({ "branch_name": "main", "rule_name": "main", "enable_push": false, "enable_push_whitelist": false,
+    json!({ "branch_name": "main", "rule_name": "main", "priority": 1, "enable_push": false, "enable_push_whitelist": false,
         "push_whitelist_usernames": [], "push_whitelist_teams": [],
         "enable_merge_whitelist": true, "merge_whitelist_usernames": [], "merge_whitelist_teams": [reviewers],
         "required_approvals": 1, "block_on_official_review_requests": true, "enable_approvals_whitelist": true, "approvals_whitelist_username": [], "approvals_whitelist_teams": [reviewers],
@@ -133,7 +147,7 @@ fn rule(cfg: &Config, repo: &str) -> Value {
 /// access is stripped (Gitea makes a repo's creator an admin, who could edit or delete its protection). Every `main`
 /// rule is then reset (or recreated) to: no direct push, one approval from the reviewer team and no reviewer still
 /// requested (so reviewers in series all review), only the reviewer team
-/// merges, no admin override, no file patterns that bypass it. The Config Mirror gets its own rule (`rule`). A repo that fails is logged and skipped; only the org listing failing fails the sweep.
+/// merges, no admin override, no file patterns that bypass it. The Config Mirror gets its own rule, and the other repos a second one on every other branch (`rules`). A repo that fails is logged and skipped; only the org listing failing fails the sweep.
 /// Every repo and org webhook is deleted too (ticket 97, `strip_hooks`).
 /// ponytail: lists every repo each sweep; fine for a LAN-sized Ferro. A repo-created webhook (ticket 31) protects a new repo at once; this pass stays the truth.
 pub async fn protect(cfg: &Config) -> Result<()> {
@@ -147,7 +161,7 @@ pub async fn protect(cfg: &Config) -> Result<()> {
         for r in repos {
             let name = r["full_name"].as_str().ok_or("repo without full_name")?;
             // One repo failing (deleted mid-sweep, archived, a 5xx) must not leave the others unprotected.
-            if let Err(e) = protect_repo(&g, cfg, name, &rule(cfg, name)).await {
+            if let Err(e) = protect_repo(&g, cfg, name).await {
                 eprintln!("protecting {name} failed, skipping it this sweep: {e}");
             }
         }
@@ -157,10 +171,10 @@ pub async fn protect(cfg: &Config) -> Result<()> {
 
 /// One repo, as `protect` does each: for a repo-created delivery (ticket 31).
 pub async fn protect_one(cfg: &Config, name: &str) -> Result<()> {
-    protect_repo(&gitea(cfg)?, cfg, name, &rule(cfg, name)).await
+    protect_repo(&gitea(cfg)?, cfg, name).await
 }
 
-async fn protect_repo(g: &Gitea, cfg: &Config, name: &str, rule: &Value) -> Result<()> {
+async fn protect_repo(g: &Gitea, cfg: &Config, name: &str) -> Result<()> {
     let repo = format!("/repos/{name}");
     for agent in cfg.agents.keys() {
         g.as_operator(Method::DELETE, &format!("{repo}/collaborators/{agent}")).send().await?.error_for_status()?;
@@ -168,10 +182,12 @@ async fn protect_repo(g: &Gitea, cfg: &Config, name: &str, rule: &Value) -> Resu
     // After the stripping above, so the creator cannot add one again.
     strip_hooks(g, &format!("{repo}/hooks")).await?;
     let path = format!("{repo}/branch_protections");
-    let path_rule = format!("{path}/{}", rule["rule_name"].as_str().unwrap_or("main"));
-    let current = g.as_operator(Method::GET, &path_rule).send().await?;
-    let current = if current.status() == StatusCode::NOT_FOUND { None } else { Some(current.error_for_status()?.json().await?) };
-    converge(g, &path, &path_rule, current, rule).await?;
+    for rule in rules(cfg, name) {
+        let path_rule = format!("{path}/{}", rule["rule_name"].as_str().unwrap_or("main"));
+        let current = g.as_operator(Method::GET, &path_rule).send().await?;
+        let current = if current.status() == StatusCode::NOT_FOUND { None } else { Some(current.error_for_status()?.json().await?) };
+        converge(g, &path, &path_rule, current, &rule).await?;
+    }
     // Tag rules are found by pattern, and patched by id.
     let path = format!("{repo}/tag_protections");
     let tags: Vec<Value> = g.as_operator(Method::GET, &path).send().await?.error_for_status()?.json().await?;
@@ -256,7 +272,7 @@ async fn mirror(g: &Gitea, cfg: &Config) -> Result<()> {
         g.as_operator(Method::PATCH, &format!("/repos/{repo}")).json(&want).send().await?.error_for_status()?;
     }
     // Before any Agent could push to a repo that exists only just.
-    protect_repo(g, cfg, &repo, &rule(cfg, &repo)).await?;
+    protect_repo(g, cfg, &repo).await?;
     // path to blob sha, from the tree (an empty repo has no branch yet: nothing there).
     let tree = g.as_operator(Method::GET, &format!("/repos/{repo}/git/trees/{branch}?recursive=true&per_page=1000")).send().await?;
     let have: BTreeMap<String, String> = if tree.status().is_success() {

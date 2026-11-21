@@ -9,8 +9,16 @@
 
 **Blocked by:** 50 (Reviewer skill)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] The decision is recorded in the spec and `GLOSSARY.md` where it touches Review
-- [ ] Branch protection, the code-review skill and the reviewer prompt match it
-- [ ] A VM test shows the chosen rule: (a) the skill pushes nothing; (b) a reviewer's push dismisses earlier approvals and the merge waits for another approval; (c) no change beyond the spec note
+- [x] The decision is recorded in the spec and `GLOSSARY.md` where it touches Review
+- [x] Branch protection, the code-review skill and the reviewer prompt match it
+- [x] A VM test shows the chosen rule: (a) the skill pushes nothing; (b) a reviewer's push dismisses earlier approvals and the merge waits for another approval; (c) no change beyond the spec note
+
+## Notes
+
+- Gitea can enforce it, but not with a unit permission. A reviewer must keep `repo.code: write`: Gitea's merge is a push by the merging user to the base branch, and `preReceiveBranch` starts with `assertCanWriteRef` (`routers/private/hook_pre_receive.go`), which refuses any push, merge pushes included, without code write. A first try with `repo.code: read` made every reviewer merge fail with 409 (pre-receive 403).
+- So the lock is a protected-branch rule on every other branch: `**` (rule name `**`), `enable_push` with a push whitelist of the Operator and the owner and implementer teams, and a force-push allowlist of the same, so a Rework still pushes and force-pushes. A reviewer is not on it, so `CanUserPush` is false and it gets "Not allowed to push to protected branch" on any existing or new branch (step 6a: no pull request id). Its merge push is step 6b (it carries the pull request id), judged by the merge whitelist as before. `main` keeps its own rule because Gitea sorts a plain name before a glob (`ProtectedBranchRules.sort`). `**` and not `*`, because `*` does not cross `/` in a branch name. `src/provision.rs`, `rules`, converged by the same `converge` as `main` (written only on drift). Two traps found by the `boot` check: Gitea takes the first matching rule by `priority` and gives a new rule the highest so far, so a `main` rule deleted and recreated ranked after `**` and lost its merge whitelist (an owner could merge): both rules now carry an explicit `priority` (main 1, `**` 2). And Gitea lists a rule's teams by name and answers a glob rule with an empty `branch_name`, so the team order and a missing `branch_name` keep `differs` quiet (otherwise every sweep rewrote the rule, the 405 window of ticket 71). The Config Mirror's rule no longer sends `branch_name` either.
+- Cost: no branch can be deleted by git or the API while the rule stands (`DeleteBranch` refuses a protected branch); nothing in Ferromancer deletes one, and the Operator removes the rule first. A merge into a base other than `main` is as before (no merge whitelist or required approvals on the rule, so anyone with code write merges). AGit pushes (`refs/for/...`) take a different hook path (`preReceiveFor`) that needs only pull request access, so a reviewer may still open a pull request that way; not tested, and an AGit pull request has no branch of the repository to change.
+- Skill and prompt: the small-fixes step, "Fixes I pushed" and the push allowance are gone; a typo or slip is a requested change. `--match-head-commit` stays, because the author's Rework pushes after a review. Spec story 68, the Repo protector section, `GLOSSARY.md` (Reviewer) and ADR 0002 record it.
+- Tests: `boot` (a reviewer token clones `r1`, its push to the open pull request's branch `b` and to a new branch is refused with "Not allowed to push to protected branch", an implementer's push to a new branch is the control, and the reviewer's merge of the approved pull request still returns 2xx; the existing idle-sweep check shows the `**` rule is not rewritten when it already matches); `review` (rw2: rev2's push to the pull request branch is refused, the pull requests still merge, and `tidy.txt` is not on `main`); `agent-assertions` (the reviewer's skill and prompt hold no push instruction and keep `--match-head-commit`).

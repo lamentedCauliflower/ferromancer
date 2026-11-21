@@ -38,7 +38,7 @@ The Role that breaks a PRD into a plan and blocked tickets and assigns them; can
 The Role that writes code and opens pull requests; cannot merge.
 
 **Reviewer**:
-The Role that reviews and merges pull requests.
+The Role that reviews and merges pull requests. Never pushes: a fix, however small, is a requested change, and the author's Rework makes it.
 
 ### Runs
 

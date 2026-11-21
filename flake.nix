@@ -131,6 +131,9 @@
             ! grep -RniE '\bgh\b|github|\.scratch' ${b.rev}/skills ${b.rev}/APPEND_SYSTEM.md
             grep -qF 'gt pr review' ${b.rev}/skills/code-review/SKILL.md
             grep -qF 'gt pr merge' ${b.rev}/skills/code-review/SKILL.md
+            # A reviewer never pushes (ticket 92): Gitea refuses it (the `review` and `boot` checks), and neither the skill nor the prompt tells it to; a Rework's push after the review is still not merged unseen.
+            ! grep -qiE 'git push|fixes i pushed|push a fix|may push' ${b.rev}/skills/code-review/SKILL.md ${b.rev}/APPEND_SYSTEM.md
+            grep -qF -- '--match-head-commit' ${b.rev}/skills/code-review/SKILL.md
             touch $out
           '';
         # Every `gt` command the built-in skills show exists in the pinned gt, with those flags and JSON fields (ticket 47).

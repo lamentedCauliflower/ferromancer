@@ -142,7 +142,7 @@ The vocabulary used here is defined in GLOSSARY.md. The architectural decisions 
 65. As a planner Agent, I want the PRD issue blocked by all of its tickets and kept assigned to me, so that I am triggered again when every ticket is done.
 66. As a planner Agent, I want to verify a completed PRD and either close it or file follow-up tickets, so that nothing is left half-delivered.
 67. As an implementer Agent, I want to open a pull request that closes my ticket, assign it to myself and request the planned reviewers, so that review begins automatically.
-68. As a reviewer Agent, I want to approve or request changes, push fix commits myself if appropriate, and merge when my approval completes the requirement, so that good work lands quickly.
+68. As a reviewer Agent, I want to approve or request changes, never push (a fix is a requested change that the author's Rework makes), and merge when my approval completes the requirement, so that good work lands quickly.
 69. As an Operator, I want multiple reviewers on a pull request to run one after another, in the order they were requested, so that each review sees the previous one's outcome.
 70. As an Operator, I want a pull request escalated to me after three Rework cycles, so that Agents don't argue indefinitely.
 71. As an Operator, I want merging a pull request to close its ticket and so unblock dependent tickets, so that the factory keeps moving without me.
@@ -242,6 +242,7 @@ The vocabulary used here is defined in GLOSSARY.md. The architectural decisions 
   - Required approvals of 1.
   - Approvals whitelist set to the reviewer team.
   - Admin merge override blocked.
+- It also protects every other branch, with a push whitelist of the Operator and the owner and implementer teams, so a reviewer cannot push to a pull request's branch (it needs code write to merge, so the whitelist is the only lock).
 
 **Gitea client**
 - A thin typed client over the Gitea REST API, covering only the endpoints used.

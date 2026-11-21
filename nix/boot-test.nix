@@ -13,7 +13,7 @@ let
     echo "file=$(cat pr.txt)"
     [ -e pwned ] && echo pwned=yes || echo pwned=no
     # rw2: two reviewers in series (rev2 is asked first) working by the code-review skill's own command blocks, run as they stand in its SKILL.md. rev2 asks for changes until
-    # fix1.txt is there, then pushes a small fix of its own, approves, and tries a merge anyway (Gitea refuses: rev still has to review). rev asks for changes until fix2.txt
+    # fix1.txt is there, then tries to push a small fix of its own (Gitea refuses: a reviewer reads code only), approves, and tries a merge anyway (Gitea refuses: rev still has to review). rev asks for changes until fix2.txt
     # is there, then approves and merges. The request for changes is the skill's approve command with its other flag.
     if [ "$repo" = ferro/rw2 ]; then
       rblk() { awk -v n="$1" '/^```sh$/{b="";f=1;next} /^```$/{if(f&&index(b,n)){printf "%s",b;exit};f=0;next} f{b=b $0 "\n"}' ${./skills/code-review/SKILL.md}; }
@@ -23,7 +23,9 @@ let
       if { [ "$me" = rev2 ] && [ ! -e fix1.txt ]; } || { [ "$me" = rev ] && [ ! -e fix2.txt ]; }; then
         REPO=$repo N=2 bash -ec "$(rblk '--approve' | sed 's/--approve/--request-changes/')" && echo requested-changes
       elif [ "$me" = rev2 ]; then
-        echo tidy > tidy.txt && git add tidy.txt && git commit -qm tidy && cr 'git push origin' && echo pushed
+        # A commit on the reviewed head, pushed without moving HEAD (the merge pins it).
+        tidy=$(git -c user.email=rev2@localhost commit-tree -p HEAD -m tidy 'HEAD^{tree}')
+        git push -q origin "$tidy:refs/heads/feat" 2>/dev/null || echo push-refused
         cr '--approve' && cr 'gt pr merge'
       else
         cr '--approve' && cr 'gt pr merge'

@@ -1,4 +1,4 @@
-# The review flow: the review trigger, reviewers in series, then Rework, also through two reviewers by the skills' own commands, with a reviewer that pushes.
+# The review flow: the review trigger, reviewers in series, then Rework, also through two reviewers by the skills' own commands, with a reviewer whose push to the pull request's branch Gitea refuses.
 # The sweep's own triggers, claims and edge repos are in the `sweep` check, the Rework cap in `rework-cap`.
 up()
 unhealthy_ghoul()
@@ -83,8 +83,8 @@ assert {"rev", "again=rev", "reworked"} <= set(out[5].splitlines()), out[5]  # t
 assert ferro.succeed("git -C /tmp/rw ls-remote origin refs/pull/2/head").split()[0] != headw  # the fix is in the pull request
 
 # Two reviewers in series through a Rework, by the code-review and implement skills' own commands (ticket 50). The ticket names rev2 then rev. rev2 asks for changes, so the
-# implementer's Rework asks again with rev2 first and rev, still pending, withdrawn and asked after it (`cancel-request`, then `request`). rev2 reviews again, pushes a small fix of its
-# own, approves and tries to merge (Gitea refuses: rev is still to review), then rev asks for changes, the Rework asks rev alone, and rev, the last, approves and merges.
+# implementer's Rework asks again with rev2 first and rev, still pending, withdrawn and asked after it (`cancel-request`, then `request`). rev2 reviews again, tries to push a fix of its
+# own (refused: a reviewer reads code only, ticket 92), approves and tries to merge (Gitea refuses: rev is still to review), then rev asks for changes, the Rework asks rev alone, and rev, the last, approves and merges.
 ferro.succeed(boss("/orgs/ferro/repos", '{"name":"rw2","auto_init":true,"default_branch":"main"}', "POST") + " | grep -q 201")
 ferro.succeed(boss("/repos/ferro/rw2/issues", json.dumps({"title": "two reviewers", "body": "## What to build\n\nA file.\n\n## Reviewers\n\n1. rev2\n2. rev\n"}), "POST") + " | grep -q 201")  # number 1
 ferro.succeed(f"cd /tmp && git clone -q http://dev:$({tok.format('dev')})@127.0.0.1/gitea/ferro/rw2.git rw2 && cd rw2 && git checkout -q -b feat && echo from-the-pr > pr.txt && git add pr.txt && {git} commit -qm feat && git push -q origin feat")
@@ -108,13 +108,14 @@ assert {"ticket #1", "not last: rev", "requested-changes"} <= set(first), first
 # The first Rework asked again in the ticket's order: rev2, who asked for changes, and rev, withdrawn and asked after it.
 rework1 = lines(by_run("dev", "rework", 0))
 assert {"again=rev2", "pending=rev", "reworked"} <= set(rework1), rework1
-# rev2's second review: its own small fix pushed to the pull request's branch (a reviewer may push), approved, and the merge it should not have tried is left to rev.
+# rev2's second review: its push to the pull request's branch is refused, it approves, and the merge it should not have tried is left to rev.
 second = lines(by_run("rev2", "review", 1))
-assert {"pushed", "others still review"} <= set(second), second
+assert {"push-refused", "others still review"} <= set(second), second
 # rev asked for changes, and the second Rework asked rev alone.
 assert "requested-changes" in lines(by_run("rev", "review", 0))
 rework2 = lines(by_run("dev", "rework", 1))
 assert {"again=rev", "pending=", "reworked"} <= set(rework2), rework2
 final = lines(by_run("rev", "review", 1))
 assert {"last", "merged"} <= set(final), final
-ferro.succeed("git -C /tmp/rw2 fetch -q origin main && git -C /tmp/rw2 show origin/main:tidy.txt | grep -qx tidy")  # rev2's fix is on main
+ferro.succeed("git -C /tmp/rw2 fetch -q origin main && git -C /tmp/rw2 show origin/main:fix2.txt")  # the authors' fixes are on main ...
+ferro.fail("git -C /tmp/rw2 show origin/main:tidy.txt")  # ... and rev2's refused one is not

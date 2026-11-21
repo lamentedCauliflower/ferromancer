@@ -93,6 +93,12 @@ merge, ok = '{"Do":"merge"}', " | grep -q '^2'"
 ferro.fail(bot("rev", "/repos/ferro/r1/pulls/1/merge", merge) + ok)  # one approval required
 ferro.succeed(bot("rev", "/repos/ferro/r1/pulls/1/reviews", '{"event":"APPROVED"}') + ok)
 ferro.fail(bot("dev", "/repos/ferro/r1/pulls/1/merge", merge) + ok)  # approved, but not on the merge whitelist
+# A reviewer never pushes (ticket 92): the `**` rule's push whitelist leaves it out, so it can change no pull request branch and make no branch, yet it merges (next line). The implementer's push is the control.
+push = lambda n, ref: f"cd /tmp && rm -rf push-{n} && git clone -q http://{n}:$({tok.format(n)})@127.0.0.1/gitea/ferro/r1.git push-{n} && cd push-{n} && (git checkout -q {ref} 2>/dev/null || git checkout -q -b {ref}) && echo {n} > {n} && git add {n} && {git} commit -qm {n} && git push origin HEAD:refs/heads/{ref}"
+ferro.succeed(push("dev", "dev-new"))
+for ref in ["b", "rev-new"]:
+    status, out = ferro.execute(push("rev", ref) + " 2>&1")
+    assert status != 0 and f"Not allowed to push to protected branch {ref}" in out, out  # the clone worked; Gitea refuses the push
 ferro.succeed(bot("rev", "/repos/ferro/r1/pulls/1/merge", merge) + ok)
 # A team that drifted is put back.
 reviewers = next(t["id"] for t in json.loads(ferro.succeed(op + "/orgs/ferro/teams")) if t["name"] == "role-reviewer")

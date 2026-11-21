@@ -57,20 +57,9 @@ The standards are every file that documents how code is written here: `AGENTS.md
 
 Done when every acceptance criterion and every documented standard that touches the diff has a verdict.
 
-## 3. Small fixes (optional)
+## 3. Submit the review
 
-Push a fix yourself only when it is small, certain and inside what the ticket asked: a typo, a missing import, a formatting slip. Anything else you ask the author for. Commit it in the repository's message style, then push to the pull request's own branch (a pull request from a fork or by AGit has no branch of this repository: ask for the change instead):
-
-```sh
-BRANCH=$(gt pr view "$N" --repo "$REPO" --json head --jq .head)
-git push origin "HEAD:refs/heads/$BRANCH"
-```
-
-Your review lists each commit you pushed and why. An approval of earlier reviewers stays when you push, so say what changed under it.
-
-## 4. Submit the review
-
-Request changes for a documented standard broken, an acceptance criterion missing or wrong, a red check, or conflicts with the base branch; smells alone never block. Every requested change is specific and actionable (`file:line`, what is wrong, what to do), because the author reworks from your review alone. Otherwise approve. The body has the two passes under their headings and the fixes you pushed.
+Fixes are the author's, made by their Rework (your token cannot push): a typo, a missing import or a formatting slip is a requested change like any other. Request changes for a documented standard broken, an acceptance criterion missing or wrong, a red check, or conflicts with the base branch; smells alone never block. Every requested change is specific and actionable (`file:line`, what is wrong, what to do), because the author reworks from your review alone. Otherwise approve. The body has the two passes under their headings.
 
 ```sh
 gt pr review "$N" --repo "$REPO" --approve --body-file - <<'EOF_APPROVE'
@@ -79,9 +68,6 @@ gt pr review "$N" --repo "$REPO" --approve --body-file - <<'EOF_APPROVE'
 
 ## Spec
 <each acceptance criterion: met, with what shows it>
-
-## Fixes I pushed
-<each commit and why, or "none">
 EOF_APPROVE
 ```
 
@@ -91,7 +77,7 @@ In a Chat Run, show the Operator the findings and your verdict first, and submit
 
 Done when the review is submitted. A request for changes ends your Run.
 
-## 5. Merge, when your approval completes the review
+## 4. Merge, when your approval completes the review
 
 Merge only as the last reviewer. Two things say who that is: your first message (no reviewer follows you) and the ticket's `## Reviewers` list (your login is the last). A pull request without a ticket has only the message. Both must say last, because Gitea refuses an early merge anyway. When they say others follow you, stop after approving. When they disagree, the pull request is malformed: Escalate (comment, then `gt pr edit "$N" --repo "$REPO" --set-assignees "$OPERATOR"`, the account your prompt names).
 
@@ -100,7 +86,7 @@ LAST=$(gt issue view "$TICKET" --repo "$REPO" --json body --jq .body | sed -n '/
 [ "$LAST" = "$(git config user.name)" ] && echo last || echo "not last: $LAST"
 ```
 
-In a Chat Run, ask before merging (`ask_operator`, kind `confirm`). `--yes` answers gt's confirmation, which no terminal can. Merge the commit you reviewed, so a push after your review is not merged unseen. Gitea answers 405 "Please try again later" while it re-checks mergeability after a push or a rule change, so retry on that message alone, a few times:
+In a Chat Run, ask before merging (`ask_operator`, kind `confirm`). `--yes` answers gt's confirmation, which no terminal can. Merge the commit you reviewed, so a push after your review (the author's Rework) is not merged unseen. Gitea answers 405 "Please try again later" while it re-checks mergeability after a push or a rule change, so retry on that message alone, a few times:
 
 ```sh
 for TRY in 1 2 3 4 5; do
@@ -115,5 +101,5 @@ done
 
 - `merged`: done.
 - `others still review`: a reviewer still has to review, so the merge is theirs. Stop; your approval stands.
-- `Gitea is re-checking` after every try: read `gt pr view "$N" --repo "$REPO" --json mergeable --jq .mergeable`. `false` means the branch conflicts with its base: request changes as in step 4 and say so. Otherwise Escalate.
+- `Gitea is re-checking` after every try: read `gt pr view "$N" --repo "$REPO" --json mergeable --jq .mergeable`. `false` means the branch conflicts with its base: request changes as in step 3 and say so. Otherwise Escalate.
 - Any other message, such as a head that moved since your review (exit code 6): read it. A moved head means new commits to review, so go back to step 1; anything else you Escalate.
