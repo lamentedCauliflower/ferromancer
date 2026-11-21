@@ -101,13 +101,18 @@ struct Chat {
     rx: mpsc::UnboundedReceiver<String>,
     /// The Operator's answers to Pi's questions, as the lines to write to Pi (see `Supervisor::answer`).
     answers: mpsc::UnboundedReceiver<String>,
+    /// Notified when the sweep wants this Run's Workspace: it ends early if it is idle (`Supervisor::end_idle_chats`).
+    idle: Arc<tokio::sync::Notify>,
 }
 
 /// The live Chat Run of a Conversation: its Run id and where to send it messages.
 struct Live {
     run: i64,
+    agent: String,
     tx: mpsc::UnboundedSender<String>,
     answers: mpsc::UnboundedSender<String>,
+    /// See `Chat::idle`.
+    idle: Arc<tokio::sync::Notify>,
 }
 
 /// Runs as the pool user in front of Pi. It reads the token from the first line of stdin, so the token is never in
@@ -160,9 +165,6 @@ pub struct Supervisor {
     /// Conversation to its live Chat Run. Held across the insert of a new Run, so two messages never start two.
     /// ponytail: one lock for all Conversations.
     chats: tokio::sync::Mutex<std::collections::HashMap<i64, Live>>,
-    /// Woken when Runnable work is waiting for a Workspace: every Chat Run that is idle at that moment ends.
-    /// ponytail: all of them, not just as many as the waiting work needs; one that was mid-turn is asked again at the next sweep.
-    reclaim: tokio::sync::Notify,
     /// Run id to the signal that cancels it (`cancel`); there while its driver runs, gone before the end is recorded.
     cancels: Mutex<std::collections::HashMap<i64, Arc<tokio::sync::Notify>>>,
 }
@@ -172,7 +174,7 @@ impl Supervisor {
         std::fs::create_dir_all(&runs_dir)?;
         std::fs::create_dir_all(&memory_dir)?;
         let pool = Pool::new(cfg.max_concurrent_runs);
-        Ok(Arc::new(Self { cfg, db, pool, runs_dir, memory_dir, chats: Default::default(), reclaim: Default::default(), cancels: Default::default() }))
+        Ok(Arc::new(Self { cfg, db, pool, runs_dir, memory_dir, chats: Default::default(), cancels: Default::default() }))
     }
 
     /// Startup recovery (ticket 35), before anything else starts a Run: no Run of an earlier backend is still driven, so every unit is stopped
@@ -214,10 +216,20 @@ impl Supervisor {
         self.pool.held()
     }
 
-    /// Ends every idle Chat Run (their Conversations resume in a new Run on the next message), so a Workspace frees for the
-    /// Runnable work the sweep could not start. A Chat Run mid-turn is not idle and is left alone.
-    pub fn end_idle_chats(&self) {
-        self.reclaim.notify_waiters();
+    /// Ends idle Chat Runs (their Conversations resume in a new Run on the next message), so a Workspace frees for the Runnable work the
+    /// sweep could not start: those of `agent` alone when its own cap is what holds work back (ticket 98), all of them when the pool is
+    /// full (ticket 53). A Chat Run mid-turn is not idle and is left alone; one that was is asked again at the next sweep.
+    /// ponytail: all of them, not just as many as the waiting work needs.
+    pub async fn end_idle_chats(&self, agent: Option<&str>) {
+        for live in self.chats.lock().await.values().filter(|l| agent.is_none_or(|a| l.agent == a)) {
+            live.idle.notify_waiters();
+        }
+    }
+
+    /// The Agent's own cap, when it is at it: a chat message that got no Workspace was refused because of its cap, not the pool, and can say so.
+    pub fn at_cap(&self, agent: &str) -> Option<usize> {
+        let cap = self.cfg.concurrency_cap(agent)?;
+        (self.live().get(agent).copied().unwrap_or(0) >= cap).then_some(cap)
     }
 
     /// Records the Run and drives it in the background. Returns the Run id.
@@ -233,7 +245,7 @@ impl Supervisor {
     }
 
     /// Posts `text` to the Conversation's Chat Run, starting the Run (which resumes the session file) when none is live,
-    /// and returns the Run id at once; `None` when that needs a Workspace and none is free. The reply is not waited for:
+    /// and returns the Run id at once; `None` when that needs a Workspace and none is free, or the Agent is at its own cap (`at_cap` tells which). The reply is not waited for:
     /// it streams from the Run's events (`GET /api/runs/{id}/events`).
     /// A Chat Run takes the Agent's Gitea token like a Task Run does, but has no repo and no Claim. The caller has checked the Agent is chatable.
     pub async fn chat(self: &Arc<Self>, conversation: i64, agent: &str, text: String, gitea: &str) -> Result<Option<i64>> {
@@ -248,9 +260,10 @@ impl Supervisor {
                 let token: String = sqlx::query_scalar("select token from agent_tokens where agent = $1").bind(agent).fetch_one(&self.db).await?;
                 let (tx, rx) = mpsc::unbounded_channel();
                 let (answers_tx, answers) = mpsc::unbounded_channel();
+                let idle = Arc::new(tokio::sync::Notify::new());
                 tx.send(turn.take().expect("kept unless sent")).expect("rx is alive");
-                let run = self.launch(ws, agent, "", None, Some(Chat { conversation, token, gitea: gitea.into(), rx, answers })).await?;
-                chats.insert(conversation, Live { run, tx, answers: answers_tx });
+                let run = self.launch(ws, agent, "", None, Some(Chat { conversation, token, gitea: gitea.into(), rx, answers, idle: idle.clone() })).await?;
+                chats.insert(conversation, Live { run, agent: agent.into(), tx, answers: answers_tx, idle });
                 run
             }
         };
@@ -410,7 +423,7 @@ impl Supervisor {
             // exited ends the Run now, not at the next message.
             let Some(c) = chat.as_mut().filter(|_| !aborted && !abandoned) else { break aborted };
             // Created before the wait, so a wake-up between two of its polls is not missed.
-            let idle = tokio::time::timeout(limit, self.reclaim.notified());
+            let idle = tokio::time::timeout(limit, c.idle.notified());
             tokio::pin!(idle);
             loop {
                 tokio::select! {

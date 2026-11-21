@@ -280,8 +280,9 @@ in
     extra.systemd.services.ferromancer.environment.FERRO_SWEEP_SECS = lib.mkForce "600";
   };
   # The concurrency caps (ticket 33): five Runnable items with a global cap of two never run more than two at once and start oldest first; an Agent with a cap of one never has two Runs.
+  # `solo` is chatable, for ticket 98: an idle Chat Run must yield its only slot to a Task Run.
   caps = mk "caps" {
-    extra.ferromancer.agents.solo = { role = "implementer"; description = "may have one Run at a time"; model = "anthropic/m"; reportsTo = "boss"; maxConcurrentRuns = 1; };
+    extra.ferromancer.agents.solo = { role = "implementer"; description = "may have one Run at a time"; model = "anthropic/m"; reportsTo = "boss"; maxConcurrentRuns = 1; chat.enable = true; };
   };
   # The review trigger, reviewers in series, Rework (through two reviewers too, with a reviewer that pushes) and merge.
   review = mk "review" { };

@@ -71,7 +71,11 @@ async fn message(State(s): State<Chats>, Path(id): Path<i64>, Json(req): Json<Me
     check(&s, &agent).await?;
     match s.supervisor.chat(id, &agent, req.text, &s.gitea).await.map_err(ise)? {
         Some(run) => Ok((StatusCode::ACCEPTED, Json(json!({ "run": run })))),
-        None => Err((StatusCode::SERVICE_UNAVAILABLE, "every Workspace is in use, or the Agent is at its concurrent-Run cap".into())),
+        // The Agent's own cap first: it is the one the Operator can wait out (a Run of that Agent has to end), and the pool-full sentence would mislead.
+        None => Err(match s.supervisor.at_cap(&agent) {
+            Some(cap) => (StatusCode::TOO_MANY_REQUESTS, format!("{agent} is at its limit of {cap} Runs")),
+            None => (StatusCode::SERVICE_UNAVAILABLE, "every Workspace is in use".into()),
+        }),
     }
 }
 

@@ -1,7 +1,7 @@
 //! The sweep (ADR 0004): reads Gitea, asks the Runnable evaluator what may start, takes Claims and hands Runs to the supervisor.
 use crate::{
     provision::{gitea, Config, Gitea},
-    runnable::{self, Issue, PastRun, Pull, Runnable, REWORK_CAP},
+    runnable::{self, Issue, PastRun, Pull, Runnable, Startable, REWORK_CAP},
     supervisor::{Supervisor, Task, Workspace},
 };
 use reqwest::Method;
@@ -40,12 +40,18 @@ pub async fn sweep(cfg: &Config, db: &PgPool, supervisor: &Arc<Supervisor>, ui: 
     }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs() as i64;
     // The evaluator orders (oldest first) and applies each Agent's cap over the live counts; the global cap is the pool's, met below by starting in that order until it is full.
-    for r in runnable::runnable(&issues, &pulls, |a| cfg.has_agent(a), |a| cfg.has_reviewer(a), &runs, &marks, &claims, &unavailable, now, &supervisor.live(), |a| cfg.concurrency_cap(a)) {
+    let Startable { items, capped } = runnable::runnable(&issues, &pulls, |a| cfg.has_agent(a), |a| cfg.has_reviewer(a), &runs, &marks, &claims, &unavailable, now, &supervisor.live(), |a| cfg.concurrency_cap(a));
+    // An Agent at its own cap whose items the evaluator dropped may be held back by an idle Chat Run of its own (ticket 98): that Run ends, as for a full
+    // pool, so a later sweep finds the slot. Only that Agent's Chat Runs: the pool is not full, and another Agent's chat need not give up its Workspace.
+    for agent in capped {
+        supervisor.end_idle_chats(Some(agent)).await;
+    }
+    for r in items {
         // Before the Claim, so a Claim always has a Run behind it.
         // Idle Chat Runs end so that a later sweep finds a Workspace; Task Runs end by themselves.
         let Some(ws) = supervisor.try_workspace(r.agent) else {
             if supervisor.pool_full() {
-                supervisor.end_idle_chats();
+                supervisor.end_idle_chats(None).await;
                 break;
             }
             // Not the pool: a Chat Run of this Agent took its last slot since the live counts were read. Its later items wait for the next sweep; others go on.
@@ -101,8 +107,8 @@ pub async fn mark_progress(cfg: &Config, db: &PgPool, repo: &str, number: i64, a
     let (issues, pulls) = repo_snapshot(&gitea(cfg)?, cfg, db, repo, !pull).await?;
     let (runs, unavailable) = (past_runs(db).await?, unavailable(db).await?);
     // Whether it is Runnable at all is the question here, not whether its requests have settled yet.
-    let runnable = runnable::runnable(&issues, &pulls, |a| cfg.has_agent(a), |a| cfg.has_reviewer(a), &runs, &HashMap::new(), &HashSet::new(), &unavailable, i64::MAX, &HashMap::new(), |_| None);
-    if let Some(r) = runnable.iter().find(|r| r.number == number && r.agent == agent) {
+    let startable = runnable::runnable(&issues, &pulls, |a| cfg.has_agent(a), |a| cfg.has_reviewer(a), &runs, &HashMap::new(), &HashSet::new(), &unavailable, i64::MAX, &HashMap::new(), |_| None);
+    if let Some(r) = startable.items.iter().find(|r| r.number == number && r.agent == agent) {
         sqlx::query("insert into progress_marks (agent, repo, issue, seen, edited) values ($1, $2, $3, $4, $5) on conflict (agent, repo, issue) do update set seen = $4, edited = $5")
             .bind(agent).bind(repo).bind(number).bind(r.seen).bind(&r.edited).execute(db).await?;
     }

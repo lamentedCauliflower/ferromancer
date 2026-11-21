@@ -152,6 +152,13 @@ fn changed_by_others(marks: &Marks, repo: &str, number: i64, agent: &str, events
     })
 }
 
+/// What may start now (`items`) and the Agents whose own cap held back even their oldest item (`capped`): an idle Chat Run of one of those may be
+/// the only thing holding its item back, so the sweep ends it early (`Supervisor::end_idle_chats`, ticket 98).
+pub struct Startable<'a> {
+    pub items: Vec<Runnable<'a>>,
+    pub capped: HashSet<&'a str>,
+}
+
 /// An open issue with exactly one assignee who is an available (healthy, unpaused) Agent, no open blockers, no open closing pull request and no Claim; an open, non-draft
 /// pull request whose first pending reviewer Agent (`Pull::reviewers` is in request order) is available and has no Claim; an open, non-draft pull request
 /// whose one assignee is an available Agent of any Role with no Claim, when the latest official review requests changes and was submitted after that Agent's
@@ -173,7 +180,7 @@ pub fn runnable<'a>(
     now: i64,
     live: &HashMap<String, usize>,
     cap: impl Fn(&str) -> Option<usize>,
-) -> Vec<Runnable<'a>> {
+) -> Startable<'a> {
     let free = |repo: &String, number| !claims.contains(&(repo.clone(), number));
     let last_runs = last_runs(runs);
     let mut out: Vec<(&str, Runnable)> = vec![];
@@ -205,14 +212,18 @@ pub fn runnable<'a>(
     // Oldest item first (spec: by the item's creation, not by when it became Runnable), ties by repo and number so the order never depends on Gitea's listing.
     out.sort_by(|a, b| (a.0, a.1.repo, a.1.number).cmp(&(b.0, b.1.repo, b.1.number)));
     // Per-Agent cap: an Agent's live Runs (`live`, Task and Chat) plus the ones starting from this list stay under it. An Agent at its cap loses its later
-    // items here, so they never hold back the next Agent's; the global cap is the Workspace pool's, which the caller meets by starting in this order until it is full.
-    let mut starting: HashMap<&str, usize> = HashMap::new();
-    out.into_iter().map(|(_, r)| r).filter(|r| {
+    // items here, so they never hold back the next Agent's, and is named in `capped`; the global cap is the Workspace pool's, which the caller meets by starting in this order until it is full.
+    let (mut starting, mut capped) = (HashMap::<&str, usize>::new(), HashSet::new());
+    let items = out.into_iter().map(|(_, r)| r).filter(|r| {
         let n = starting.entry(r.agent).or_default();
         let full = cap(r.agent).is_some_and(|cap| live.get(r.agent).copied().unwrap_or(0) + *n >= cap);
         *n += usize::from(!full);
+        if full && *n == 0 {
+            capped.insert(r.agent); // its oldest item, so nothing of its starts: not just the cap filling up with this sweep's own starts
+        }
         !full
-    }).collect()
+    }).collect();
+    Startable { items, capped }
 }
 
 #[cfg(test)]
@@ -241,7 +252,7 @@ mod tests {
     fn run(issues: &[Issue], pulls: &[Pull], claims: &[(&str, i64)], unhealthy: &[&str]) -> Vec<(i64, &'static str)> {
         let claims = claims.iter().map(|(r, n)| (r.to_string(), *n)).collect();
         let unhealthy = unhealthy.iter().map(|a| a.to_string()).collect();
-        runnable(issues, pulls, |a| ["dev", "rev", "rev2"].contains(&a), |a| a.starts_with("rev"), &[], &HashMap::new(), &claims, &unhealthy, NOW, &HashMap::new(), |_| None).iter().map(|r| (r.number, r.trigger)).collect()
+        runnable(issues, pulls, |a| ["dev", "rev", "rev2"].contains(&a), |a| a.starts_with("rev"), &[], &HashMap::new(), &claims, &unhealthy, NOW, &HashMap::new(), |_| None).items.iter().map(|r| (r.number, r.trigger)).collect()
     }
 
     #[test]
@@ -305,7 +316,7 @@ mod tests {
         let mut p = pull(1);
         p.reviewers = reviewers.iter().map(|r| r.to_string()).collect();
         let unavailable = unhealthy.iter().map(|a| a.to_string()).collect();
-        runnable(&[], &[p], |a| a.starts_with("rev"), |a| a.starts_with("rev"), &[], &HashMap::new(), &HashSet::new(), &unavailable, NOW, &HashMap::new(), |_| None).iter().map(|r| (r.agent.to_string(), r.later)).collect()
+        runnable(&[], &[p], |a| a.starts_with("rev"), |a| a.starts_with("rev"), &[], &HashMap::new(), &HashSet::new(), &unavailable, NOW, &HashMap::new(), |_| None).items.iter().map(|r| (r.agent.to_string(), r.later)).collect()
     }
 
     #[test]
@@ -327,7 +338,7 @@ mod tests {
         let mut p = pull(1);
         p.reviewers = reviewers.iter().map(|r| r.to_string()).collect();
         p.last_request = NOW - ago;
-        runnable(&[], &[p], |a| a.starts_with("rev"), |a| a.starts_with("rev"), &[], &HashMap::new(), &HashSet::new(), &HashSet::new(), NOW, &HashMap::new(), |_| None).iter().map(|r| (r.agent.to_string(), r.later)).collect()
+        runnable(&[], &[p], |a| a.starts_with("rev"), |a| a.starts_with("rev"), &[], &HashMap::new(), &HashSet::new(), &HashSet::new(), NOW, &HashMap::new(), |_| None).items.iter().map(|r| (r.agent.to_string(), r.later)).collect()
     }
 
     #[test]
@@ -348,7 +359,7 @@ mod tests {
     fn a_fresh_request_does_not_hold_back_a_rework() {
         let mut p = pull(1);
         (p.assignees, p.changes_requested, p.last_request) = (vec!["dev".into()], Some(100), NOW);
-        let runs = runnable(&[], std::slice::from_ref(&p), |_| true, |a| a == "rev", &[], &HashMap::new(), &HashSet::new(), &HashSet::new(), NOW, &HashMap::new(), |_| None);
+        let runs = runnable(&[], std::slice::from_ref(&p), |_| true, |a| a == "rev", &[], &HashMap::new(), &HashSet::new(), &HashSet::new(), NOW, &HashMap::new(), |_| None).items;
         assert_eq!(runs.iter().map(|r| r.trigger).collect::<Vec<_>>(), ["rework"]);
     }
 
@@ -361,7 +372,7 @@ mod tests {
         let mut p = pull(1);
         (p.assignees, p.changes_requested, p.reviewers) = (vec!["dev".into()], Some(100), vec![]);
         f(&mut p);
-        runnable(&[], &[p], |a| ["dev", "rev", "own"].contains(&a), |a| a == "rev", runs, &HashMap::new(), &HashSet::new(), &HashSet::new(), NOW, &HashMap::new(), |_| None).iter().map(|r| (r.number, r.trigger)).collect()
+        runnable(&[], &[p], |a| ["dev", "rev", "own"].contains(&a), |a| a == "rev", runs, &HashMap::new(), &HashSet::new(), &HashSet::new(), NOW, &HashMap::new(), |_| None).items.iter().map(|r| (r.number, r.trigger)).collect()
     }
 
     /// As `reworking_after`, for a pull request whose last Run of `dev` started at `last`.
@@ -391,7 +402,7 @@ mod tests {
         (p.assignees, p.changes_requested, p.reviewers, p.reworks) = (vec!["dev".into()], Some(100), vec!["rev".into()], used);
         f(&mut p);
         let (claims, is_agent, runs) = (HashSet::new(), |a: &str| a != "op", [past(30)]);
-        let started = runnable(&[], std::slice::from_ref(&p), is_agent, |a| a == "rev", &runs, &HashMap::new(), &claims, &HashSet::new(), NOW, &HashMap::new(), |_| None);
+        let started = runnable(&[], std::slice::from_ref(&p), is_agent, |a| a == "rev", &runs, &HashMap::new(), &claims, &HashSet::new(), NOW, &HashMap::new(), |_| None).items;
         let escalated = rework_capped(std::slice::from_ref(&p), is_agent, &runs, &claims).into_iter().map(|(_, n)| ("o/r", n)).collect();
         (started.iter().map(|r| (r.number, r.trigger)).collect(), escalated)
     }
@@ -419,7 +430,7 @@ mod tests {
     fn rework_waits_for_its_claim_and_agent() {
         let (mut p, claims, unhealthy) = (pull(1), HashSet::from([("o/r".to_string(), 1)]), HashSet::from(["dev".to_string()]));
         (p.assignees, p.changes_requested, p.reviewers) = (vec!["dev".into()], Some(100), vec![]);
-        let go = |claims, unavailable| runnable(&[], std::slice::from_ref(&p), |_| true, |_| false, &[], &HashMap::new(), claims, unavailable, NOW, &HashMap::new(), |_| None).len();
+        let go = |claims, unavailable| runnable(&[], std::slice::from_ref(&p), |_| true, |_| false, &[], &HashMap::new(), claims, unavailable, NOW, &HashMap::new(), |_| None).items.len();
         assert_eq!((go(&HashSet::new(), &HashSet::new()), go(&claims, &HashSet::new()), go(&HashSet::new(), &unhealthy)), (1, 0, 0), "free, Claimed, unhealthy");
     }
 
@@ -431,7 +442,7 @@ mod tests {
         let (mut i, mut p) = (issue(1), pull(2));
         (i.events, p.events, i.edits, p.edits) = (events.clone(), events, edits.clone(), edits);
         let marks = mark.into_iter().flat_map(|(m, at)| [(("o/r".to_string(), 1, "dev".to_string()), (m, at.to_string())), (("o/r".to_string(), 2, "rev".to_string()), (m, at.to_string()))]).collect();
-        runnable(&[i], &[p], |_| true, |a| a == "rev", &[], &marks, &HashSet::new(), &HashSet::new(), NOW, &HashMap::new(), |_| None).iter().map(|r| (r.number, r.seen)).collect()
+        runnable(&[i], &[p], |_| true, |a| a == "rev", &[], &marks, &HashSet::new(), &HashSet::new(), NOW, &HashMap::new(), |_| None).items.iter().map(|r| (r.number, r.seen)).collect()
     }
 
     fn marked(mark: Option<i64>, events: &[(i64, &str)]) -> Vec<(i64, i64)> {
@@ -471,7 +482,7 @@ mod tests {
         let mut i = issue(1);
         i.edits = vec![("t3".into(), "".into()), ("t9".into(), "op".into()), ("t4".into(), "dev".into())];
         let issues = [i];
-        let got = runnable(&issues, &[], |_| true, |_| false, &[], &HashMap::new(), &HashSet::new(), &HashSet::new(), NOW, &HashMap::new(), |_| None);
+        let got = runnable(&issues, &[], |_| true, |_| false, &[], &HashMap::new(), &HashSet::new(), &HashSet::new(), NOW, &HashMap::new(), |_| None).items;
         assert_eq!(got[0].edited, "t9");
     }
 
@@ -496,14 +507,14 @@ mod tests {
         let issues: Vec<_> = agents.iter().enumerate().map(|(i, a)| Issue { assignees: vec![a.to_string()], ..issue(i as i64 + 1) }).collect();
         let live = live.iter().map(|(a, n)| (a.to_string(), *n)).collect();
         let cap = |a: &str| caps.iter().find(|c| c.0 == a).map(|c| c.1);
-        runnable(&issues, &[], |_| true, |_| false, &[], &HashMap::new(), &HashSet::new(), &HashSet::new(), NOW, &live, cap).iter().map(|r| r.number).collect()
+        runnable(&issues, &[], |_| true, |_| false, &[], &HashMap::new(), &HashSet::new(), &HashSet::new(), NOW, &live, cap).items.iter().map(|r| r.number).collect()
     }
 
     #[test]
     fn oldest_by_creation_then_repo_then_number() {
         let at = |repo: &str, number: i64, created: &str| Issue { repo: repo.into(), created: created.into(), ..issue(number) };
         let issues = [at("o/b", 1, "2026-01-02T00:00:00Z"), at("o/b", 2, "2026-01-01T00:00:00Z"), at("o/a", 9, "2026-01-02T00:00:00Z"), at("o/b", 3, "2026-01-01T00:00:00Z")];
-        let order = |issues: &[Issue]| runnable(issues, &[], |_| true, |_| false, &[], &HashMap::new(), &HashSet::new(), &HashSet::new(), NOW, &HashMap::new(), |_| None).iter().map(|r| (r.repo.to_string(), r.number)).collect::<Vec<_>>();
+        let order = |issues: &[Issue]| runnable(issues, &[], |_| true, |_| false, &[], &HashMap::new(), &HashSet::new(), &HashSet::new(), NOW, &HashMap::new(), |_| None).items.iter().map(|r| (r.repo.to_string(), r.number)).collect::<Vec<_>>();
         let expected = [("o/b", 2), ("o/b", 3), ("o/a", 9), ("o/b", 1)].map(|(r, n)| (r.to_string(), n));
         assert_eq!(order(&issues), expected, "creation, not number; the same second: repo, then number");
         let mut reversed = issues;
@@ -536,7 +547,21 @@ mod tests {
         let mut p = pull(1);
         p.reviewers = vec!["dev".into()];
         let issues = [Issue { created: "2026-02-01T00:00:00Z".into(), ..issue(2) }];
-        let out = runnable(&issues, std::slice::from_ref(&p), |_| true, |_| true, &[], &HashMap::new(), &HashSet::new(), &HashSet::new(), NOW, &HashMap::new(), |_| Some(1));
+        let out = runnable(&issues, std::slice::from_ref(&p), |_| true, |_| true, &[], &HashMap::new(), &HashSet::new(), &HashSet::new(), NOW, &HashMap::new(), |_| Some(1)).items;
         assert_eq!(out.iter().map(|r| (r.number, r.trigger)).collect::<Vec<_>>(), [(1, "review")], "the older review takes dev's only slot");
+    }
+
+    /// Ticket 98: the Agent whose own cap dropped an item is named, so the sweep can end its idle Chat Run; and only it, and only when nothing of its starts.
+    #[test]
+    fn the_cap_names_the_agents_it_held_back() {
+        let issues: Vec<_> = ["dev", "dev", "other"].iter().enumerate().map(|(i, a)| Issue { assignees: vec![a.to_string()], ..issue(i as i64 + 1) }).collect();
+        let caps = |a: &str| (a != "other").then_some(1);
+        let go = |live: &[(&str, usize)]| runnable(&issues, &[], |_| true, |_| false, &[], &HashMap::new(), &HashSet::new(), &HashSet::new(), NOW, &live.iter().map(|(a, n)| (a.to_string(), *n)).collect(), caps);
+        let held = go(&[("dev", 1)]);
+        assert_eq!(held.items.iter().map(|r| r.number).collect::<Vec<_>>(), [3], "dev's items are dropped, another Agent's is not");
+        assert_eq!(held.capped, HashSet::from(["dev"]));
+        let free = go(&[]);
+        assert_eq!(free.items.iter().map(|r| r.number).collect::<Vec<_>>(), [1, 3], "cap 1 and nothing live: the oldest, then other's");
+        assert!(free.capped.is_empty(), "dev's second item is dropped, but its first starts: the cap holds nothing back");
     }
 }

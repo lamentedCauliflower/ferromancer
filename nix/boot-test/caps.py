@@ -54,3 +54,29 @@ assert order("queue2") == "solo1,dev3,solo2", order("queue2")
 assert peak("solo") == "1", peak("solo")
 assert peak() == "2", peak()
 ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from claims') = 0")
+
+# Ticket 98: an idle Chat Run holds its Agent's own cap. `solo` (cap 1, chatable) answers a message and sits idle; an issue assigned to it is
+# Runnable, and the evaluator drops it for solo's cap with nothing to show for it. The sweep ends solo's idle Chat Run early, as it would for a
+# full pool, and the Task Run takes the Workspace long before the 30 s idle timeout. A message to another of solo's Conversations, while it is at
+# that cap, is refused for the cap alone (one Workspace is in use, so not the pool), which the UI shows as it reads the body.
+operator()
+ferro.succeed("touch /run/hold")  # holds the Task Run's Pi, so it stays the live Run
+cid = chat_post("/api/conversations", {"agent": "solo"})[1]["id"]
+status, m = ask(cid, "$ echo idle")
+chat = m["run"]
+assert status == 202 and sql(live) == "1", sql("select agent || trigger from runs where ended_at is null")
+other = chat_post("/api/conversations", {"agent": "solo"})[1]["id"]
+assert chat_post(f"/api/conversations/{other}/messages", {"text": "hello"}) == (429, "solo is at its limit of 1 Runs")
+ended = lambda r: f"{psql} \"select state from runs where id = {r}\" | grep -qx succeeded"
+early = lambda r, secs: f"{psql} \"select ended_at - started_at < interval '{secs} seconds' from runs where id = {r}\" | grep -qx t"
+queue("queue3", ["solo"])
+ferro.wait_until_succeeds(ended(chat))  # given up for the waiting item…
+ferro.succeed(early(chat, 30))  # …well before its idle timeout
+assert sql(f"select state || ':' || exit_reason from runs where id = {chat}") == "succeeded:settled", sql(f"select state || ':' || exit_reason from runs where id = {chat}")
+ferro.wait_until_succeeds(f"test $({psql} \"select count(*) from runs where repo = 'ferro/queue3'\") = 1", timeout=60)
+assert order("queue3") == "solo1", order("queue3")
+ferro.succeed("rm /run/hold")
+ferro.wait_until_succeeds(f"test $({psql} \"select count(*) from runs where repo = 'ferro/queue3' and ended_at is not null\") = 1")
+assert peak("solo") == "1", peak("solo")  # the chat and the task never held the cap together
+ferro.succeed(boss("/repos/ferro/queue3/issues/1", '{"state":"closed"}', "PATCH") + " | grep -q 201")
+ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from claims') = 0")
