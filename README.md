@@ -25,3 +25,47 @@ nix run .#dev-vm -- --dir ~/ferro-dev/state --secrets ~/ferro-dev/secrets
   else secret. Deleting it starts from scratch. One VM per directory.
 - The terminal is the guest's serial console, already logged in as root, for `findmnt /state/workspaces` or `journalctl -b`.
 - Ctrl-C stops the VM and virtiofsd.
+
+### Bring your own Agents and providers
+
+`nix run .#dev-vm` boots no Agents and only the `anthropic` provider. To boot your own, declare them in a Nix file outside this
+repo (`nix/dev-vm-example.nix` is one Agent on DeepSeek) and take the app from this flake's `lib`, which merges that file over the
+dev VM:
+
+```sh
+# from the directory holding my-ferro.nix (`--expr` takes the attribute path to run, hence `default`)
+nix run --impure --expr \
+  '{ default = (builtins.getFlake "/path/to/your/ferromancer").lib.x86_64-linux.devVm ./my-ferro.nix; }' \
+  default -- --dir ~/ferro-dev/state --secrets ~/ferro-dev/secrets
+```
+
+```nix
+# my-ferro.nix: a secret file name is a name under `/secrets`, the directory `--secrets` gives at run time
+{ ... }:
+{
+  services.ferromancer = {
+    providers.deepseek.apiKeyFile = "/secrets/deepseek"; # the file `deepseek` in ~/ferro-dev/secrets
+    agents.dev = {
+      role = "implementer";
+      description = "Implements tickets on DeepSeek.";
+      model = "deepseek/deepseek-flash";
+      thinking = "low";
+      dailyCostCap = 1;
+    };
+  };
+}
+```
+
+From your own flake, the same as one package (`nix run . -- --dir ... --secrets ...`):
+
+```nix
+{
+  inputs.ferromancer.url = "git+https://gitea.luna.monkeymeat.xyz/isaac/ferromancer"; # any flake reference to a checkout
+  outputs = { self, ferromancer }: {
+    packages.x86_64-linux.default = ferromancer.lib.x86_64-linux.devVm ./my-ferro.nix;
+  };
+}
+```
+
+A secret file name must be under `/secrets` (the `secretsDir` placeholder) and may be missing: a store path or any other path fails
+the eval with an assertion, so neither a secret nor its real path ever reaches the Nix store.

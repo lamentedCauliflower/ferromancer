@@ -33,13 +33,20 @@
       ];
       host = hostWith { };
       # The unprivileged dev runner (ticket 102), and the app that boots it: `nix run .#dev-vm -- --dir DIR --secrets DIR`.
-      dev = nixos [ ./nix/dev-vm-host.nix ];
-      devVm = pkgs.callPackage ./nix/dev-vm.nix {
-        runner = dev.config.microvm.vms.ferro.config.config.microvm.declaredRunner;
-        virtiofsd = dev.config.microvm.vms.ferro.config.config.microvm.virtiofsd.package;
-        # The share the app serves itself: its socket is the name the runner's qemu connects to.
-        share = lib.findFirst (s: s.tag == "secrets") (throw "the dev Ferro has no secrets share") dev.config.microvm.vms.ferro.config.config.microvm.shares;
-      };
+      # `extra` is the Operator's own module (ticket 105), merged over the dev host.
+      devHost = extra: nixos [ ./nix/dev-vm-host.nix extra ];
+      devVmFor = extra:
+        let
+          dev = devHost extra;
+          guest = dev.config.microvm.vms.ferro.config.config;
+        in
+        pkgs.callPackage ./nix/dev-vm.nix {
+          runner = guest.microvm.declaredRunner;
+          virtiofsd = guest.microvm.virtiofsd.package;
+          # The share the app serves itself: its socket is the name the runner's qemu connects to.
+          share = lib.findFirst (s: s.tag == "secrets") (throw "the dev Ferro has no secrets share") guest.microvm.shares;
+        };
+      devVm = devVmFor { };
       # Messages of the failed assertions of a host with `extra` config on top.
       failures = extra: lib.concatStringsSep "\n"
         (map (a: a.message) (lib.filter (a: !a.assertion) (hostWith extra).config.assertions));
@@ -50,6 +57,10 @@
       nixosModules.default = import ./nix/host.nix { inherit self microvm; };
       # What runs inside the Ferro VM; also the node under test.
       nixosModules.guest = ./nix/guest.nix;
+
+      # `ferromancer.lib.x86_64-linux.devVm ./my-ferro.nix` (ticket 105): the dev VM app with the Operator's own providers and
+      # Agents, declared in a file outside this repo; its secret file names sit under the dev host's `/secrets` placeholder.
+      lib.${system}.devVm = devVmFor;
 
       packages.${system} = {
         default = pkgs.callPackage ./nix/package.nix { };
@@ -67,6 +78,24 @@
         runner = host.config.microvm.vms.ferro.config.config.microvm.declaredRunner;
         # The unprivileged dev runner builds (booting it needs KVM and real time, which a build sandbox has not).
         dev-vm = devVm;
+        # The same app with the Operator's own config on top (ticket 105): the example in this repo, one Agent on DeepSeek.
+        dev-vm-example = devVmFor ./nix/dev-vm-example.nix;
+        # Secret file names in that config are names under the dev host's `/secrets` placeholder (the app's `--secrets` directory):
+        # a store path or any other path is refused at eval, so no secret and no store path can be slipped in (ticket 105).
+        dev-vm-secret-paths =
+          let
+            failures = extra: lib.concatStringsSep "\n"
+              (map (a: a.message) (lib.filter (a: !a.assertion) (devHost extra).config.assertions));
+            refused = extra: lib.hasInfix "must be inside" (failures extra);
+          in
+          assert lib.assertMsg (failures ./nix/dev-vm-example.nix == "")
+            "the example config must be valid:
+${failures ./nix/dev-vm-example.nix}";
+          assert lib.assertMsg (refused { services.ferromancer.providers.deepseek.apiKeyFile = "${./nix/dev-vm-example.nix}"; })
+            "a provider key that is a store path must be refused";
+          assert lib.assertMsg (refused { services.ferromancer.webSearch.apiKeyFile = "brave"; })
+            "a secret file name outside the placeholder must be refused";
+          pkgs.runCommand "dev-vm-secret-paths" { } "touch $out";
         # Bad Agent config fails the build with a message that names the problem; zero Agents is fine (`runner`).
         agent-assertions =
           let
