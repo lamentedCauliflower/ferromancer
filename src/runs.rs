@@ -102,6 +102,8 @@ pub struct Detail {
     /// Null when the session file is gone (`transcript_expired`) or not written yet.
     transcript: Option<Vec<Item>>,
     transcript_expired: bool,
+    /// The retention period (`runRetentionDays`), for the notice.
+    retention_days: u32,
 }
 
 /// Messages and tool calls of a session file, plus its summed usage. Lines that are not a known event are skipped.
@@ -187,7 +189,7 @@ fn parse_with(session: &str, mut changed: impl FnMut(usize, usize, &Item)) -> (V
     (items, usage)
 }
 
-pub async fn detail(State(db): State<PgPool>, Path(id): Path<i64>) -> Result<Json<Detail>, (StatusCode, String)> {
+pub async fn detail(State((db, retention_days)): State<(PgPool, u32)>, Path(id): Path<i64>) -> Result<Json<Detail>, (StatusCode, String)> {
     let fail = |e: sqlx::Error| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
     let run: Run = sqlx::query_as(&format!("select {COLUMNS} from runs where id = $1")).bind(id).fetch_optional(&db).await.map_err(fail)?
         .ok_or((StatusCode::NOT_FOUND, format!("no Run {id}")))?;
@@ -208,8 +210,28 @@ pub async fn detail(State(db): State<PgPool>, Path(id): Path<i64>) -> Result<Jso
         // A Run still starting has no file yet, which is not an expiry.
         transcript_expired: transcript.is_none() && run.ended_at.is_some(),
         transcript,
+        retention_days,
         run,
     }))
+}
+
+/// Retention (ticket 36): deletes the session file of every Run that ended more than `days` days ago, and forgets its path so a pass looks only at the ones that
+/// ended since. Run rows are kept forever, and the API then reports `transcript_expired`. Based on `ended_at`, so a live Run (null) is never touched. Only Runs' files:
+/// a Conversation's own Pi session (`conversations/<id>/session.jsonl`) is its resume state, like Chat Memory, and is not covered. Returns how many files were dealt with.
+/// ponytail: scans the Runs that still have a path, once an hour; add an index on `ended_at` if that ever hurts.
+pub async fn expire(db: &PgPool, days: u32) -> sqlx::Result<usize> {
+    let due: Vec<(i64, String)> = sqlx::query_as("select id, session_file from runs where session_file is not null and ended_at < now() - make_interval(days => $1)")
+        .bind(days as i32).fetch_all(db).await?;
+    let mut gone = Vec::new();
+    for (id, file) in due {
+        match tokio::fs::remove_file(&file).await {
+            Ok(()) => gone.push(id),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => gone.push(id), // never written (the Run failed first) or removed by hand
+            Err(e) => eprintln!("removing the session file of run {id} failed: {e}"),
+        }
+    }
+    sqlx::query("update runs set session_file = null where id = any($1)").bind(&gone).execute(db).await?;
+    Ok(gone.len())
 }
 
 /// Cancel (ticket 42): the supervisor stops the Run's unit and records it `cancelled` (with the comment on its item, the progress mark and the Claim release
@@ -325,6 +347,32 @@ mod tests {
         let runs: Vec<Run> = list_query(&f, 10).build_query_as().fetch_all(&db).await.unwrap();
         assert_eq!(runs.len(), 11);
         assert!(runs.iter().all(|r| r.agent == "rare") && runs.windows(2).all(|w| w[0].id > w[1].id));
+    }
+
+    /// Only Runs that ended more than the period ago lose their file (a minute either side of the boundary), a live Run's stays however old it is, and every row stays.
+    #[tokio::test]
+    async fn expire_removes_the_files_of_runs_ended_before_the_period() {
+        let (db, _pg) = crate::testdb::migrated().await;
+        let dir = std::env::temp_dir().join(format!("ferro-expire-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut ids = Vec::new();
+        // (ended, started): ended just over 30 days ago, just under, not ended (started long ago), and one that failed before it had a file.
+        for (name, ended) in [("over", Some("30 days 1 minute")), ("under", Some("29 days 23 hours 59 minutes")), ("live", None), ("nofile", Some("40 days"))] {
+            let file = dir.join(name);
+            if name != "nofile" {
+                std::fs::write(&file, "x").unwrap();
+            }
+            let id: i64 = sqlx::query_scalar("insert into runs (agent, workspace_user, state, started_at, ended_at, session_file) values ('a', 'pool1', $1, now() - interval '90 days', now() - $2::interval, $3) returning id")
+                .bind(if ended.is_some() { "succeeded" } else { "running" }).bind(ended).bind(file.to_str()).fetch_one(&db).await.unwrap();
+            ids.push(id);
+        }
+        assert_eq!(expire(&db, 30).await.unwrap(), 2);
+        let left: Vec<_> = ["over", "under", "live", "nofile"].iter().map(|n| dir.join(n).exists()).collect();
+        assert_eq!(left, [false, true, true, false]);
+        let rows: Vec<(i64, bool)> = sqlx::query_as("select id, session_file is null from runs order by id").fetch_all(&db).await.unwrap();
+        assert_eq!(rows, [(ids[0], true), (ids[1], false), (ids[2], false), (ids[3], true)]);
+        assert_eq!(expire(&db, 30).await.unwrap(), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

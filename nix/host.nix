@@ -118,6 +118,11 @@ in
       default = 15 * 60;
       description = "How long a Chat Run waits for the next message before it ends and its Workspace is wiped; the next message resumes the Conversation in a new Run. Global, for every chatable Agent. A Chat Run also ends early, once idle, when Runnable work is waiting for a Workspace.";
     };
+    runRetentionDays = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 30;
+      description = "Days a finished Run's session file (its transcript) is kept, counted from the end of the Run. After that it is deleted and the Run page says the transcript has expired; the Run row (metadata, tokens, cost) is kept forever. Conversations' session files are not covered: they are what a chat resumes from.";
+    };
     port = lib.mkOption {
       type = lib.types.port;
       default = 80;
@@ -132,6 +137,7 @@ in
       ferromancer = {
         inherit (cfg) org agents;
         inherit (cfg.vm) maxConcurrentRuns chatIdleSeconds;
+        inherit (cfg) runRetentionDays;
         operator = cfg.operator // { passwordFile = toGuest cfg.operator.passwordFile; };
         providers = lib.mapAttrs (_: p: p // { apiKeyFile = toGuest p.apiKeyFile; }) cfg.providers;
         webSearchKeyFile = lib.mapNullable toGuest cfg.webSearch.apiKeyFile;

@@ -12,7 +12,8 @@ const items = [
 const posts = {}; // question id to the bodies posted for it
 const cancels = []; // every POST to a Run's cancel URL
 let run8 = "running"; // the mock Run 8's state, which the cancel POST changes
-const detail = (id, state) => ({ id, agent: "dev", state, trigger: "issue", repo: "ferro/r", issue: 1, started_at: "2026-01-01T00:00:00Z", ended_at: state === "running" ? null : "2026-01-01T00:01:00Z", exit_reason: null, item_url: "http://x/i", tokens: null, cost: null, transcript: [], transcript_expired: false });
+const detail = (id, state) => ({ id, agent: "dev", state, trigger: "issue", repo: "ferro/r", issue: 1, started_at: "2026-01-01T00:00:00Z", ended_at: state === "running" ? null : "2026-01-01T00:01:00Z", exit_reason: null, item_url: "http://x/i", tokens: null, cost: null, transcript: [], transcript_expired: false, retention_days: 30 });
+const expired = { ...detail(10, "succeeded"), transcript: null, transcript_expired: true, retention_days: 45 };
 const server = http.createServer((req, res) => {
   let body = "";
   req.on("data", d => (body += d));
@@ -23,6 +24,7 @@ const server = http.createServer((req, res) => {
       res.writeHead(200, { "content-type": "text/event-stream" });
       return items.forEach((item, index) => res.write(`event: item\nid: ${index + 1}\ndata: ${JSON.stringify({ index, item })}\n\n`)); // left open, like a live Run
     }
+    if (req.url === "/api/runs/10") return res.end(JSON.stringify(expired));
     if (req.url === "/api/runs/9") return res.end(JSON.stringify(detail(9, "succeeded")));
     if (req.url === "/api/runs/8") return res.end(JSON.stringify(detail(8, run8)));
     if (req.url === "/api/runs/8/events") return res.writeHead(200, { "content-type": "text/event-stream" }).write(": live\n\n"); // left open
@@ -109,6 +111,10 @@ server.listen(0, "127.0.0.1", async () => {
   await cdp("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/runs/9` });
   await text("succeeded");
   assert.strictEqual(await ev(`[...document.querySelectorAll("button")].some(b => b.textContent === "Cancel Run")`), false);
+  // An expired transcript (ticket 36) is a notice with the retention period, not an error; the metadata is still shown.
+  await cdp("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/runs/10` });
+  await text("Transcript expired after 45 days");
+  assert((await ev("document.body.innerText")).includes("Agent: dev") && !/Could not load/.test(await ev("document.body.innerText")));
   // A live one has it. Declining the confirmation posts nothing; confirming POSTs to its cancel URL, and the page shows the new state with no button.
   await cdp("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/runs/8` });
   const cancel = `[...document.querySelectorAll("button")].find(b => b.textContent === "Cancel Run")`;

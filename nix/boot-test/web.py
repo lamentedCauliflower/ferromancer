@@ -239,6 +239,31 @@ assert sse(ferro.succeed(f"{stream % live} -H 'Last-Event-ID: {last}'")) == [{"e
 assert code("/tmp/anon", ui + f"/api/runs/{live}/events").startswith("401")
 ferro.succeed(f"test $(curl -s -b /tmp/op2 -o /dev/null -w '%{{http_code}}' '{ui}/api/runs/99999999/events') = 404")
 
+# Retention (ticket 36): a Run that ended more than runRetentionDays (default 30) ago loses its session file; the row stays and the API says expired.
+# A Run that ended just inside the period, and a live one (however old its start), keep theirs. Triggered over the ctl socket (it also runs hourly).
+retention = lambda: ferro.succeed("sudo -u ferromancer curl -sf --unix-socket /run/ferromancer/ctl.sock -X POST http://x/retention")
+ferro.succeed("touch /run/hold")
+old_live = int(ferro.succeed(start("dev")))
+ferro.wait_until_succeeds(f"{psql} \"select state from runs where id = {old_live}\" | grep -qx running")
+sql(f"update runs set started_at = now() - interval '60 days' where id = {old_live}")
+sql(f"update runs set ended_at = now() - interval '31 days' where id = {rid}")
+sql(f"update runs set ended_at = now() - interval '29 days' where id = {manual_id}")
+f = lambda i: f"/state/ferromancer/runs/{i}.jsonl"
+assert retention().strip() == "1"  # only rid's; every other Run ended recently or is live
+ferro.fail(f"test -e {f(rid)}")
+for kept in [manual_id, live, old_live]:
+    ferro.succeed(f"test -e {f(kept)}")
+d = run_json(rid)
+assert (d["transcript"], d["transcript_expired"], d["retention_days"], d["state"], d["trigger"], d["repo"]) == (None, True, 30, "succeeded", "issue", "ferro/r2"), d
+assert sql(f"select count(*) from runs where id = {rid}") == "1"
+assert run_json(manual_id)["transcript_expired"] is False and run_json(live)["transcript_expired"] is False
+# The stream of an expired Run ends cleanly, with no item and no error.
+assert sse(ferro.succeed(f"{stream % rid} --max-time 20")) == [{"event": "end", "data": "succeeded"}]
+assert retention().strip() == "0"
+ferro.succeed("rm /run/hold")
+ferro.wait_until_succeeds(f"{psql} \"select state from runs where id = {old_live}\" | grep -qx succeeded")
+ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from runs where ended_at is null') = 0")
+
 # The daily cost cap: `capped` may spend 0.0005 USD a UTC day and the fake Pi's first message costs 0.001, so its Run
 # (held: it would stay alive) is stopped with the reason and the Agent is paused until the next UTC midnight, which
 # keeps its assigned issue from getting a Run. The pause lifts when its time has passed, with nothing to run for it.

@@ -20,6 +20,8 @@ pub struct Config {
     pub max_concurrent_runs: usize,
     /// Seconds a Chat Run waits for the next message before it ends.
     pub chat_idle_seconds: u64,
+    /// Days a finished Run's session file is kept (ticket 36).
+    pub run_retention_days: u32,
     /// What a Run executes: Pi in RPC mode (the fake Pi in tests).
     pub pi_command: Vec<String>,
     /// JSON file (nix/guest.nix): provider to the model ids it knows, or null for a provider with an endpoint of its own.

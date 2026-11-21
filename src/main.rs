@@ -40,13 +40,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let ctl_path = std::env::var("FERRO_CTL").unwrap_or_else(|_| "/run/ferromancer/ctl.sock".into());
     let _ = std::fs::remove_file(&ctl_path);
     let ctl = tokio::net::UnixListener::bind(&ctl_path)?;
-    let ctl_app = Router::new().route("/runs", post(start_run)).with_state((supervisor.clone(), cfg.clone()));
+    let days = cfg.run_retention_days;
+    // Retention (ticket 36) runs hourly; this runs it now.
+    let retention = Router::new().route("/retention", post(move |State(db): State<sqlx::PgPool>| async move { runs::expire(&db, days).await.map(Json).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())) })).with_state(pool.clone());
+    let ctl_app = Router::new().route("/runs", post(start_run)).with_state((supervisor.clone(), cfg.clone())).merge(retention);
     tokio::spawn(async move { axum::serve(ctl, ctl_app).await });
 
     let login = auth::Auth::from_env(pool.clone(), provision::gitea(&cfg)?);
     let agents = agents::router(pool.clone(), cfg.clone());
     let chats = conversations::router(pool.clone(), cfg.clone(), supervisor.clone(), provision::gitea(&cfg)?.base.trim_end_matches("/api/v1").into());
     let api_pool = pool.clone();
+    let detail = Router::new().route("/api/runs/{id}", get(runs::detail)).with_state((pool.clone(), days));
+    let expiry = pool.clone();
+    tokio::spawn(async move {
+        loop {
+            match runs::expire(&expiry, days).await {
+                Ok(n) if n > 0 => eprintln!("retention: removed {n} session files older than {days} days"),
+                Ok(_) => {}
+                Err(e) => eprintln!("retention failed: {e}"),
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+        }
+    });
     let cancel = Router::new().route("/api/runs/{id}/cancel", post(runs::cancel)).with_state((pool.clone(), supervisor.clone()));
     // A delivery of Gitea's system webhook (ticket 31) wakes the sweep early. At most one wake-up is kept, so a burst costs one more sweep.
     let wake = Arc::new(tokio::sync::Notify::new());
@@ -91,13 +106,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let app = Router::new()
         .route("/api/me", get(auth::me))
         .route("/api/runs", get(runs::list))
-        .route("/api/runs/{id}", get(runs::detail))
         .route("/api/runs/{id}/events", get(runs::events))
         .fallback_service(ServeDir::new(&web).fallback(ServeFile::new(web.join("index.html"))))
         .with_state(api_pool)
         .merge(chats)
         .merge(agents)
         .merge(cancel)
+        .merge(detail)
         .layer(from_fn_with_state(login.clone(), auth::require))
         .merge(auth::router(login))
         // Outermost, so the logout is covered too.

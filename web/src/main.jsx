@@ -255,7 +255,7 @@ function RunDetail({ id }) {
             <Text>Tokens: {run.tokens ?? "-"}</Text>
             <Text>Cost: {run.cost == null ? "-" : `$${run.cost.toFixed(4)}`}</Text>
           </VStack>
-          {run.transcript_expired && <Banner status="warning" title="The transcript has expired: its session file is no longer available. The summary above is kept." />}
+          {run.transcript_expired && <Banner status="warning" title={`Transcript expired after ${run.retention_days} days. The summary above is kept.`} />}
           {(running ? live : run.transcript)?.map((item, i) => <Step key={i} item={item} />)}
         </>
       )}

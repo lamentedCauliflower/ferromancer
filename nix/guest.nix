@@ -7,7 +7,7 @@ let
   # Non-secret config the backend reads at start.
   configFile = pkgs.writeText "ferromancer.json" (builtins.toJSON {
     operator = cfg.operator.username;
-    inherit (cfg) org agents maxConcurrentRuns chatIdleSeconds;
+    inherit (cfg) org agents maxConcurrentRuns chatIdleSeconds runRetentionDays;
     mirror = mirrorFiles;
     piCommand = cfg.pi.command;
     modelsFile = "${cfg.pi.models}";
@@ -335,6 +335,11 @@ in
     type = lib.types.ints.positive;
     default = 15 * 60;
     description = "How long a Chat Run waits for the next message before it ends (see the host option of the same name).";
+  };
+  options.ferromancer.runRetentionDays = lib.mkOption {
+    type = lib.types.ints.positive;
+    default = 30;
+    description = "Days a finished Run's session file (its transcript) is kept; the Run row is kept forever (see the host option of the same name).";
   };
   options.ferromancer.runBlockedAddresses = lib.mkOption {
     type = lib.types.listOf lib.types.str;
