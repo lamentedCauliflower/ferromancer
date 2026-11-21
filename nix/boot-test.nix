@@ -119,6 +119,7 @@ let
       echo "own=$(curl -s -m 3 http://127.0.0.1:4000/who)"
       ${lib.optionalString net ''echo "internet=$(curl -s -m 5 http://outside:8000/)"''}
       echo "gitea=$(curl -s -m 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/api/healthz)"
+      echo "dns=$(sed -n 's/^nameserver //p' /etc/resolv.conf | head -1)"  # a resolver that reads /etc/resolv.conf itself (Nix's curl, Go) must find a nameserver
     ''; }
     { bash = "touch /tmp/m$$ /var/tmp/m$$ /dev/shm/m$$; ipcmk -Q >/dev/null"; }
     { bash = "while [ -e /run/hold ]; do sleep 1; done"; }
@@ -257,6 +258,7 @@ in
   # The Run supervisor: Workspaces, isolation, the network, provider keys and the backend's systemd rights.
   runs = mk "runs" {
     net = true;
+    extra.services.resolved.enable = true; # as in the microVM, where /etc/resolv.conf is resolved's stub, a file the Run's mask on /run/systemd hides
     header = nodes: ''
       prompts = ${builtins.toJSON (lib.genAttrs [ "base" "owner" "planner" "implementer" "reviewer" ] (n: builtins.readFile ./prompts/${n}.md))}
 

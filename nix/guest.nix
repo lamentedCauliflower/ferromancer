@@ -157,10 +157,14 @@ let
   # gives it the internet and one forward, Gitea, on the Run's own loopback. Pasta sits in the unit's cgroup, so it
   # ends with the unit. Inside, uid 0 is the pool user and its subuid range maps to 1..65536. The netns file must not be
   # named `netns`: rootless Podman keeps its containers' network namespaces in a directory of that name.
+  # The mask on /run/systemd hides the file /etc/resolv.conf points to (resolved's stub), so a resolver that reads it itself (Nix's curl fetching a
+  # `github:` input, Go) finds no nameserver and a Run cannot resolve a name: the guest's upstream resolv.conf is put there instead, copied before the mask.
   runNs = pkgs.writeShellScript "ferro-run-ns" ''
     export _CONTAINERS_USERNS_CONFIGURED=done _CONTAINERS_ROOTLESS_UID=$(${pkgs.coreutils}/bin/id -u) _CONTAINERS_ROOTLESS_GID=$(${pkgs.coreutils}/bin/id -g)
     exec ${pkgs.util-linux}/bin/unshare --user --map-root-user --map-auto --mount -- ${pkgs.runtimeShell} -ec '
+      dns=$(${pkgs.coreutils}/bin/cat /run/systemd/resolve/resolv.conf 2>/dev/null || true)
       ${pkgs.util-linux}/bin/mount -t tmpfs none /run/systemd
+      if [ -n "$dns" ]; then ${pkgs.coreutils}/bin/mkdir /run/systemd/resolve; echo "$dns" > /run/systemd/resolve/stub-resolv.conf; fi
       NS=$XDG_RUNTIME_DIR/pasta-ns; touch "$NS"
       ${pkgs.util-linux}/bin/unshare --net="$NS" true
       ${pkgs.passt}/bin/pasta --config-net -t none -u none -U none --no-map-gw -T ${toString giteaPort} --netns "$NS" >/dev/null

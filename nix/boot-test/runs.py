@@ -23,7 +23,8 @@ for row in ferro.succeed(f"{psql} 'select id, workspace_user, exit_reason, ended
     assert "Permission denied" in out[3], out  # the other Run's home is unreadable
     assert out[4].strip() == f"/run/{user}", out
     assert events[-1]["type"] == "agent_settled"
-    assert out[6].splitlines() == [f"own={user}", "internet=hello-internet", "gitea=200"], out  # same port in both Runs, outbound, Gitea on its own loopback
+    assert out[6].splitlines()[:3] == [f"own={user}", "internet=hello-internet", "gitea=200"], out  # same port in both Runs, outbound, Gitea on its own loopback
+    assert out[6].splitlines()[3] not in ("dns=", "dns=127.0.0.53"), out  # the upstream resolver, not nothing (the mask hid the stub) and not the stub, which is the guest's loopback
     assert out[9].strip() == "tmp=1 vartmp=1 shm=1 ipc=1", out  # only its own leftovers, none of the other Run's or an earlier one's
     # Each Run was pointed at its own Agent's bundle, a writable copy of it, with telemetry and update checks off.
     head, writable, settings, *prompt = out[10].splitlines()
