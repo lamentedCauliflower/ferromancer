@@ -241,7 +241,7 @@ for n in ["dev", "boss"]:
     ferro.fail(bot(n, mirror + "/contents/x", '{"content":"aGk=","branch":"x","old_branch":"main"}') + " -X POST | grep -q '^2'")
     ferro.fail(bot(n, mirror + "/pulls", '{"head":"main","base":"main","title":"t"}') + " | grep -q '^2'")
 ferro.succeed(bot("dev", mirror + "/issues", '{"title":"hire a planner","assignees":["op"]}') + " | grep -q 201")
-ferro.fail("journalctl -u ferromancer --no-pager | grep -q 'ferro/config'")  # the sweep reads the repo without a skip line
+ferro.fail("journalctl -u ferromancer --no-pager | grep -qF 'reading ferro/config failed, skipping it this sweep'")  # the sweep reads the repo without a skip line
 # Tags: only the Operator may push or delete one, on a work repo and on the Config Mirror alike (Gitea has no admin bypass for
 # tags, so the rule names the Operator). The rule is made once and left alone by sweeps and restarts.
 tag_rules = lambda r: ferro.succeed(op + f"/repos/ferro/{r}/tag_protections")

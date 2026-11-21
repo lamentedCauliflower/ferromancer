@@ -177,6 +177,11 @@ pub async fn protect_one(cfg: &Config, name: &str) -> Result<()> {
 }
 
 async fn protect_repo(g: &Gitea, cfg: &Config, name: &str) -> Result<()> {
+    // Two protects of one repo at once (a start's mirror, a repo-created delivery and the sweep's pass) both read no rule and both
+    // create it, and Gitea answers the loser 403 "already exist" (ticket 107): the start's mirror then wrote nothing until its retry.
+    // ponytail: one lock for every repo; protection is a handful of requests per sweep.
+    static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _held = ONE_AT_A_TIME.lock().await;
     let repo = format!("/repos/{name}");
     for agent in cfg.agents.keys() {
         g.as_operator(Method::DELETE, &format!("{repo}/collaborators/{agent}")).send().await?.error_for_status()?;
