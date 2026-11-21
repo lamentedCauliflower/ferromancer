@@ -14,24 +14,32 @@
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
       lib = nixpkgs.lib;
-      hostWith = extra: nixpkgs.lib.nixosSystem {
+      nixos = modules: nixpkgs.lib.nixosSystem {
         inherit system;
-        modules = [
-          self.nixosModules.default
-          extra
-          {
-            services.ferromancer = {
-              enable = true;
-              operator = { username = "op"; email = "op@example.com"; passwordFile = "/run/secrets/op"; };
-              providers.anthropic.apiKeyFile = "/run/secrets/anthropic";
-            };
-            boot.loader.grub.enable = false;
-            fileSystems."/" = { device = "none"; fsType = "tmpfs"; };
-            system.stateVersion = "26.05";
-          }
-        ];
+        modules = [ self.nixosModules.default ] ++ modules;
       };
+      hostWith = extra: nixos [
+        extra
+        {
+          services.ferromancer = {
+            enable = true;
+            operator = { username = "op"; email = "op@example.com"; passwordFile = "/run/secrets/op"; };
+            providers.anthropic.apiKeyFile = "/run/secrets/anthropic";
+          };
+          boot.loader.grub.enable = false;
+          fileSystems."/" = { device = "none"; fsType = "tmpfs"; };
+          system.stateVersion = "26.05";
+        }
+      ];
       host = hostWith { };
+      # The unprivileged dev runner (ticket 102), and the app that boots it: `nix run .#dev-vm -- --dir DIR --secrets DIR`.
+      dev = nixos [ ./nix/dev-vm-host.nix ];
+      devVm = pkgs.callPackage ./nix/dev-vm.nix {
+        runner = dev.config.microvm.vms.ferro.config.config.microvm.declaredRunner;
+        virtiofsd = dev.config.microvm.vms.ferro.config.config.microvm.virtiofsd.package;
+        # The share the app serves itself: its socket is the name the runner's qemu connects to.
+        share = lib.findFirst (s: s.tag == "secrets") (throw "the dev Ferro has no secrets share") dev.config.microvm.vms.ferro.config.config.microvm.shares;
+      };
       # Messages of the failed assertions of a host with `extra` config on top.
       failures = extra: lib.concatStringsSep "\n"
         (map (a: a.message) (lib.filter (a: !a.assertion) (hostWith extra).config.assertions));
@@ -43,12 +51,22 @@
       # What runs inside the Ferro VM; also the node under test.
       nixosModules.guest = ./nix/guest.nix;
 
-      packages.${system}.default = pkgs.callPackage ./nix/package.nix { };
+      packages.${system} = {
+        default = pkgs.callPackage ./nix/package.nix { };
+        dev-vm = devVm;
+      };
+      apps.${system}.dev-vm = {
+        type = "app";
+        program = lib.getExe devVm;
+        meta.description = "Boot a Ferro as an ordinary user (needs /dev/kvm)";
+      };
 
       # boot, runs, sweep, caps, webhook, review, rework-cap, web, chat, chat-questions, flow, containers, workspaces, nix and recovery: the VM test, split into themed checks (nix/boot-test.nix).
       checks.${system} = import ./nix/boot-test.nix { inherit self pkgs; } // {
         # Builds the real microVM runner from a host config with the required options only.
         runner = host.config.microvm.vms.ferro.config.config.microvm.declaredRunner;
+        # The unprivileged dev runner builds (booting it needs KVM and real time, which a build sandbox has not).
+        dev-vm = devVm;
         # Bad Agent config fails the build with a message that names the problem; zero Agents is fine (`runner`).
         agent-assertions =
           let
