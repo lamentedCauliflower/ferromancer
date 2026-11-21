@@ -473,7 +473,9 @@ in
       };
       settings.admin.DISABLE_REGULAR_ORG_CREATION = true;
       settings.service.REQUIRE_SIGNIN_VIEW = true; # nothing is readable anonymously; only the Operator and Agents get in
-      settings.security.ALLOWED_HOST_LIST = "loopback"; # Gitea's own webhook may reach the backend on the loopback (ticket 31); it applies to no other private address
+      # Gitea's system webhook reaches the backend (ticket 31) and nothing else (ticket 97): strict means only listed targets (lax lets public hosts through), by exact IP and port.
+      settings.security.EGRESS_MODE = "strict";
+      settings.security.ALLOWED_HOST_LIST = "127.0.0.1:${toString backendPort}";
       settings.repository.ALLOW_FORK_WITHOUT_MAXIMUM_LIMIT = false; # forks then count against max_repo_creation (0)
     };
 

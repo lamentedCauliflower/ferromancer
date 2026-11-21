@@ -79,6 +79,40 @@ ferro.wait_until_succeeds(f"test $({psql} \"{review_runs} and state = 'succeeded
 ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from claims') = 0")
 assert json.loads(ferro.succeed(f"curl -sf -u op:hunter2hunter2 {gitea}/repos/ferro/r5/pulls/2"))["merged"] is True
 
+# No Agent-made webhooks (ticket 97). An owner Agent is its new repo's admin until the protection runs, and adds hooks to loopback services at once: the backend, nginx,
+# Postgres' port, ::1. Gitea records no creator, so the protection deletes every repo hook and every org hook, and none stays to fire on later events.
+targets = ["http://127.0.0.1:8080/", "http://127.0.0.1:80/", "http://127.0.0.1:5432/", "http://[::1]:80/"]
+hook_body = lambda url: json.dumps({"type": "gitea", "active": True, "events": ["issues"], "config": {"url": url, "content_type": "json"}})
+# With the backend frozen, so the window before the protection is certain: Gitea's repository-created delivery waits in the socket, and is answered once it thaws.
+paused(boss("/orgs/ferro/repos", '{"name":"r6","auto_init":true,"default_branch":"main"}', "POST") + " | grep -q 201",
+       *[boss("/repos/ferro/r6/hooks", hook_body(url), "POST") + " | grep -q 201" for url in targets],  # made while the creator is still admin
+       boss("/orgs/ferro/hooks", hook_body(targets[0]), "POST") + " | grep -q 403")  # an Agent is no org owner
+ferro.wait_until_succeeds(op + "/repos/ferro/r6/hooks | grep -qx '\\[\\]'")  # within one pass
+ferro.wait_until_succeeds(f"test $(curl -s -o /dev/null -w '%{{http_code}}' -u op:hunter2hunter2 {gitea}/repos/ferro/r6/collaborators/boss) = 404")
+gitea_sql = lambda q: ferro.succeed(f"sudo -u gitea psql -d gitea -Atc \"{q}\"").strip()
+tasks = gitea_sql("select count(*) from hook_task")
+ferro.succeed(boss("/repos/ferro/r6/issues", '{"title":"after"}', "POST") + " | grep -q 201")
+ferro.sleep(5)  # a delivery would be queued and attempted by now
+assert gitea_sql("select count(*) from hook_task") == tasks  # no hook, no delivery
+assert gitea_sql("select count(*) from webhook where not is_system_webhook") == "0"
+# The system hook still delivers: its last delivery (r6's creation) got the backend's 204.
+assert gitea_sql("select is_succeed from hook_task where hook_id = (select id from webhook where is_system_webhook) order by id desc limit 1") == "t"
+
+# The sweep strips them as well: hooks the Operator adds to a repo and to the org are gone after the next pass.
+ferro.succeed(op + "/repos/ferro/r6/hooks -d '" + hook_body(targets[1]) + "'")
+ferro.succeed(op + "/orgs/ferro/hooks -d '" + hook_body(targets[1]) + "'")
+assert gitea_sql("select count(*) from webhook where not is_system_webhook") == "2"
+ferro.systemctl("restart ferromancer")
+ferro.wait_until_succeeds("test \"$(sudo -u gitea psql -d gitea -Atc 'select count(*) from webhook where not is_system_webhook')\" = 0")
+
+# Why a hook left behind would not matter much either: Gitea only delivers to the system hook's address (strict egress, exact IP and port). Hooks of a repo Ferro does not manage
+# (the Operator's own) show it: nginx, ::1 and the next port are all refused by the policy, none reaches the service.
+ferro.succeed(op + "/user/repos -d '{\"name\":\"probe\"}'")
+for url in targets[1:]:
+    ferro.succeed(op + "/repos/op/probe/hooks -d '" + hook_body(url) + "'")
+ferro.succeed(op + "/repos/op/probe/issues -d '{\"title\":\"x\"}'")
+ferro.wait_until_succeeds("test \"$(sudo -u gitea psql -d gitea -Atc \"select count(*) from hook_task where is_delivered and not is_succeed and response_content like '%allowed HTTP servers%'\")\" = 3")
+
 # The sweep is the truth: with the hook deleted and the periodic sweep short, a Run still starts on the next sweep.
 for h in hooks():
     ferro.succeed(op + f"/admin/hooks/{h['id']} -X DELETE")

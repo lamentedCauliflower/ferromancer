@@ -126,9 +126,11 @@ fn rule(cfg: &Config, repo: &str) -> Value {
 /// rule is then reset (or recreated) to: no direct push, one approval from the reviewer team and no reviewer still
 /// requested (so reviewers in series all review), only the reviewer team
 /// merges, no admin override, no file patterns that bypass it. The Config Mirror gets its own rule (`rule`). A repo that fails is logged and skipped; only the org listing failing fails the sweep.
+/// Every repo and org webhook is deleted too (ticket 97, `strip_hooks`).
 /// ponytail: lists every repo each sweep; fine for a LAN-sized Ferro. A repo-created webhook (ticket 31) protects a new repo at once; this pass stays the truth.
 pub async fn protect(cfg: &Config) -> Result<()> {
     let g = gitea(cfg)?;
+    strip_hooks(&g, &format!("/orgs/{}/hooks", cfg.org)).await?;
     for page in 1.. {
         let repos: Vec<Value> = g.as_operator(Method::GET, &format!("/orgs/{}/repos?limit=50&page={page}", cfg.org)).send().await?.error_for_status()?.json().await?;
         if repos.is_empty() {
@@ -155,6 +157,8 @@ async fn protect_repo(g: &Gitea, cfg: &Config, name: &str, rule: &Value) -> Resu
     for agent in cfg.agents.keys() {
         g.as_operator(Method::DELETE, &format!("{repo}/collaborators/{agent}")).send().await?.error_for_status()?;
     }
+    // After the stripping above, so the creator cannot add one again.
+    strip_hooks(g, &format!("{repo}/hooks")).await?;
     let path = format!("{repo}/branch_protections");
     let path_rule = format!("{path}/{}", rule["rule_name"].as_str().unwrap_or("main"));
     let current = g.as_operator(Method::GET, &path_rule).send().await?;
@@ -166,6 +170,20 @@ async fn protect_repo(g: &Gitea, cfg: &Config, name: &str, rule: &Value) -> Resu
     let current = tags.into_iter().find(|t| t["name_pattern"] == "*");
     let path_rule = format!("{path}/{}", current.as_ref().map_or(0, |t| t["id"].as_i64().unwrap_or(0)));
     converge(g, &path, &path_rule, current, &tag_rule(&cfg.operator)).await
+}
+
+/// Deletes every webhook at `path` (a repo's or the org's; the system hook is neither). Gitea records no creator, so none can be
+/// told Operator-made from Agent-made, and an Agent's hook on a loopback service is a standing request from Gitea into the guest (ticket 97).
+async fn strip_hooks(g: &Gitea, path: &str) -> Result<()> {
+    loop {
+        let hooks: Vec<Value> = g.as_operator(Method::GET, &format!("{path}?limit=50")).send().await?.error_for_status()?.json().await?;
+        if hooks.is_empty() {
+            return Ok(());
+        }
+        for h in hooks {
+            g.as_operator(Method::DELETE, &format!("{path}/{}", h["id"])).send().await?.error_for_status()?;
+        }
+    }
 }
 
 /// Only the Operator may push or delete a tag, so an Agent cannot fake a release. Gitea has no admin bypass for tags: the Operator is named.
