@@ -311,6 +311,35 @@ assert [r["id"] for r in capped["runs"]] == [int(i) for i in ferro.succeed(f"{ps
 ferro.succeed(f"test $(curl -s -b /tmp/op2 -o /dev/null -w '%{{http_code}}' {ui}/api/agents/nobody) = 404")
 assert code("/tmp/anon", ui + "/api/agents").startswith("401") and code("/tmp/anon", ui + "/api/agents/capped").startswith("401")
 
+# Unpause (ticket 44): `spender` is paused by 0.031 USD of spend against a cap of 0.005. The POST needs the session and the CSRF proof; an Agent that is not paused is a 409.
+unpause = lambda name, hdr=f"-b /tmp/op2 -H 'Origin: {ui}'": ferro.succeed(f"curl -s {hdr} -X POST -o /dev/null -w '%{{http_code}}' {ui}/api/agents/{name}/unpause").strip()
+assert unpause("spender", f"-H 'Origin: {ui}'") == "401"  # no session
+assert unpause("spender", "-b /tmp/op2") == "403"  # a session, but no Origin
+assert unpause("spender", "-b /tmp/op2 -H 'Origin: http://evil.example'") == "403"
+assert unpause("spender", "-b /tmp/op2 -H 'Sec-Fetch-Site: cross-site'") == "403"
+assert code("/tmp/op2", f"{ui}/api/agents/spender/unpause").startswith("405")  # not a GET
+assert unpause("nobody") == "404" and unpause("boss") == "409"  # unknown; not paused
+assert sql("select count(*) from agent_actions") == "0" and get("/spender")["paused"]  # none of it did anything
+ferro.succeed(bot("boss", "/repos/ferro/r1/issues", '{"title":"for the unpaused","assignees":["spender"]}') + " | grep -q 201")
+spender_runs = "select count(*) from runs where agent = 'spender' and repo = 'ferro/r1'"
+ferro.sleep(6)  # three sweeps: paused, so no Run
+assert sql(spender_runs) == "0"
+assert unpause("spender") == "204"
+# The next sweep starts the Run. Every message of the fake Pi costs 0.001 USD: the old 0.031 USD does not pause the Agent again at the first one (as it would
+# if it counted), only the Run's own spend does, once it passes the 0.005 cap: at the sixth message, 0.006 USD.
+ferro.wait_until_succeeds(f"{psql} \"select state || ':' || exit_reason from runs where agent = 'spender' and repo = 'ferro/r1'\" | grep -qx 'failed:cost cap'")
+assert sql("select tokens = 90 and abs(cost - 0.006) < 1e-9 from runs where agent = 'spender' and repo = 'ferro/r1'") == "t"
+assert sql("select paused_until > now() from agents_state where agent = 'spender'") == "t"
+assert sql("select count(*) || '|' || min(actor) || '|' || min(action) || '|' || bool_and(at > now() - interval '5 minutes') || '|' || bool_and(spent_today > 0.03) from agent_actions where agent = 'spender'") == "1|op|unpause|true|true"
+spender = get("/spender")
+assert spender["paused"] and spender["spent_today"] > 0.036 and abs(spender["cap_spent"] - 0.006) < 1e-9 and spender["last_unpause"]["by"] == "op", spender
+# Closing the item keeps it from being Runnable again. A second unpause is recorded too, and with the Agent no longer paused, a third is a 409.
+n = sql("select issue from runs where agent = 'spender' and repo = 'ferro/r1'")
+ferro.succeed(bot("boss", f"/repos/ferro/r1/issues/{n}", '{"state":"closed"}') + " -X PATCH | grep -q 201")
+assert unpause("spender") == "204" and unpause("spender") == "409"
+assert sql("select count(*) from agent_actions where agent = 'spender'") == "2" and abs(get("/spender")["cap_spent"]) < 1e-9
+ferro.wait_until_succeeds("test $(" + psql + " 'select count(*) from runs where ended_at is null') = 0")
+
 # Cancel a Run (ticket 42): the Operator's POST, behind the session and the CSRF layer, stops the unit, records `cancelled` and releases everything the normal way.
 cancel = lambda i, hdr=f"-b /tmp/op2 -H 'Origin: {ui}'": ferro.succeed(f"curl -s -m 20 {hdr} -X POST -o /tmp/cancel.out -w '%{{http_code}} %{{time_total}}' {ui}/api/runs/{i}/cancel").split()
 units = "systemctl list-units --plain --no-legend 'ferro-run-*' | grep -q ."

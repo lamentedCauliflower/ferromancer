@@ -2,6 +2,8 @@
 // is found from the pending question and its stream replays the questions, and each kind of card is answered through the page itself.
 // The Run page (ticket 42): a live Run has a Cancel button that asks first (declining posts nothing, confirming POSTs to the Run's cancel URL
 // and the page then shows the state the API now reports); a finished Run has no button.
+// The Agent page (ticket 44): an unpaused Agent has no Unpause button; a paused one has it, declining the confirmation posts nothing, and confirming POSTs to
+// the Agent's unpause URL and the page then shows it unpaused, with the last unpause (who, when).
 const http = require("http"), fs = require("fs"), os = require("os"), path = require("path"), assert = require("assert"), { spawn } = require("child_process");
 const [chromium, dist] = process.argv.slice(2);
 const q = (id, kind, title, options = [], answer = null) => ({ type: "question", id, kind, title, options, answer });
@@ -13,6 +15,9 @@ const posts = {}; // question id to the bodies posted for it
 const cancels = []; // every POST to a Run's cancel URL
 let run8 = "running"; // the mock Run 8's state, which the cancel POST changes
 const detail = (id, state) => ({ id, agent: "dev", state, trigger: "issue", repo: "ferro/r", issue: 1, started_at: "2026-01-01T00:00:00Z", ended_at: state === "running" ? null : "2026-01-01T00:01:00Z", exit_reason: null, item_url: "http://x/i", tokens: null, cost: null, transcript: [], transcript_expired: false, retention_days: 30 });
+const unpauses = []; // every POST to an Agent's unpause URL
+let paused = true; // the mock Agent "pa"'s pause, which the unpause POST lifts
+const agent = (name, p, last) => ({ name, role: "implementer", description: "d", reports_to: null, model: "m", chatable: false, healthy: true, reason: null, paused: p, paused_until: p ? "2099-01-01T00:00:00Z" : null, limits: { daily_cost_cap: 1, run_timeout: 60, max_concurrent_runs: null }, spent_today: 2, cap_spent: last ? 0 : 2, last_unpause: last, runs: [] });
 const expired = { ...detail(10, "succeeded"), transcript: null, transcript_expired: true, retention_days: 45 };
 const server = http.createServer((req, res) => {
   let body = "";
@@ -28,6 +33,13 @@ const server = http.createServer((req, res) => {
     if (req.url === "/api/runs/9") return res.end(JSON.stringify(detail(9, "succeeded")));
     if (req.url === "/api/runs/8") return res.end(JSON.stringify(detail(8, run8)));
     if (req.url === "/api/runs/8/events") return res.writeHead(200, { "content-type": "text/event-stream" }).write(": live\n\n"); // left open
+    if (req.url === "/api/agents/pa") return res.end(JSON.stringify(agent("pa", paused, paused ? null : { by: "op", at: "2026-01-01T00:00:00Z" })));
+    if (req.url === "/api/agents/ok") return res.end(JSON.stringify(agent("ok", false, null)));
+    if (req.method === "POST" && req.url === "/api/agents/pa/unpause") {
+      unpauses.push(req.url);
+      paused = false;
+      return res.writeHead(204).end();
+    }
     if (req.method === "POST" && req.url === "/api/runs/8/cancel") {
       cancels.push(req.url);
       run8 = "cancelled";
@@ -128,6 +140,23 @@ server.listen(0, "127.0.0.1", async () => {
   await until(`!(${cancel})`, "the button gone");
   assert.strictEqual(dialogs.length, 2);
   assert.deepStrictEqual(cancels, ["/api/runs/8/cancel"]);
+  // The Agent page: no button unless paused; declining posts nothing; confirming POSTs and the page shows it unpaused with who unpaused it.
+  await cdp("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/agents/ok` });
+  await text("Last unpause: -");
+  assert.strictEqual(await ev(`[...document.querySelectorAll("button")].some(b => b.textContent === "Unpause")`), false);
+  await cdp("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/agents/pa` });
+  const unpause = `[...document.querySelectorAll("button")].find(b => b.textContent === "Unpause")`;
+  await until(`!!(${unpause})`, "Unpause");
+  accept = false;
+  await ev(`${unpause}.click()`);
+  assert.strictEqual(dialogs.length, 3);
+  assert.deepStrictEqual(unpauses, [], "declined: nothing posted");
+  accept = true;
+  await ev(`${unpause}.click()`);
+  await text("Last unpause: op,");
+  await until(`!(${unpause})`, "the button gone");
+  assert.strictEqual(dialogs.length, 4);
+  assert.deepStrictEqual(unpauses, ["/api/agents/pa/unpause"]);
   console.log("question card: ok");
   proc.kill(); server.close(); process.exit(0);
 });

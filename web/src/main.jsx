@@ -145,11 +145,20 @@ function AgentList() {
 function AgentDetail({ name }) {
   const [agent, setAgent] = useState(null);
   const [error, setError] = useState(null);
-  useEffect(() => {
+  const [unpauseError, setUnpauseError] = useState(null);
+  const load = () =>
     fetch(`/api/agents/${encodeURIComponent(name)}`)
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(r.status === 404 ? "no such Agent" : `${r.status}`))))
       .then(setAgent, (e) => setError(e.message));
-  }, [name]);
+  useEffect(() => { load(); }, [name]);
+  // A 409 means it was not paused any more (someone else unpaused, or the day turned): the reload shows how it stands.
+  const unpause = () => {
+    if (!confirm(`Unpause ${name}? Its Runnable items start at the next sweep, and it may spend up to its daily cost cap again from now.`)) return;
+    fetch(`/api/agents/${encodeURIComponent(name)}/unpause`, { method: "POST" })
+      .then((r) => (r.ok || r.status === 409 ? setUnpauseError(null) : failure(r)))
+      .catch((e) => setUnpauseError(e.message))
+      .finally(load);
+  };
   const cap = agent?.limits.daily_cost_cap;
   return (
     <VStack gap={4} padding={4}>
@@ -160,7 +169,8 @@ function AgentDetail({ name }) {
         <>
           {!agent.healthy && <Banner status="error" title={`Unhealthy: ${agent.reason}`} />}
           {agent.paused && <Banner status="warning" title={`Paused until ${agent.paused_until}`} />}
-          {/* Ticket 44 puts the unpause button here, shown while `agent.paused`. */}
+          {unpauseError && <Banner status="error" title={`Could not unpause: ${unpauseError}`} />}
+          {agent.paused && <Button label="Unpause" variant="secondary" onClick={unpause} />}
           <VStack gap={1}>
             <Text>Role: {agent.role}</Text>
             <Text>Description: {agent.description}</Text>
@@ -172,7 +182,9 @@ function AgentDetail({ name }) {
             <Text>Run timeout: {agent.limits.run_timeout} s</Text>
             <Text>Concurrent Runs: {agent.limits.max_concurrent_runs ?? "no cap of its own"}</Text>
             <Text>Spent today (UTC): {usd(agent.spent_today)}{cap == null ? "" : ` of ${usd(cap)}`}</Text>
+            {cap != null && agent.cap_spent !== agent.spent_today && <Text>Counted toward the cap (since the last unpause): {usd(agent.cap_spent)}</Text>}
             <Text>Paused until: {agent.paused_until ? <Timestamp value={agent.paused_until} format="date_time" /> : "-"}</Text>
+            <Text>Last unpause: {agent.last_unpause ? <>{agent.last_unpause.by}, <Timestamp value={agent.last_unpause.at} format="date_time" /></> : "-"}</Text>
           </VStack>
           <Heading level={2}>Recent Runs</Heading>
           <Table data={agent.runs} columns={columns} idKey="id" />

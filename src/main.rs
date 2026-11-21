@@ -47,7 +47,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     tokio::spawn(async move { axum::serve(ctl, ctl_app).await });
 
     let login = auth::Auth::from_env(pool.clone(), provision::gitea(&cfg)?);
-    let agents = agents::router(pool.clone(), cfg.clone());
+    // A delivery of Gitea's system webhook (ticket 31) or an unpause (ticket 44) wakes the sweep early. At most one wake-up is kept, so a burst costs one more sweep.
+    let wake = Arc::new(tokio::sync::Notify::new());
+    let agents = agents::router(pool.clone(), cfg.clone(), wake.clone());
     let chats = conversations::router(pool.clone(), cfg.clone(), supervisor.clone(), provision::gitea(&cfg)?.base.trim_end_matches("/api/v1").into());
     let api_pool = pool.clone();
     let detail = Router::new().route("/api/runs/{id}", get(runs::detail)).with_state((pool.clone(), days));
@@ -63,8 +65,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         }
     });
     let cancel = Router::new().route("/api/runs/{id}/cancel", post(runs::cancel)).with_state((pool.clone(), supervisor.clone()));
-    // A delivery of Gitea's system webhook (ticket 31) wakes the sweep early. At most one wake-up is kept, so a burst costs one more sweep.
-    let wake = Arc::new(tokio::sync::Notify::new());
     let hooks = hooks::router(std::env::var("FERRO_WEBHOOK_SECRET_FILE").unwrap_or_else(|_| "/state/ferromancer-oauth/webhook-secret".into()), wake.clone(), cfg.clone());
     tokio::spawn(async move {
         let every = std::time::Duration::from_secs(std::env::var("FERRO_SWEEP_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(60));

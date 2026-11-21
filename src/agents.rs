@@ -1,10 +1,12 @@
 //! `GET /api/agents`: every Agent with its summary.
 //! `GET /api/agents/{name}`: one Agent with its limits, today's spend and recent Runs.
-use crate::{provision::{Agent, Config}, runs::{self, Filters, Run}, supervisor::spent_today};
-use axum::{extract::{Path, Query, State}, http::StatusCode, routing::get, Json, Router};
+//! `POST /api/agents/{name}/unpause` (ticket 44): the Operator lifts the cost cap's pause.
+use crate::{auth::Login, provision::{Agent, Config}, runs::{self, Filters, Run}, supervisor::{cap_spent, spent_today, SPENT_TODAY}};
+use axum::{extract::{Path, Query, State}, http::StatusCode, routing::{get, post}, Extension, Json, Router};
 use serde::Serialize;
 use sqlx::PgPool;
 use std::{collections::HashMap, sync::Arc};
+use tokio::sync::Notify;
 
 type Failure = (StatusCode, String);
 
@@ -12,10 +14,12 @@ type Failure = (StatusCode, String);
 struct Agents {
     db: PgPool,
     cfg: Arc<Config>,
+    /// Wakes the sweep, so what the unpause made Runnable starts now.
+    wake: Arc<Notify>,
 }
 
-pub fn router(db: PgPool, cfg: Arc<Config>) -> Router {
-    Router::new().route("/api/agents", get(list)).route("/api/agents/{name}", get(detail)).with_state(Agents { db, cfg })
+pub fn router(db: PgPool, cfg: Arc<Config>, wake: Arc<Notify>) -> Router {
+    Router::new().route("/api/agents", get(list)).route("/api/agents/{name}", get(detail)).route("/api/agents/{name}/unpause", post(unpause)).with_state(Agents { db, cfg, wake })
 }
 
 fn ise(e: impl std::fmt::Display) -> Failure {
@@ -86,8 +90,18 @@ struct Detail {
     limits: Limits,
     /// USD the Agent's Runs have cost today (UTC), the figure the cap is checked against.
     spent_today: f64,
+    /// The part of it the cap counts: spend since the last unpause today (all of it if none).
+    cap_spent: f64,
+    /// The Operator's latest unpause: who and when (RFC 3339, UTC).
+    last_unpause: Option<LastUnpause>,
     /// Newest first; `GET /api/runs?agent=` has the rest.
     runs: Vec<Run>,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+struct LastUnpause {
+    by: String,
+    at: String,
 }
 
 const RECENT_RUNS: i64 = 10;
@@ -101,7 +115,66 @@ async fn detail(State(s): State<Agents>, Path(name): Path<String>) -> Result<Jso
     Ok(Json(Detail {
         limits: Limits { daily_cost_cap: a.daily_cost_cap, run_timeout: a.run_timeout, max_concurrent_runs: a.max_concurrent_runs },
         spent_today: spent_today(&s.db, &name).await.map_err(ise)?,
+        cap_spent: cap_spent(&s.db, &name).await.map_err(ise)?,
+        last_unpause: sqlx::query_as("select actor as by, to_char(at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as at from agent_actions where agent = $1 and action = 'unpause' order by id desc limit 1")
+            .bind(&name).fetch_optional(&s.db).await.map_err(ise)?,
         agent: summary(&name, a, h),
         runs,
     }))
+}
+
+/// Clears the pause and records it with the Operator's login from the session, in one statement. 404: no such Agent; 409: not paused.
+/// The row notes today's spend (`SPENT_TODAY`), which `cap_spent` subtracts: unpausing lets the Agent spend a full cap again, the old spend not pausing it afresh.
+async fn unpause(State(s): State<Agents>, Extension(Login(actor)): Extension<Login>, Path(name): Path<String>) -> Result<StatusCode, Failure> {
+    if !s.cfg.has_agent(&name) {
+        return Err((StatusCode::NOT_FOUND, format!("no Agent named {name}")));
+    }
+    if !unpaused(&s.db, &name, &actor).await.map_err(ise)? {
+        return Err((StatusCode::CONFLICT, format!("{name} is not paused")));
+    }
+    s.wake.notify_one();
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// False when the Agent was not paused (no row, or `paused_until` not in the future): nothing is recorded then.
+async fn unpaused(db: &PgPool, agent: &str, actor: &str) -> sqlx::Result<bool> {
+    let done = sqlx::query(&format!(
+        "with p as (update agents_state set paused_until = null where agent = $1 and paused_until > now() returning agent)
+         insert into agent_actions (agent, action, actor, spent_today) select agent, 'unpause', $2, {SPENT_TODAY} from p"
+    ))
+    .bind(agent)
+    .bind(actor)
+    .execute(db)
+    .await?;
+    Ok(done.rows_affected() == 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn run(db: &PgPool, cost: f64) {
+        sqlx::query("insert into runs (agent, workspace_user, state, started_at, cost) values ('a', 'u', 'succeeded', now(), $1)").bind(cost).execute(db).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn unpause_counts_only_later_spend_toward_the_cap() {
+        let (db, _pg) = crate::testdb::migrated().await;
+        run(&db, 0.04).await;
+        assert!(!unpaused(&db, "a", "op").await.unwrap(), "no agents_state row: not paused");
+        sqlx::query("insert into agents_state (agent, healthy, paused_until) values ('a', true, now() + interval '1 hour')").execute(&db).await.unwrap();
+        assert!((cap_spent(&db, "a").await.unwrap() - 0.04).abs() < 1e-9, "before: all of today's spend");
+        assert!(unpaused(&db, "a", "op").await.unwrap());
+        assert!(!unpaused(&db, "a", "op").await.unwrap(), "no longer paused");
+        assert!(cap_spent(&db, "a").await.unwrap().abs() < 1e-9, "the old spend no longer counts");
+        assert!((spent_today(&db, "a").await.unwrap() - 0.04).abs() < 1e-9, "but it is still today's spend");
+        run(&db, 0.003).await;
+        assert!((cap_spent(&db, "a").await.unwrap() - 0.003).abs() < 1e-9, "new spend does");
+        let acts: Vec<(String, String)> = sqlx::query_as("select actor, action from agent_actions where agent = 'a'").fetch_all(&db).await.unwrap();
+        assert_eq!(acts, [("op".into(), "unpause".into())]);
+        // Paused again by the new spend, then unpaused again: the baseline moves up to the spend at that moment.
+        sqlx::query("update agents_state set paused_until = now() + interval '1 hour' where agent = 'a'").execute(&db).await.unwrap();
+        assert!(unpaused(&db, "a", "op").await.unwrap());
+        assert!(cap_spent(&db, "a").await.unwrap().abs() < 1e-9);
+    }
 }
