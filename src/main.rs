@@ -96,7 +96,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             if full {
                 due = tokio::time::Instant::now() + every;
             }
-            tokio::select! { _ = tokio::time::sleep_until(due) => {}, _ = wake.notified() => {} }
+            tokio::select! { _ = tokio::time::sleep_until(due) => {}, _ = wake.notified() => eprintln!("sweep: woken early") }
         }
     });
 

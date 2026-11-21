@@ -1,5 +1,5 @@
 # The webhook wake-up (ticket 31, ADR 0004): Gitea's system webhook only wakes the sweep early. The periodic sweep is 600 s here, so whatever
-# happens within seconds below was woken by a delivery. The sweep stays the truth: with the hook gone, a short periodic sweep still starts Runs.
+# happens within the generous bounds below was woken by a delivery. The sweep stays the truth: with the hook gone, a short periodic sweep still starts Runs.
 import hashlib
 import hmac
 import time
@@ -8,6 +8,10 @@ up()
 ferro.wait_until_succeeds(op + "/repos/ferro/config/branch_protections | grep -q '\"rule_name\"'")  # the first pass has provisioned and protected
 ferro.sleep(8)  # and swept: the next periodic pass is 600 s away
 hooks = lambda: json.loads(ferro.succeed(op + "/admin/hooks"))
+
+# Time proves nothing under load (16 VMs at once): what proves a delivery did the waking is the periodic sweep being 600 s away, so a Run that starts within the generous
+# bounds below (120 s) cannot be the periodic one, and the backend's "woken early" line for the sweep it started in.
+woken = lambda: int(ferro.succeed("journalctl -u ferromancer --no-pager | grep -c 'sweep: woken early' || true"))
 
 # Bootstrap made one system hook, to the backend's loopback, with the events the wake-up needs, and the secret only the backend's group reads.
 [hook] = hooks()
@@ -45,7 +49,7 @@ ferro.wait_until_succeeds(op + "/repos/ferro/r2/branch_protections/main | grep -
 ferro.wait_until_succeeds(f"test $(curl -s -o /dev/null -w '%{{http_code}}' -u op:hunter2hunter2 {gitea}/repos/ferro/r2/collaborators/boss) = 404")
 protected = time.monotonic() - t0
 print(f"repository protected {protected:.1f}s after its creation")
-assert protected < 15, protected
+assert protected < 120, protected  # the periodic pass is 600 s away
 ferro.succeed(f"cd /tmp && git clone -q http://boss:$({tok.format('boss')})@127.0.0.1/gitea/ferro/r2.git r2 && cd r2 && echo x > x.txt && git add x.txt && {git} commit -qm x")
 ferro.fail("cd /tmp/r2 && git push origin HEAD:main")
 
@@ -54,12 +58,12 @@ ferro.succeed(boss("/repos/ferro/r2/issues", '{"title":"blocker"}', "POST") + " 
 ferro.succeed(boss("/repos/ferro/r2/issues", '{"title":"build it"}', "POST") + " | grep -q 201")
 task = "select count(*) from runs where repo = 'ferro/r2' and issue = 2"
 assert ferro.succeed(f"{psql} \"{task}\"").strip() == "0"
-t0 = time.monotonic()
+t0, wakes = time.monotonic(), woken()
 ferro.succeed(boss("/repos/ferro/r2/issues/2", '{"assignees":["dev"]}', "PATCH") + " | grep -q 201")
 ferro.wait_until_succeeds(f"test $({psql} \"{task}\") = 1")
 started = time.monotonic() - t0
 print(f"Run started {started:.1f}s after the assignment")
-assert started < 10, started
+assert started < 120 and woken() > wakes, (started, wakes, woken())  # woken by the delivery, long before the periodic sweep
 ferro.wait_until_succeeds(f"test $({psql} \"{task} and state = 'succeeded'\") = 1")
 ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from claims') = 0")
 
@@ -69,12 +73,12 @@ ferro.succeed(boss("/repos/ferro/r5/issues", '{"title":"ship it"}', "POST") + " 
 ferro.succeed(f"cd /tmp && git clone -q http://dev:$({tok.format('dev')})@127.0.0.1/gitea/ferro/r5.git r5 && cd r5 && git checkout -q -b feat && echo from-the-pr > pr.txt && git add pr.txt && {git} commit -qm feat && git push -q origin feat")
 ferro.succeed(bot("dev", "/repos/ferro/r5/pulls", json.dumps({"head": "feat", "base": "main", "title": "ship", "body": "Closes #1"})) + " | grep -q 201")  # number 2
 review_runs = "select count(*) from runs where repo = 'ferro/r5' and issue = 2 and trigger = 'review'"
-t0 = time.monotonic()
+t0, wakes = time.monotonic(), woken()
 ferro.succeed(bot("dev", "/repos/ferro/r5/pulls/2/requested_reviewers", '{"reviewers":["rev"]}') + " | grep -q 201")
 ferro.wait_until_succeeds(f"test $({psql} \"{review_runs}\") = 1")
 reviewed = time.monotonic() - t0
 print(f"review Run started {reviewed:.1f}s after the request")
-assert 4 < reviewed < 20, reviewed  # after the quiet, long before the periodic sweep
+assert 4 < reviewed < 120 and woken() > wakes, (reviewed, wakes, woken())  # after the quiet, long before the periodic sweep
 ferro.wait_until_succeeds(f"test $({psql} \"{review_runs} and state = 'succeeded'\") = 1")
 ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from claims') = 0")
 assert json.loads(ferro.succeed(f"curl -sf -u op:hunter2hunter2 {gitea}/repos/ferro/r5/pulls/2"))["merged"] is True
