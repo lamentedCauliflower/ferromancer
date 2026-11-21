@@ -85,22 +85,25 @@ pub struct Gitea {
     pub base: String,
     /// The Operator's Gitea user (admin): Ferromancer acts as it, and an Escalation assigns to it.
     pub operator: String,
-    password: String,
+    /// Bootstrap's access token for the Operator (ticket 65), read on every request: bootstrap may replace it while we run.
+    token_file: String,
 }
 
 impl Gitea {
+    /// Basic auth with the token as the password: Gitea's tokens API (Agents' tokens) refuses the `token` header. Not the Operator's
+    /// password, so two-factor auth cannot get in the way. A missing file sends an empty token, which Gitea answers with a 401.
     pub fn as_operator(&self, method: Method, path: &str) -> RequestBuilder {
-        self.http.request(method, format!("{}{path}", self.base)).basic_auth(&self.operator, Some(&self.password))
+        let token = std::fs::read_to_string(&self.token_file).unwrap_or_default();
+        self.http.request(method, format!("{}{path}", self.base)).basic_auth(&self.operator, Some(token.trim_end()))
     }
 }
 
 pub fn gitea(cfg: &Config) -> Result<Gitea> {
-    let creds = std::env::var("CREDENTIALS_DIRECTORY")?;
     Ok(Gitea {
         http: Client::new(),
         base: std::env::var("FERRO_GITEA_API").unwrap_or_else(|_| "http://127.0.0.1:3000/api/v1".into()),
         operator: cfg.operator.clone(),
-        password: std::fs::read_to_string(format!("{creds}/operator-password"))?.trim_end().to_string(),
+        token_file: std::env::var("FERRO_GITEA_TOKEN_FILE").unwrap_or_else(|_| "/state/ferromancer-oauth/admin-token".into()),
     })
 }
 

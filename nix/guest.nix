@@ -39,11 +39,18 @@ let
   ferroUrl = lib.removeSuffix "/gitea/" cfg.rootUrl; # where browsers reach the backend
   # Where bootstrap leaves the OAuth2 application's id and secret for the backend (the login, ticket 38).
   oauthFile = "/state/ferromancer-oauth/app.json";
-  # Idempotent: converges the Operator admin (and its password), the (private) org and the UI's OAuth2 application. Runs as the gitea user.
-  # ponytail: the password is briefly in the gitea CLI argv (no file option); email/admin-flag drift is not repaired.
+  # Where bootstrap leaves the Operator's access token for the backend (ticket 65): all the backend's Gitea calls use it. A file next to the OAuth
+  # one, not a database row: bootstrap runs as the gitea user, which cannot write Ferromancer's database, and the token must exist before the backend works.
+  tokenFile = "/state/ferromancer-oauth/admin-token";
+  # What the backend does as the Operator: Agents (write:admin, and write:user for their tokens), teams (write:organization), repos, protection
+  # and the mirror (write:repository), Escalations (write:issue). Sorted, as the token list shows them.
+  tokenScopes = [ "write:admin" "write:issue" "write:organization" "write:repository" "write:user" ];
+  # Idempotent: converges the Operator admin (and its password), its `ferromancer` access token, the (private) org and the UI's OAuth2 application. Runs as the gitea user.
+  # ponytail: the password is briefly in the gitea CLI argv (no file option); email/admin-flag drift is not repaired. Only the CLI uses the
+  # password: every API call is made by token, so two-factor auth on the Operator breaks nothing.
   bootstrap = pkgs.writeShellApplication {
     name = "ferromancer-bootstrap";
-    runtimeInputs = [ pkgs.curl pkgs.jq gitea ];
+    runtimeInputs = [ pkgs.curl pkgs.jq pkgs.postgresql gitea ];
     text = ''
       until curl -sf ${api}/healthz >/dev/null; do sleep 1; done
       pw=$(cat "$CREDENTIALS_DIRECTORY/operator-password")
@@ -51,8 +58,19 @@ let
         --username ${lib.escapeShellArg cfg.operator.username} --email ${lib.escapeShellArg cfg.operator.email} --password "$pw" \
         || gitea admin user change-password --must-change-password=false \
         --username ${lib.escapeShellArg cfg.operator.username} --password "$pw"
-      # curl -K - keeps the credentials out of argv.
-      call() { printf 'user = "%s:%s"\n' ${lib.escapeShellArg cfg.operator.username} "$pw" | curl -sS -K - -H 'Content-Type: application/json' "$@"; }
+      # The token is the Basic "password" (and curl -K - keeps it out of argv): Gitea's tokens API takes no `token` header, only Basic, which a token passes too.
+      call() { printf 'user = "%s:%s"\n' ${lib.escapeShellArg cfg.operator.username} "$(cat ${tokenFile})" | curl -sS -K - -H 'Content-Type: application/json' "$@"; }
+      # Gitea shows a token's secret once, so the file's is reused only while it works and its token has exactly the scopes. Otherwise the token of that
+      # name is dropped (in Gitea's database: with the secret lost, no API call can) and made again by the CLI, which needs no password, so no 2FA code.
+      scopes=${lib.escapeShellArg (builtins.toJSON tokenScopes)}
+      if ! { [ -s ${tokenFile} ] && call -f ${api}/v1/users/${lib.escapeShellArg cfg.operator.username}/tokens \
+          | jq -e --argjson s "$scopes" '[.[] | select(.name == "ferromancer")] | length == 1 and (.[0].scopes | sort) == $s' >/dev/null; }; then
+        psql -h /run/postgresql -d gitea -qAt -v op=${lib.escapeShellArg cfg.operator.username} <<<"delete from access_token where name = 'ferromancer' and uid = (select id from \"user\" where lower_name = lower(:'op'))"
+        # Group ferromancer (the directory is setgid) reads it, nobody else.
+        (umask 037; gitea admin user generate-access-token --raw --username ${lib.escapeShellArg cfg.operator.username} --token-name ferromancer \
+          --scopes "$(jq -r 'join(",")' <<<"$scopes")" >${tokenFile}.new)
+        mv ${tokenFile}.new ${tokenFile}
+      fi
       if [ "$(call -o /dev/null -w '%{http_code}' ${api}/v1/orgs/${lib.escapeShellArg cfg.org})" = 404 ]; then
         call -f -o /dev/null -d ${lib.escapeShellArg (builtins.toJSON { username = cfg.org; visibility = "private"; })} ${api}/v1/orgs
       fi
@@ -390,6 +408,7 @@ in
       environment.FERRO_CONFIG = configFile;
       environment.FERRO_URL = ferroUrl;
       environment.FERRO_OAUTH_FILE = oauthFile;
+      environment.FERRO_GITEA_TOKEN_FILE = tokenFile;
       environment.FERRO_WEB = "${cfg.package.web}";
       environment.DATABASE_URL = "postgres://ferromancer@localhost/ferromancer?host=/run/postgresql"; # socket wins over host; peer auth
       serviceConfig = {
@@ -398,9 +417,7 @@ in
         # The socket Runs are started on (no scheduler yet); a pool user cannot even reach it.
         RuntimeDirectory = "ferromancer";
         RuntimeDirectoryMode = "0700";
-        # The share's files are root-owned and 0400; systemd reads them and gives this unit alone a private copy.
-        # Provider keys are not loaded: a missing one is its Agents' health (provisioning asks ferro-run), not this unit's failure.
-        LoadCredential = [ "operator-password:${cfg.operator.passwordFile}" ];
+        # No credentials: not the Operator's password (only bootstrap reads it), not provider keys (a missing one is its Agents' health, provisioning asks ferro-run).
         Restart = "on-failure";
         RestartSec = 2;
       };
@@ -413,7 +430,7 @@ in
       "d /state/ferromancer/memory 0700 ferromancer ferromancer -" # Chat Memory files, one per chatable Agent
       "d /state/ferromancer/conversations 0700 ferromancer ferromancer -" # Chat Runs' session files, one directory per Conversation
       "D /state/workspaces 0711 root root -" # the Workspaces volume's root (host.nix mounts it here; one directory per pool user); what a crash left is removed at boot
-      "d /state/ferromancer-oauth 2750 gitea ferromancer -" # written by bootstrap, read by the backend
+      "d /state/ferromancer-oauth 2750 gitea ferromancer -" # written by bootstrap (the OAuth app, the Operator's token), read by the backend
     ];
 
     services.gitea = {

@@ -258,13 +258,15 @@ ferro.sleep(3)
 assert commits() == n_before + 1
 assert [tag_rules(r) for r in ["r1", "config"]] == rules_before and ferro.succeed(tag_writes) == tag_writes_before, "a sweep or restart rewrote a tag rule that was already right"
 
-# Secrets: the service reads its credentials (the Operator's password; provider keys go to Runs alone, so a missing
-# one does not stop it); a pool user can read neither the files nor the service's copies.
-ferro.succeed("sudo -u ferromancer grep -q hunter2hunter2 /run/credentials/ferromancer.service/operator-password")
-ferro.fail("ls /run/credentials/ferromancer.service/ | grep -q provider")
-ferro.fail("sudo -u ferromancer cat /run/host-secrets/anthropic")
+# Secrets: the backend has no credentials at all (the Operator's password is bootstrap's alone, ticket 65; provider keys go to
+# Runs alone, so a missing one does not stop it); a pool user can read neither the files nor bootstrap's copy.
+# (`systemctl show -p LoadCredential` prints [unprintable] for any unit, empty or not, so the unit file is read.)
+ferro.fail("systemctl cat ferromancer | grep -i credential")
+ferro.succeed("systemctl cat ferromancer-bootstrap | grep -q 'LoadCredential=operator-password'")
+ferro.fail("ls /run/credentials/ferromancer.service")
+ferro.fail("sudo -u ferromancer cat /run/host-secrets/op /run/host-secrets/anthropic")
 ferro.fail("sudo -u pool1 cat /run/host-secrets/op /run/host-secrets/anthropic")
-ferro.fail("sudo -u pool1 cat /run/credentials/ferromancer.service/operator-password")
+ferro.fail("sudo -u pool1 cat /run/credentials/ferromancer-bootstrap.service/operator-password")
 ferro.fail("sudo -u gitea cat /run/host-secrets/anthropic")
 
 # Bootstrap made the Operator an admin who can log in, plus the org; only admins may make more.
@@ -276,6 +278,49 @@ ferro.systemctl("restart ferromancer-bootstrap")  # second run: no error, nothin
 assert ferro.succeed(org) == org_before
 ferro.succeed("curl -sf -u op:hunter2hunter2 -H 'Content-Type: application/json' http://127.0.0.1/gitea/api/v1/admin/users -d '{\"username\":\"u\",\"email\":\"u@example.com\",\"password\":\"hunter2hunter2\",\"must_change_password\":false}'")
 ferro.succeed("test $(curl -s -o /dev/null -w '%{http_code}' -u u:hunter2hunter2 -H 'Content-Type: application/json' http://127.0.0.1/gitea/api/v1/orgs -d '{\"username\":\"x\"}') = 403")
+
+# Ferromancer's own token (ticket 65): bootstrap minted `ferromancer` on the Operator's account, with its scopes, into a file only the backend's group reads.
+tfile = "/state/ferromancer-oauth/admin-token"
+scopes = ["write:admin", "write:issue", "write:organization", "write:repository", "write:user"]
+op_tokens = lambda: json.loads(ferro.succeed(f"curl -sf -u op:hunter2hunter2 {gitea}/users/op/tokens"))
+op_ids = lambda: sorted(t["id"] for t in op_tokens())  # not the whole list: Gitea stamps a token with when it was last used
+mine = lambda: [t for t in op_tokens() if t["name"] == "ferromancer"]
+as_ferro = lambda path="/user": f"curl -s -o /dev/null -w '%{{http_code}}' -H \"Authorization: token $(cat {tfile})\" {gitea}{path}"
+assert ferro.succeed(f"stat -c '%a %U:%G' {tfile}").strip() == "640 gitea:ferromancer"
+ferro.succeed(f"sudo -u ferromancer cat {tfile}")
+ferro.fail(f"sudo -u pool1 cat {tfile}")
+assert len(mine()) == 1 and sorted(mine()[0]["scopes"]) == scopes, mine()
+assert ferro.succeed(as_ferro()) == "200" and ferro.succeed(as_ferro("/admin/users")) == "200"
+secret_before, op_before = ferro.succeed(f"cat {tfile}"), op_ids()
+ferro.systemctl("restart ferromancer-bootstrap")  # the working token is reused: same secret, no new token
+assert ferro.succeed(f"cat {tfile}") == secret_before and op_ids() == op_before
+
+# Two-factor auth on the Operator. Gitea can enroll TOTP only in its web UI, so a `two_factor` row stands in for it (it is what Gitea
+# looks up): the password stops working over the API, and with it nothing of Ferromancer's, bootstrap included. Even with the token file lost
+# (re-minted by the CLI, the old token dropped), and an Agent's token missing (minted again through the tokens API, which wants Basic auth).
+basic = f"curl -s -o /dev/null -w '%{{http_code}}' -u op:hunter2hunter2 {gitea}/user"
+assert ferro.succeed(basic) == "200"
+ferro.succeed("""sudo -u gitea psql -d gitea -c "insert into two_factor (uid, secret, scratch_salt, scratch_hash, last_used_passcode, created_unix, updated_unix) values ((select id from \\"user\\" where lower_name = 'op'), 'x', 'x', 'x', '', 0, 0)" """)
+assert ferro.succeed(basic) != "200", "the password still works with 2FA enrolled"
+ferro.systemctl("restart ferromancer-bootstrap")
+assert ferro.succeed(f"cat {tfile}") == secret_before
+ferro.succeed(f"rm {tfile}")
+ferro.systemctl("restart ferromancer-bootstrap")
+secret_after = ferro.succeed(f"cat {tfile}")
+assert secret_after != secret_before and ferro.succeed(f"stat -c '%a %U:%G' {tfile}").strip() == "640 gitea:ferromancer"
+assert ferro.succeed(f"curl -s -o /dev/null -w '%{{http_code}}' -H 'Authorization: token {secret_before.strip()}' {gitea}/user") == "401"
+assert ferro.succeed(as_ferro()) == "200"
+old_dev = sql("select token from agent_tokens where agent = 'dev'")
+sql("delete from agent_tokens where agent = 'dev'")
+ferro.systemctl("restart ferromancer")
+ferro.wait_until_succeeds(f"test -n \"$({psql} \"select token from agent_tokens where agent = 'dev'\")\"")
+assert sql("select token from agent_tokens where agent = 'dev'") != old_dev
+ferro.wait_until_succeeds(health("dev") + " | grep -qx 'true:none'")
+assert ferro.succeed(bot("dev", "/user")) == "200"
+ferro.succeed("""sudo -u gitea psql -d gitea -c "delete from two_factor" """)
+assert ferro.succeed(basic) == "200"
+op_after = op_ids()
+assert len(mine()) == 1 and len(op_after) == len(op_before), "a token was left behind"
 
 # Clone, push and fetch through the sub-path, including an escaped branch name.
 api = "curl -sf -u op:hunter2hunter2 -H 'Content-Type: application/json' http://127.0.0.1/gitea/api/v1"
@@ -298,5 +343,7 @@ ferro.wait_for_open_port(80)
 ferro.succeed("test -e /state/marker")
 ferro.fail("test -e /root-marker")
 ferro.wait_for_unit("ferromancer-bootstrap.service")  # second boot
+assert ferro.succeed(f"cat {tfile}") == secret_after, "a reboot replaced the token file"
+assert op_ids() == op_after, "a reboot made a new token"
 ferro.succeed("curl -sf -u op:hunter2hunter2 http://127.0.0.1/gitea/api/v1/user")
 assert ferro.succeed(org) == org_before

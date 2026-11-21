@@ -4,9 +4,11 @@
 
 **Blocked by:** 06 (Create the Operator account and org at bootstrap)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Bootstrap mints, or reuses, a named admin token for Ferromancer and hands it to the backend
-- [ ] The backend's runtime calls to Gitea use that token only
-- [ ] Enabling two-factor auth on the Operator account doesn't break provisioning
-- [ ] The backend service no longer needs the Operator password credential
+- [x] Bootstrap mints, or reuses, a named admin token for Ferromancer and hands it to the backend
+- [x] The backend's runtime calls to Gitea use that token only
+- [x] Enabling two-factor auth on the Operator account doesn't break provisioning
+- [x] The backend service no longer needs the Operator password credential
+
+**Done as:** the token (`ferromancer`, scopes write:admin, write:issue, write:organization, write:repository, write:user) is minted by the Gitea CLI as the gitea user and kept in `/state/ferromancer-oauth/admin-token` (0640 gitea:ferromancer), not in the database: bootstrap cannot write that database and must hand the token over before the backend works. The backend sends it as the Basic password (Gitea's tokens API refuses the `token` header) and reads the file on every request. A `two_factor` row stands in for TOTP in the VM test, since Gitea enrolls TOTP only in its web UI.

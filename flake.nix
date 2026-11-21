@@ -208,8 +208,8 @@
             && sh.source == staged && sh.mountPoint == "/run/host-secrets") guest.microvm.shares;
           assert staged != "/run/secrets" && builtins.elemAt exec 1 == "/run/secrets";
           assert lib.drop 3 exec == [ "op" "anthropic" ];
-          # Provider keys go to a Run's unit alone (ferro-run), never the backend's: a missing one is its Agents' health.
-          assert creds "ferromancer" == [ "operator-password:/run/host-secrets/op" ];
+          # Provider keys go to a Run's unit alone (ferro-run), and the Operator's password to bootstrap alone: the backend holds its own token (ticket 65).
+          assert !(guest.systemd.services.ferromancer.serviceConfig ? LoadCredential);
           assert creds "ferromancer-bootstrap" == "operator-password:/run/host-secrets/op";
           # Run the real copy command on a secrets directory holding an undeclared file: it must not appear.
           pkgs.runCommand "secrets-share" { } ''
