@@ -63,8 +63,20 @@ pr = '{"head":"b","base":"main","title":"t"}'
 ferro.succeed(bot("plan", "/repos/ferro/r1/pulls", pr) + " | grep -q 403")
 ferro.succeed(bot("dev", "/repos/ferro/r1/pulls", pr) + " | grep -q 201")
 agit = lambda n: f"cd /tmp && rm -rf agit-{n} && git clone -q http://{n}:$({tok.format(n)})@127.0.0.1/gitea/ferro/r1.git agit-{n} && cd agit-{n} && echo {n} > {n} && git add {n} && {git} commit -qm {n} && git push origin HEAD:refs/for/main -o topic={n}"
+# AGit opens no pull request at all (ticket 101). Gitea has no setting to turn it off: it is on whenever git supports
+# proc-receive, and its pre-receive path asks only for pull request read, which a reviewer has. The global git config
+# hides `refs/for`, so git refuses the push. (plan never gets that far: its token has no write:repository, so Gitea answers
+# the push at info/refs; rev and dev get past that and Gitea's hook, and git answers for the hidden ref.) A branch push and
+# a pull request is the way.
 ferro.fail(agit("plan"))
-ferro.succeed(agit("dev"))  # control: the same push works for an implementer
+for n in ["rev", "dev"]:
+    status, out = ferro.execute(agit(n) + " 2>&1")
+    assert status != 0 and "deny updating a hidden ref" in out, out
+assert len(json.loads(ferro.succeed(f"curl -sf -u op:hunter2hunter2 {gitea}/repos/ferro/r1/pulls"))) == 1, "AGit opened one"
+# An implementer's pull request, the way there is now: a branch, then a pull request for it. Number 2, where AGit's was.
+ferro.succeed(bot("dev", "/repos/ferro/r1/branches", '{"new_branch_name":"dev-new"}') + " | grep -q 201")
+ferro.succeed(bot("dev", "/repos/ferro/r1/contents/g", '{"branch":"dev-new","content":"aGk="}') + " | grep -q 201")
+ferro.succeed(bot("dev", "/repos/ferro/r1/pulls", '{"head":"dev-new","base":"main","title":"t2"}') + " | grep -q 201")
 
 # Nothing is readable without signing in: pages go to the login form, the API says 401 or 403, and the Operator still gets in.
 ferro.succeed(bot("boss", "/repos/ferro/r1/issues", '{"title":"i"}') + " | grep -q 201")
@@ -100,6 +112,7 @@ for ref in ["b", "rev-new"]:
     status, out = ferro.execute(push("rev", ref) + " 2>&1")
     assert status != 0 and f"Not allowed to push to protected branch {ref}" in out, out  # the clone worked; Gitea refuses the push
 ferro.succeed(bot("rev", "/repos/ferro/r1/pulls/1/merge", merge) + ok)
+ferro.succeed(f"test $(curl -s -o /dev/null -w '%{{http_code}}' -u op:hunter2hunter2 {gitea}/repos/ferro/r1/branches/b) = 404")  # the merged pull request's head branch went with it (ticket 101)
 # A team that drifted is put back.
 reviewers = next(t["id"] for t in json.loads(ferro.succeed(op + "/orgs/ferro/teams")) if t["name"] == "role-reviewer")
 ferro.succeed(op + f"/teams/{reviewers} -X PATCH -d '{{\"description\":\"drifted\"}}'")

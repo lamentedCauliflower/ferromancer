@@ -119,7 +119,8 @@ pub fn gitea(cfg: &Config) -> Result<Gitea> {
 /// standard one on `main` and one on every other branch (`**`) that keeps the reviewers off every pull request branch (ticket 92): a reviewer needs
 /// `repo.code: write` to merge, because Gitea's merge is the doer's push to the base branch, so no unit permission can stop its pushes, but a push
 /// whitelist can. It names the Operator and the Roles that write code; a Rework may still force-push. A merge into a branch other than `main` is
-/// unchanged (the rule has no merge whitelist or required approvals), and no branch can be deleted.
+/// unchanged (the rule has no merge whitelist or required approvals), and no branch can be deleted, except the head branch of a merged pull request by
+/// the merge itself (`protect_repo` makes that the repo's default; the Gitea package is patched to let that cleanup past the rule).
 /// Gitea takes the first matching rule by `priority`, and a new rule gets the highest so far, so both are set: a `main` rule deleted and recreated
 /// would otherwise rank after `**` and lose its merge whitelist. A glob rule is not sent a `branch_name`: Gitea answers it empty, which reads as drift.
 fn rules(cfg: &Config, repo: &str) -> Vec<Value> {
@@ -181,6 +182,15 @@ async fn protect_repo(g: &Gitea, cfg: &Config, name: &str) -> Result<()> {
     }
     // After the stripping above, so the creator cannot add one again.
     strip_hooks(g, &format!("{repo}/hooks")).await?;
+    // A merged pull request takes its head branch with it (ticket 101): a merge that does not say otherwise asks Gitea to delete it
+    // (`default_delete_branch_after_merge`), and the package patch lets that post-merge cleanup past the `**` rule, which forbids
+    // deleting any protected branch. `gt pr merge` reads this setting and sends it, so a reviewer's merge needs no flag. A repo with pull
+    // requests off is left as it is: the Config Mirror and a deliberately pull-request-less repo would get the unit back with this setting.
+    let current: Value = g.as_operator(Method::GET, &repo).send().await?.error_for_status()?.json().await?;
+    let want = json!({ "default_delete_branch_after_merge": true });
+    if current["has_pull_requests"] == true && differs(&current, &want) {
+        g.as_operator(Method::PATCH, &repo).json(&want).send().await?.error_for_status()?;
+    }
     let path = format!("{repo}/branch_protections");
     for rule in rules(cfg, name) {
         let path_rule = format!("{path}/{}", rule["rule_name"].as_str().unwrap_or("main"));

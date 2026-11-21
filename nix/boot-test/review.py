@@ -27,6 +27,7 @@ ferro.wait_until_succeeds(f"test $({psql} \"{review_runs} and agent = 'rev' and 
 ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from claims') = 0")
 pull = json.loads(ferro.succeed(f"curl -sf -u op:hunter2hunter2 {gitea}/repos/ferro/r5/pulls/2"))
 assert pull["merged"] is True and pull["state"] == "closed", pull
+assert [b["name"] for b in json.loads(ferro.succeed(f"curl -sf -u op:hunter2hunter2 {gitea}/repos/ferro/r5/branches?limit=50"))] == ["main"], "the merged head branch stayed"  # it went with the merge (ticket 101)
 ferro.succeed(f"curl -sf -u op:hunter2hunter2 {gitea}/repos/ferro/r5/issues/1 | grep -q '\"state\":\"closed\"'")  # closed by the merge
 rid5 = ferro.succeed(f"{psql} \"select id from runs where repo = 'ferro/r5'\"").strip()
 session5 = ferro.succeed(f"cat /state/ferromancer/runs/{rid5}.jsonl")

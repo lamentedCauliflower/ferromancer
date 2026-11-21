@@ -242,7 +242,8 @@ The vocabulary used here is defined in GLOSSARY.md. The architectural decisions 
   - Required approvals of 1.
   - Approvals whitelist set to the reviewer team.
   - Admin merge override blocked.
-- It also protects every other branch, with a push whitelist of the Operator and the owner and implementer teams, so a reviewer cannot push to a pull request's branch (it needs code write to merge, so the whitelist is the only lock).
+- It also protects every other branch, with a push whitelist of the Operator and the owner and implementer teams, so a reviewer cannot push to a pull request's branch (it needs code write to merge, so the whitelist is the only lock). No branch can then be deleted, so Gitea's package carries one patch: a merged pull request's own head branch is deleted by the merge's cleanup, which skips that check.
+- AGit (`git push HEAD:refs/for/main`) is off for every Role: Gitea has no setting for it, and its push path asks only for pull request read, which a reviewer has, so the global git config hides `refs/for/` and git refuses the push. Every repo whose pull requests are on also defaults to deleting the head branch after a merge.
 
 **Gitea client**
 - A thin typed client over the Gitea REST API, covering only the endpoints used.

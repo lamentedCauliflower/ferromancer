@@ -1,0 +1,70 @@
+diff --git a/services/repository/branch.go b/services/repository/branch.go
+index 73988a0..f25e766 100644
+--- a/services/repository/branch.go
++++ b/services/repository/branch.go
+@@ -532,6 +532,14 @@ func UpdateBranch(ctx context.Context, repo *repo_model.Repository, gitRepo *git
+ var ErrBranchIsDefault = util.ErrorWrap(util.ErrPermissionDenied, "branch is default or pull request target")
+ 
+ func CanDeleteBranch(ctx context.Context, repo *repo_model.Repository, branchName string, doer *user_model.User) error {
++	return canDeleteBranch(ctx, repo, branchName, doer, true)
++}
++
++// canDeleteBranch refuses a protected branch unless `protection` is false, which is only the cleanup that follows a
++// merged pull request: that deletes the pull request's own head branch, which is no push, and Gitea otherwise refuses to
++// delete any protected branch. Ferromancer protects `**` so that reviewers cannot push, and without the flag every
++// branch a pull request was merged from would stay for good (Ferromancer ticket 101).
++func canDeleteBranch(ctx context.Context, repo *repo_model.Repository, branchName string, doer *user_model.User, protection bool) error {
+ 	unitPRConfig := repo.MustGetUnit(ctx, unit.TypePullRequests).PullRequestsConfig()
+ 	if branchName == repo.DefaultBranch || branchName == unitPRConfig.DefaultTargetBranch {
+ 		return ErrBranchIsDefault
+@@ -549,7 +557,7 @@ func CanDeleteBranch(ctx context.Context, repo *repo_model.Repository, branchNam
+ 	if err != nil {
+ 		return err
+ 	}
+-	if isProtected {
++	if protection && isProtected {
+ 		return git_model.ErrBranchIsProtected
+ 	}
+ 	return nil
+@@ -587,12 +595,17 @@ func deleteBranchInternal(ctx context.Context, doer *user_model.User, repo *repo
+ 
+ // DeleteBranch delete branch
+ func DeleteBranch(ctx context.Context, doer *user_model.User, repo *repo_model.Repository, gitRepo *git.Repository, branchName string) error {
++	return deleteBranch(ctx, doer, repo, gitRepo, branchName, true)
++}
++
++// deleteBranch is DeleteBranch; `protection` is false only for the cleanup of a merged pull request's head branch.
++func deleteBranch(ctx context.Context, doer *user_model.User, repo *repo_model.Repository, gitRepo *git.Repository, branchName string, protection bool) error {
+ 	err := repo.MustNotBeArchived()
+ 	if err != nil {
+ 		return err
+ 	}
+ 
+-	if err := CanDeleteBranch(ctx, repo, branchName, doer); err != nil {
++	if err := canDeleteBranch(ctx, repo, branchName, doer, protection); err != nil {
+ 		return err
+ 	}
+ 
+@@ -825,13 +838,6 @@ func DeleteBranchAfterMerge(ctx context.Context, doer *user_model.User, prID int
+ 		return errFailedToDelete(util.ErrUnprocessableContent)
+ 	}
+ 
+-	if err := CanDeleteBranch(ctx, pr.HeadRepo, pr.HeadBranch, doer); err != nil {
+-		if errors.Is(err, util.ErrPermissionDenied) {
+-			return errFailedToDelete(err)
+-		}
+-		return err
+-	}
+-
+ 	gitBaseRepo, gitBaseCloser, err := git.RepositoryFromContextOrOpen(ctx, pr.BaseRepo)
+ 	if err != nil {
+ 		return err
+@@ -859,7 +865,7 @@ func DeleteBranchAfterMerge(ctx context.Context, doer *user_model.User, prID int
+ 		return util.ErrorWrapTranslatable(util.ErrUnprocessableContent, "repo.branch.delete_branch_has_new_commits", fullBranchName)
+ 	}
+ 
+-	err = DeleteBranch(ctx, doer, pr.HeadRepo, gitHeadRepo, pr.HeadBranch)
++	err = deleteBranch(ctx, doer, pr.HeadRepo, gitHeadRepo, pr.HeadBranch, false)
+ 	if errors.Is(err, util.ErrPermissionDenied) || errors.Is(err, util.ErrNotExist) {
+ 		return errFailedToDelete(err)
+ 	}

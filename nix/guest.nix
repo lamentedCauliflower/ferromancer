@@ -474,6 +474,10 @@ in
     services.gitea = {
       enable = true;
       stateDir = "/state/gitea";
+      # Merged pull request branches go with the merge (ticket 101). Gitea refuses to delete any protected branch, and the
+      # `**` rule that keeps reviewers from pushing protects every one of them: this patch lets the post-merge cleanup, which
+      # deletes the pull request's own head branch with it, skip the protection check. Nothing else may delete a protected branch.
+      package = pkgs.gitea.overrideAttrs (old: { patches = (old.patches or [ ]) ++ [ ./gitea-merged-branch-delete.patch ]; });
       database = {
         type = "postgres";
         createDatabase = true;
@@ -491,6 +495,11 @@ in
       settings.security.EGRESS_MODE = "strict";
       settings.security.ALLOWED_HOST_LIST = "127.0.0.1:${toString backendPort}";
       settings.repository.ALLOW_FORK_WITHOUT_MAXIMUM_LIMIT = false; # forks then count against max_repo_creation (0)
+      # AGit (`git push HEAD:refs/for/main`) is off (ticket 101). Gitea has no setting for it: it is enabled by the git version
+      # alone (`receive.procReceiveRefs` in this same global git config) and its pre-receive path asks only for pull request read,
+      # so a reviewer could open a pull request by pushing. Hiding the ref makes git itself refuse the push. Agents open pull
+      # requests from a branch, as they already do; the Config Mirror has no pull requests at all.
+      settings."git.config"."receive.hideRefs" = "refs/for/";
     };
 
     # Not wanted by or ordered before Gitea: a failed bootstrap never takes Gitea down.
