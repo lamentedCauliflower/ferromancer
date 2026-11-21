@@ -215,14 +215,15 @@ stream = f"curl -sN -b /tmp/op2 '{ui}/api/runs/%s/events'"
 ferro.succeed("touch /run/hold")
 live = int(ferro.succeed(start("dev")))
 ferro.succeed(f"({stream % live} --max-time 120 > /tmp/sse.out 2>&1 &)")
-ferro.wait_until_succeeds("grep -q 'run/hold' /tmp/sse.out")  # the fake Pi has reached the hold
+ferro.wait_until_succeeds("grep -q -e '-e /run/hold' /tmp/sse.out")  # the fake Pi has reached the hold (an earlier step's script mentions /run/hold in a comment: not that)
 assert ferro.succeed(f"{psql} \"select state from runs where id = {live}\"").strip() == "running"
 got = sse(ferro.succeed("cat /tmp/sse.out"))
 assert got and all(e["event"] == "item" for e in got), got  # events arrived while running; no end yet
 ids = [int(e["id"]) for e in got]
 assert ids == sorted(set(ids)), ids
 mid = ids[len(ids) // 2]
-again = sse(ferro.succeed(f"{stream % live} --max-time 2 -H 'Last-Event-ID: {mid}' || true"))
+ferro.wait_until_succeeds(f"{stream % live} --max-time 5 -H 'Last-Event-ID: {mid}' > /tmp/again.out || true; grep -q '^id: {ids[-1]}$' /tmp/again.out")  # until the stream has delivered the last event; the Run is held, so there is no more
+again = sse(ferro.succeed("cat /tmp/again.out"))
 assert [int(e["id"]) for e in again] == [i for i in ids if i > mid] and again, (mid, again)
 ferro.succeed("rm /run/hold")
 ferro.wait_until_succeeds("grep -q '^event: end' /tmp/sse.out")

@@ -4,10 +4,22 @@
 
 **Blocked by:** 75 (Workspace users get fixed uids)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] The failure is reproduced under load, or the attempts are recorded with the best hypothesis
-- [ ] Root cause fixed (product: with a test that fails without the fix; test: a correct wait condition, not a longer sleep)
-- [ ] `web` passes 5 times in a row under load
-- [ ] `cargo build` (non-test) has no dead-code warnings from `testdb`
-- [ ] Also fixed, with the same method, the two flakes seen verifying ticket 85: `sweep`'s `ferro/bad` assertion (a race) and `web`'s chat event-count assertion; each passes 5 times in a row under load (found reviewing ticket 85)
+- [x] The failure is reproduced under load, or the attempts are recorded with the best hypothesis (web SSE and sweep reproduced; the chat count not, see Notes)
+- [x] Root cause fixed (product: with a test that fails without the fix; test: a correct wait condition, not a longer sleep)
+- [x] `web` passes 5 times in a row under load
+- [x] `cargo build` (non-test) has no dead-code warnings from `testdb`
+- [x] Also fixed, with the same method, the two flakes seen verifying ticket 85: `sweep`'s `ferro/bad` assertion (a race) and `web`'s chat event-count assertion; each passes 5 times in a row under load (found reviewing ticket 85)
+
+## Notes
+
+Method: `nix build --rebuild -L --no-link .#checks.x86_64-linux.<check>` in a loop, 32 busy-loop processes on the 16-core host (at times 64, from an earlier generator that had not yet expired), the failing build's log kept.
+
+- `web` SSE reconnect: reproduced, 1 of 1 build before the fix. A test race, not the product. The test waited for the live stream with `grep -q 'run/hold' /tmp/sse.out` ("the fake Pi has reached the hold"), but the `taskRun` script's comment (`... held while /run/hold does`) is in the command of an earlier tool call, so the grep matched that event (id 44) instead of the hold step. `got` was a snapshot of the Run mid-way and the reconnect with `Last-Event-ID: 30` rightly returned more (ids 31 to 65): `AssertionError: (30, [... 'id': '31' ... '65'])`. Whether it fails depends on how fast the Run's next steps are written, hence rare when the machine is idle. Fix: wait for `-e /run/hold`, which only the hold step's command contains; and the reconnect now reads until the last id has arrived (a `--max-time 2` read could be cut short under load) instead of a fixed 2 s. Note the driver runs commands under `set -e`, so the curl that `--max-time` ends needs `|| true` before the `grep`.
+- Backend, by reading `runs::events`/`since` (no change needed): the id is the session file's line number, one event per line at most, a reconnect sends only lines after it, and the file is read after the state, with a line still being written (no newline yet) held back until complete, so nothing is dropped or repeated across a reconnect. The id is not off by one.
+- `sweep` `ferro/bad`: reproduced, 2 of 3 builds before the fix (`assert count(runs where repo = 'ferro/bad') == 0`). A test race. `bad` was created, given its assigned issue, and only then had issues and pull requests disabled, in three separate requests. A sweep (every 2 s here) that listed `bad`'s issues in between found a Runnable issue and started Run 6 on it (Gitea's request log: issue listing 02:48:25, the PATCH 02:48:26, then Ferromancer's comment on the Run failing with 404). Fix: the three requests run in `paused(...)` (the backend frozen), as `nopr`'s already did.
+- `chat` event count (`len(reply) == 6`; the ticket calls it `web`'s, but no `web` section chats): not reproduced in 20 builds of `chat` before the change under the load (and 6 after). Reading the code the count is determined by the session file once it is complete, which the replay reads after the Run has ended. The one way to get fewer is to stop the unit before Pi's last `message_end` is written, because the test waited for the last text delta and then stopped the unit at once. That needs a stall of about a second between two lines Pi prints back to back, so it looks unlikely, and it is the best hypothesis only. Hardening: wait for the second message's `agent_settled` in the Run's file (as `ask` does) before reading the stream and stopping the unit. If it recurs, the failing `reply` is printed by the assertion.
+- `testdb`: already `#[cfg(test)] mod testdb;` in `src/main.rs` since ticket 75's commit (9bc0ce1); `cargo build`, `cargo build --release` and `cargo build --all-targets` give no warnings. Nothing to change.
+- After the fixes, under the same load: `web` 6 of 6 passed, `sweep` 6 of 6, `chat` 6 of 6. All 15 VM checks plus `skills-gt`, `pi-bundle`, `agent-assertions`, `pi-packages`, `default-extensions`, `run-firewall`, `question-card` and `secrets-share` were rebuilt together (`--rebuild`, 23 derivations, no load): 21 passed; `default-extensions` reported "may not be deterministic" (its output differs between builds, which only `--rebuild` checks; it builds fine) and `question-card` failed once, below. `cargo test` and `nix flake check --no-build` pass.
+- Also fixed, seen in that run: `question-card` failed once with `Cannot read properties of null (reading 'innerText')` and passed on rerun. Two test bugs in `nix/tests/question-card.js`: `until` slept once after its 200 polls instead of between them, so it spun through them in milliseconds, and `text` read `document.body.innerText` before the page had a body. The sleep is now per poll and the read is `document.body?.innerText`. 6 of 6 builds passed under load afterwards (not seen to fail again before the fix either, so the cause is by reading).

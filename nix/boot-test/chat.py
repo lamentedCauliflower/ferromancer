@@ -68,6 +68,7 @@ r3 = m["run"]
 ferro.succeed(f"(curl -sN -m 120 -b /tmp/op2 {ui}/api/runs/{r3}/events > /tmp/sse &)")
 ferro.wait_until_succeeds("grep -q '\"result\":\"streamed' /tmp/sse && grep -q '\"text\":\"done\"' /tmp/sse")
 assert chat_post(f"/api/conversations/{cid3}/messages", {"text": "hello streaming world"}) == (202, {"run": r3})
+ferro.wait_until_succeeds(f"test $(grep -c agent_settled /state/ferromancer/runs/{r3}.jsonl) -ge 2")  # both messages settled: the last delta has the whole text, but its message_end comes after it
 ferro.wait_until_succeeds("grep -q '\"text\":\"you said: hello streaming world\"' /tmp/sse")
 ferro.succeed(f"systemctl stop ferro-run-{r3}.service")
 ferro.wait_until_succeeds("grep -q 'event: end' /tmp/sse")

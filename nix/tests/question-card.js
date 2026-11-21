@@ -63,11 +63,10 @@ server.listen(0, "127.0.0.1", async () => {
     return result.result.value;
   };
   const until = async (expression, what) => {
-    for (let i = 0; i < 200; i++) if (await ev(expression)) return;
-    await sleep(100);
+    for (let i = 0; i < 200; i++) { if (await ev(expression)) return; await sleep(100); }  // the sleep is per poll: 200 polls back to back gave the page no time under load
     assert.fail(`timed out waiting for ${what}: ${await ev("document.body.innerText")}`);
   };
-  const text = (t) => until(`document.body.innerText.includes(${JSON.stringify(t)})`, t);
+  const text = (t) => until(`document.body?.innerText.includes(${JSON.stringify(t)})`, t);
   // The card whose title is `t`: the nearest ancestor of that text that holds a button.
   const card = t => `(() => { let e = [...document.querySelectorAll("*")].find(x => !x.children.length && x.textContent === ${JSON.stringify(t)}); while (e && !e.querySelector("button")) e = e.parentElement; return e; })()`;
   const button = (t, label) => `[...${card(t)}.querySelectorAll("button")].find(b => b.textContent === ${JSON.stringify(label)})`;

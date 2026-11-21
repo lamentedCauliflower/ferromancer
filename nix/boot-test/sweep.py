@@ -91,9 +91,7 @@ assert issue["state"] == "closed", issue
 # listing (the route needs either unit), every time. Its assigned issue is unreachable, so the sweep skips the whole repo, logs it,
 # and still starts a Run in `ok` and protects `late`, created after it. A repo with only pull requests disabled (`nopr`) is no
 # such failure: its pull request listing 404s too, but it has none, so its issue gets its Run and nothing is logged for it.
-ferro.succeed(boss("/orgs/ferro/repos", '{"name":"bad","auto_init":true,"default_branch":"main"}', "POST") + " | grep -q 201")
-ferro.succeed(boss("/repos/ferro/bad/issues", '{"title":"unreadable","assignees":["dev"]}', "POST") + " | grep -q 201")
-ferro.succeed(op + "/repos/ferro/bad -X PATCH -d '{\"has_issues\":false,\"has_pull_requests\":false}'")
+paused(boss("/orgs/ferro/repos", '{"name":"bad","auto_init":true,"default_branch":"main"}', "POST") + " | grep -q 201", boss("/repos/ferro/bad/issues", '{"title":"unreadable","assignees":["dev"]}', "POST") + " | grep -q 201", op + "/repos/ferro/bad -X PATCH -d '{\"has_issues\":false,\"has_pull_requests\":false}'")  # a sweep between these would read `bad` as it was, with a Runnable issue, and start a Run
 ferro.succeed(f"test $(curl -s -o /dev/null -w '%{{http_code}}' -u op:hunter2hunter2 {gitea}/repos/ferro/bad/issues) = 404")
 paused(boss("/orgs/ferro/repos", '{"name":"nopr","auto_init":true,"default_branch":"main"}', "POST") + " | grep -q 201", op + "/repos/ferro/nopr -X PATCH -d '{\"has_pull_requests\":false}'")  # a sweep between the two would find the pull request listing of a repo it has just read as having them 404
 ferro.succeed(f"test $(curl -s -o /dev/null -w '%{{http_code}}' -u op:hunter2hunter2 {gitea}/repos/ferro/nopr/pulls) = 404")
