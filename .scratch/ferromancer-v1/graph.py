@@ -2,11 +2,11 @@
 import re, pathlib
 from functools import lru_cache
 d = pathlib.Path(__file__).parent / "issues"; T = {}
-for f in sorted(d.glob("[0-9][0-9]-*.md")):
-    s = f.read_text(); n = int(f.name[:2])
+for f in sorted(d.glob("[0-9]*-*.md")):
+    s = f.read_text(); n = int(f.name.split("-", 1)[0])
     title = re.search(r"^# \d+: (.+)$", s, re.M).group(1)
     bl = re.search(r"^\*\*Blocked by:\*\* (.+)$", s, re.M).group(1)
-    T[n] = (title, [int(x) for x in re.findall(r"\b(\d{2}) \(", bl)], re.search(r"^\*\*Status:\*\* (\S+)", s, re.M).group(1))
+    T[n] = (title, [int(x) for x in re.findall(r"\b(\d{2,3}) \(", bl)], re.search(r"^\*\*Status:\*\* (\S+)", s, re.M).group(1))
 done = {n for n, t in T.items() if t[2] == "done"}
 ready = {n for n, t in T.items() if n not in done and all(b in done for b in t[1])}
 @lru_cache(None)
