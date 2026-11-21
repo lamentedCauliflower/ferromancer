@@ -515,6 +515,11 @@ in
         PUBLIC_URL_DETECTION = "never"; # never trust the Host header
       };
       settings.admin.DISABLE_REGULAR_ORG_CREATION = true;
+      # Gitea's issue search is SQL (`db`), not the bleve index: the index is on-disk state that Gitea writes without fsync and
+      # treats as fatal when a hard stop has truncated it ("jsontext: unexpected EOF" on its 12-byte rupture_meta.json, then
+      # `log.Fatal`, ticket 109), while the database answers the same searches and cannot be half-written (Postgres fsyncs its
+      # WAL). `db` is Gitea's own supported indexer, exact-words LIKE search instead of bleve's fuzzy matching.
+      settings.indexer.ISSUE_INDEXER_TYPE = "db";
       settings.service.REQUIRE_SIGNIN_VIEW = true; # nothing is readable anonymously; only the Operator and Agents get in
       # Gitea's system webhook reaches the backend (ticket 31) and nothing else (ticket 97): strict means only listed targets (lax lets public hosts through), by exact IP and port.
       settings.security.EGRESS_MODE = "strict";
@@ -526,6 +531,24 @@ in
       # requests from a branch, as they already do; the Config Mirror has no pull requests at all.
       settings."git.config"."receive.hideRefs" = "refs/for/";
     };
+
+    # Gitea makes its OAuth2 JWT signing key itself, once: it opens data/jwt/private.pem with O_CREATE|O_TRUNC and writes the PEM
+    # without fsync or a rename (services/oauth2_provider/jwtsigningkey.go), and it makes a key only when that path is *absent*.
+    # A hard stop (a host crash or power loss, a killed VM) inside the window before ext4 has committed that write leaves a
+    # zero-length private.pem, and every later start dies on "no valid PEM data found in .../private.pem" (ticket 109). So the
+    # key is made here, before Gitea looks: written to a temporary file, fsynced, then renamed over it, so a crash leaves either
+    # no key or a whole one, and made again whenever the file is missing or is not the PKCS#8 "PRIVATE KEY" Gitea reads. Gitea's
+    # own creation path is then never reached, and an existing Ferro with a truncated key heals on its next start.
+    systemd.services.gitea.preStart = lib.mkAfter ''
+      key=data/jwt/private.pem
+      if ! ${pkgs.openssl}/bin/openssl pkey -in "$key" -noout 2>/dev/null \
+        || ! [ "$(head -c 27 "$key" 2>/dev/null)" = '-----BEGIN PRIVATE KEY-----' ]; then
+        install -d -m 0750 data/jwt
+        (umask 077; ${pkgs.openssl}/bin/openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:4096 -out "$key.new")
+        sync "$key.new" # ponytail: no directory fsync; a crash before the rename is committed only costs a new key next boot
+        mv -f "$key.new" "$key"
+      fi
+    '';
 
     # Not wanted by or ordered before Gitea: a failed bootstrap never takes Gitea down.
     systemd.services.ferromancer-bootstrap = {

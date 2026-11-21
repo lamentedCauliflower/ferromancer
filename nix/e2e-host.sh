@@ -1,6 +1,7 @@
 # `nix run .#e2e-host` (ticket 64): boots the real Ferro with the dev VM app (`nix run .#dev-vm`) and checks it from the
-# host's side of the forwarded port, then restarts it on the same state dir and checks the repo is still there. The dev VM
-# is the real host module: qemu user-mode networking with a 127.0.0.1 forward, and virtiofsd serving the secrets dir. The
+# host's side of the forwarded port. It kills the VM outright and boots it again on the same disks before those checks (ticket
+# 109), then stops it cleanly, boots it again, and checks the repo and its commit are still there. The dev VM is the real host
+# module: qemu user-mode networking with a 127.0.0.1 forward, and virtiofsd serving the secrets dir. The
 # Operator's password is a throwaway file in a 0700 temp dir, and a login proves the guest read it from the share.
 # $devVm (the app's program) and $shutdown (the runner's `microvm-shutdown`) are set by the flake; 8080 is the dev host's
 # port (nix/dev-vm-host.nix).
@@ -27,28 +28,41 @@ api() {
   curl -sf -u "$op:$pw" "$@"
 }
 
-# The app shell, its virtiofsd and qemu all run with cwd $state (nix/dev-vm.nix), so a unique temp dir names exactly them.
-stop() {
-  # What the systemd unit's ExecStop does (the runner's own script, ACPI power-down through QMP), so the guest's filesystems
-  # are unmounted rather than cut off mid-write.
-  if [ -S "$state/ferro.sock" ]; then
-    (cd "$state" && timeout 120 "$shutdown") || true
-  fi
+# Everything the app runs (qemu, virtiofsd) has cwd $state (nix/dev-vm.nix), so that directory names exactly them.
+pids() {
+  for c in /proc/[0-9]*/cwd; do
+    pid=${c#/proc/}
+    pid=${pid%/cwd}
+    if [ "$(readlink "$c" 2>/dev/null)" = "$state" ]; then echo "$pid"; fi
+  done
+}
+
+# Kills whatever is left in $state with signal $1 and waits until nothing is (SIGTERM by default: stop's leftover cleanup).
+waitgone() {
+  local sig=${1:--TERM} left
   for _ in $(seq 120); do
-    alive=no
-    for c in /proc/[0-9]*/cwd; do
-      pid=${c#/proc/}
-      pid=${pid%/cwd}
-      if [ "$(readlink "$c" 2>/dev/null)" = "$state" ]; then
-        alive=yes
-        kill "$pid" 2>/dev/null || true
-      fi
-    done
-    [ "$alive" = yes ] || return 0
+    mapfile -t left < <(pids)
+    [ "${#left[@]}" -eq 0 ] && return 0
+    kill "$sig" "${left[@]}" 2>/dev/null || true
     sleep 0.5
   done
   echo "e2e-host: processes still running in $state" >&2
   return 0
+}
+
+# What the systemd unit's ExecStop does (the runner's own script, ACPI power-down through QMP), so the guest's filesystems
+# are unmounted rather than cut off mid-write.
+stop() {
+  if [ -S "$state/ferro.sock" ]; then
+    (cd "$state" && timeout 120 "$shutdown") || true
+  fi
+  waitgone
+}
+
+# A hard stop, as a host crash or a power loss is: SIGKILL to qemu and virtiofsd and no unmount, so whatever the guest has
+# not committed to its disks is gone (ticket 109).
+hardkill() {
+  waitgone -9
 }
 
 cleanup() {
@@ -76,6 +90,12 @@ start() {
 }
 
 start
+# Kill it hard at once, before anything else: Gitea made its OAuth2 JWT signing key on this first start, and a crash in the
+# window before ext4 has committed that write used to leave a zero-length private.pem, on which Gitea then refused to start
+# ("no valid PEM data"), restart-looping (ticket 109). Readiness means Gitea is serving, so this lands right in that window:
+# with the key made and fsynced before Gitea starts, nothing is lost and the Ferro below comes up on the same disks.
+hardkill
+start
 # `/` is the backend (it sends a browser to its own sign-in), not nginx's default or Gitea.
 [ "$(curl -s -o /dev/null -w '%{http_code}' "$base/")" = 303 ] || fail "/ did not redirect to the backend's sign-in"
 [ "$(curl -s -D- -o /dev/null "$base/" | tr -d '\r' | sed -n 's/^location: //p')" = /auth/login ] || fail "/ is not the backend"
@@ -95,10 +115,10 @@ git -C "$work" push -q origin HEAD:main || fail "could not push through the forw
 sha=$(git -C "$work" rev-parse HEAD)
 [ "$(api "$base/gitea/api/v1/repos/$op/e2e/git/commits/$sha" | jq -r .sha)" = "$sha" ] || fail "the API does not show the pushed commit"
 
-# Stop the VM and boot it again on the same state dir: the repo and its commit are still there.
+# Stop the VM cleanly and boot it again on the same state dir: the repo and its commit are still there.
 stop
 start
 [ "$(git ls-remote --heads "$url" main | cut -f1)" = "$sha" ] || fail "the commit is gone after the restart"
 [ "$(git clone -q "$url" "$dir/again" && cat "$dir/again/e2e.txt")" = from-the-host ] || fail "the clone is wrong after the restart"
 
-echo "e2e-host: ok (backend, Gitea, clone/push as $op, the password from the share, state after a restart)"
+echo "e2e-host: ok (backend, Gitea, clone/push as $op, the password from the share, state after a hard kill and a clean restart)"
