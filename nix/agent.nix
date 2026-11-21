@@ -90,6 +90,11 @@ lib.types.submodule {
       default = 7200;
       description = "Seconds a Run may last, from the start of its unit. systemd then kills every process of the Run (ferro-run sets RuntimeMaxSec) and it is recorded as timed_out.";
     };
+    maxConcurrentRuns = lib.mkOption {
+      type = lib.types.nullOr lib.types.ints.positive;
+      default = null;
+      description = "Most Runs of this Agent at once, its Task Runs and Chat Runs together (an Agent over it waits: its items start as Runs end, and a chat message is refused with 503 meanwhile). Null is no cap of its own: only the global cap (`vm.maxConcurrentRuns`) holds.";
+    };
     chat.enable = lib.mkOption {
       type = lib.types.bool;
       default = false;

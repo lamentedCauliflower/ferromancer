@@ -71,7 +71,7 @@ async fn message(State(s): State<Chats>, Path(id): Path<i64>, Json(req): Json<Me
     check(&s, &agent).await?;
     match s.supervisor.chat(id, &agent, req.text, &s.gitea).await.map_err(ise)? {
         Some(run) => Ok((StatusCode::ACCEPTED, Json(json!({ "run": run })))),
-        None => Err((StatusCode::SERVICE_UNAVAILABLE, "every Workspace is in use".into())),
+        None => Err((StatusCode::SERVICE_UNAVAILABLE, "every Workspace is in use, or the Agent is at its concurrent-Run cap".into())),
     }
 }
 

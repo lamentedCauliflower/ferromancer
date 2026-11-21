@@ -4,6 +4,7 @@ use crate::{provision::Config, runnable::leaves_mark, scheduler};
 use ferromancer::pi;
 use sqlx::PgPool;
 use std::{
+    collections::HashMap,
     io::Write,
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -15,40 +16,60 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 /// `pool1..poolN`, declared in NixOS (nix/guest.nix). N is the global concurrent-Run cap.
 struct Pool {
     free: Mutex<Vec<String>>,
+    /// Workspaces held per Agent (Task and Chat Runs alike): what an Agent's own cap is checked against. A capped take checks and counts under this one lock,
+    /// so two takers (the sweep, a chat message) can never both pass the check for the last slot.
+    live: Mutex<HashMap<String, usize>>,
     slots: Arc<Semaphore>,
 }
 
 /// A Workspace user held by one Run; goes back to the pool on drop.
 pub struct Workspace {
     user: String,
+    agent: String,
     pool: Arc<Pool>,
     _permit: OwnedSemaphorePermit, // released after Drop::drop has returned the user
 }
 
 impl Pool {
     fn new(size: usize) -> Arc<Self> {
-        Arc::new(Self { free: Mutex::new((1..=size).map(|i| format!("pool{i}")).collect()), slots: Arc::new(Semaphore::new(size)) })
+        Arc::new(Self { free: Mutex::new((1..=size).map(|i| format!("pool{i}")).collect()), live: Default::default(), slots: Arc::new(Semaphore::new(size)) })
     }
 
-    async fn acquire(self: &Arc<Self>) -> Workspace {
+    /// Waits for a free Workspace. Not subject to an Agent's cap (only the ctl socket's hand-started Runs wait here), but counted against it.
+    async fn acquire(self: &Arc<Self>, agent: &str) -> Workspace {
         let permit = self.slots.clone().acquire_owned().await.expect("semaphore is never closed");
-        self.take(permit)
+        *self.live.lock().unwrap().entry(agent.into()).or_default() += 1;
+        self.take(permit, agent)
     }
 
-    /// `None` when every Workspace is in use.
-    fn try_acquire(self: &Arc<Self>) -> Option<Workspace> {
-        self.slots.clone().try_acquire_owned().ok().map(|permit| self.take(permit))
+    /// `None` when every Workspace is in use, or the Agent already holds `cap` of them.
+    fn try_acquire(self: &Arc<Self>, agent: &str, cap: Option<usize>) -> Option<Workspace> {
+        let mut live = self.live.lock().unwrap();
+        let held = live.entry(agent.into()).or_default();
+        if cap.is_some_and(|cap| *held >= cap) {
+            return None;
+        }
+        let permit = self.slots.clone().try_acquire_owned().ok()?;
+        *held += 1;
+        drop(live);
+        Some(self.take(permit, agent))
     }
 
-    fn take(self: &Arc<Self>, permit: OwnedSemaphorePermit) -> Workspace {
+    /// Workspaces held per Agent right now.
+    fn held(&self) -> HashMap<String, usize> {
+        self.live.lock().unwrap().clone()
+    }
+
+    fn take(self: &Arc<Self>, permit: OwnedSemaphorePermit, agent: &str) -> Workspace {
         let user = self.free.lock().unwrap().pop().expect("a permit means a free user");
-        Workspace { user, pool: self.clone(), _permit: permit }
+        Workspace { user, agent: agent.into(), pool: self.clone(), _permit: permit }
     }
 }
 
 impl Drop for Workspace {
     fn drop(&mut self) {
         self.pool.free.lock().unwrap().push(self.user.clone());
+        self.pool.live.lock().unwrap().entry(self.agent.clone()).and_modify(|n| *n -= 1);
     }
 }
 
@@ -165,12 +186,23 @@ impl Supervisor {
 
     /// Waits for a free Workspace, then starts the Run. Only for callers nothing else waits on (the ctl socket).
     pub async fn start(self: &Arc<Self>, agent: &str, prompt: &str, task: Option<Task>) -> Result<i64> {
-        self.start_in(self.pool.acquire().await, agent, prompt, task).await
+        self.start_in(self.pool.acquire(agent).await, agent, prompt, task).await
     }
 
-    /// A free Workspace, or `None` at once: the sweep must never wait for one.
-    pub fn try_workspace(&self) -> Option<Workspace> {
-        self.pool.try_acquire()
+    /// A free Workspace for a Run of `agent`, or `None` at once: the sweep must never wait for one. `None` too when the Agent is at its own cap
+    /// (`Config::concurrency_cap`), which is checked here, atomically with the take, so a Chat Run starting at the same moment cannot take its last slot.
+    pub fn try_workspace(&self, agent: &str) -> Option<Workspace> {
+        self.pool.try_acquire(agent, self.cfg.concurrency_cap(agent))
+    }
+
+    /// Whether no Workspace is free: the sweep's `try_workspace` that came back empty is then the pool's doing, not an Agent's cap.
+    pub fn pool_full(&self) -> bool {
+        self.pool.slots.available_permits() == 0
+    }
+
+    /// Runs of each Agent live now (Task and Chat), for the evaluator's per-Agent cap.
+    pub fn live(&self) -> HashMap<String, usize> {
+        self.pool.held()
     }
 
     /// Ends every idle Chat Run (their Conversations resume in a new Run on the next message), so a Workspace frees for the
@@ -203,7 +235,7 @@ impl Supervisor {
         let run = match live {
             Some(run) => run,
             None => {
-                let Some(ws) = self.pool.try_acquire() else { return Ok(None) };
+                let Some(ws) = self.try_workspace(agent) else { return Ok(None) };
                 let token: String = sqlx::query_scalar("select token from agent_tokens where agent = $1").bind(agent).fetch_one(&self.db).await?;
                 let (tx, rx) = mpsc::unbounded_channel();
                 let (answers_tx, answers) = mpsc::unbounded_channel();
@@ -444,13 +476,32 @@ mod tests {
     #[tokio::test]
     async fn pool_hands_out_distinct_users_and_blocks_when_empty() {
         let pool = Pool::new(2);
-        let (a, b) = (pool.acquire().await, pool.acquire().await);
+        let (a, b) = (pool.acquire("dev").await, pool.acquire("dev").await);
         assert_ne!(a.user, b.user);
-        assert!(pool.try_acquire().is_none(), "full pool refuses at once");
-        let mut third = Box::pin(pool.acquire());
+        assert!(pool.try_acquire("dev", None).is_none(), "full pool refuses at once");
+        let mut third = Box::pin(pool.acquire("dev"));
         assert!(tokio::time::timeout(std::time::Duration::from_millis(50), &mut third).await.is_err(), "cap reached");
         let freed = a.user.clone();
         drop(a);
         assert_eq!(third.await.user, freed);
+    }
+
+    #[test]
+    fn an_agents_cap_and_the_global_one_both_hold() {
+        let pool = Pool::new(3);
+        let one = Some(1);
+        let a = pool.try_acquire("dev", one).expect("the first");
+        assert!(pool.try_acquire("dev", one).is_none(), "dev is at its cap, with Workspaces free");
+        let b = pool.try_acquire("other", one).expect("another Agent is not held back");
+        let c = pool.try_acquire("dev", None).expect("no cap of its own: the pool only");
+        assert!(pool.try_acquire("third", None).is_none(), "global cap: three held");
+        assert_eq!(pool.held().get("dev"), Some(&2), "a Run started without the cap is counted");
+        drop(a);
+        assert!(pool.try_acquire("dev", one).is_none(), "dev still holds one (the uncapped start), so cap 1 is reached");
+        drop(c);
+        let d = pool.try_acquire("dev", one).expect("a Run ended: its slot is back");
+        assert!(pool.try_acquire("dev", one).is_none());
+        drop((b, d));
+        assert_eq!(pool.held().values().sum::<usize>(), 0);
     }
 }

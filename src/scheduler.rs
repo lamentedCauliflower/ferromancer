@@ -12,6 +12,8 @@ use std::{collections::{HashMap, HashSet}, sync::Arc};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 /// Never waits: with every Workspace in use it starts nothing and takes no Claim, asks the idle Chat Runs to end, and a later sweep tries again.
+/// Only the loop in `main` calls it, and a webhook wake-up is just another turn of that loop, so two sweeps never overlap: no race for Workspaces or Claims between sweeps
+/// (the Workspace take and the Claim insert are atomic anyway, as a chat message takes Workspaces too).
 /// ponytail: sequential, one item at a time.
 /// `ui` is where the Operator reaches the UI (`FERRO_URL`): Gitea comments link to it.
 pub async fn sweep(cfg: &Config, db: &PgPool, supervisor: &Arc<Supervisor>, ui: &str) -> Result<()> {
@@ -37,10 +39,18 @@ pub async fn sweep(cfg: &Config, db: &PgPool, supervisor: &Arc<Supervisor>, ui: 
         }
     }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs() as i64;
-    for r in runnable::runnable(&issues, &pulls, |a| cfg.has_agent(a), |a| cfg.has_reviewer(a), &runs, &marks, &claims, &unavailable, now) {
+    // The evaluator orders (oldest first) and applies each Agent's cap over the live counts; the global cap is the pool's, met below by starting in that order until it is full.
+    for r in runnable::runnable(&issues, &pulls, |a| cfg.has_agent(a), |a| cfg.has_reviewer(a), &runs, &marks, &claims, &unavailable, now, &supervisor.live(), |a| cfg.concurrency_cap(a)) {
         // Before the Claim, so a Claim always has a Run behind it.
         // Idle Chat Runs end so that a later sweep finds a Workspace; Task Runs end by themselves.
-        let Some(ws) = supervisor.try_workspace() else { supervisor.end_idle_chats(); break };
+        let Some(ws) = supervisor.try_workspace(r.agent) else {
+            if supervisor.pool_full() {
+                supervisor.end_idle_chats();
+                break;
+            }
+            // Not the pool: a Chat Run of this Agent took its last slot since the live counts were read. Its later items wait for the next sweep; others go on.
+            continue;
+        };
         if let Err(e) = start(&g, db, supervisor, ws, &r, ui).await {
             eprintln!("starting a run for {}#{} failed: {e}", r.repo, r.number);
         }
@@ -79,7 +89,7 @@ pub async fn mark_progress(cfg: &Config, db: &PgPool, repo: &str, number: i64, a
     let (issues, pulls) = repo_snapshot(&gitea(cfg)?, cfg, db, repo, !pull).await?;
     let (runs, unavailable) = (past_runs(db).await?, unavailable(db).await?);
     // Whether it is Runnable at all is the question here, not whether its requests have settled yet.
-    let runnable = runnable::runnable(&issues, &pulls, |a| cfg.has_agent(a), |a| cfg.has_reviewer(a), &runs, &HashMap::new(), &HashSet::new(), &unavailable, i64::MAX);
+    let runnable = runnable::runnable(&issues, &pulls, |a| cfg.has_agent(a), |a| cfg.has_reviewer(a), &runs, &HashMap::new(), &HashSet::new(), &unavailable, i64::MAX, &HashMap::new(), |_| None);
     if let Some(r) = runnable.iter().find(|r| r.number == number && r.agent == agent) {
         sqlx::query("insert into progress_marks (agent, repo, issue, seen) values ($1, $2, $3, $4) on conflict (agent, repo, issue) do update set seen = $4")
             .bind(agent).bind(repo).bind(number).bind(r.seen).execute(db).await?;

@@ -41,6 +41,8 @@ pub struct Agent {
     pub daily_cost_cap: Option<f64>,
     /// Seconds a Run may last; ferro-run enforces it (RuntimeMaxSec), the supervisor reads it to tell a timeout from a crash.
     pub run_timeout: u64,
+    /// Most Runs of this Agent at once, Task and Chat Runs together; none (null) when only the global cap applies.
+    pub max_concurrent_runs: Option<usize>,
     #[serde(default)]
     pub chat: Chat,
 }
@@ -69,6 +71,10 @@ impl Config {
 
     pub fn run_timeout(&self, name: &str) -> std::time::Duration {
         std::time::Duration::from_secs(self.agents.get(name).map_or(u64::MAX, |a| a.run_timeout))
+    }
+
+    pub fn concurrency_cap(&self, name: &str) -> Option<usize> {
+        self.agents.get(name)?.max_concurrent_runs
     }
 
     pub fn daily_cost_cap(&self, name: &str) -> Option<f64> {

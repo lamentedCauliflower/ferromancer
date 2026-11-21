@@ -61,6 +61,7 @@ let
     fi
     # The implement skill's command block that has $1 in it, as it stands in its SKILL.md.
     blk() { awk -v n="$1" '/^```sh$/{b="";f=1;next} /^```$/{if(f&&index(b,n)){printf "%s",b;exit};f=0;next} f{b=b $0 "\n"}' ${./skills/implement/SKILL.md}; }
+    case "$repo" in ferro/queue*) exit 0;; esac  # the `caps` check's repos: the Run only has to exist, and to be held while /run/hold does
     if [ "$repo" = ferro/rw ] || [ "$repo" = ferro/rw2 ]; then  # a Rework: the detached head gets the fix, pushed to the pull request's branch, and the skill's own commands ask the reviewer again (rw2: the first Rework's fix1.txt, then fix2.txt)
       f=fixed.txt; [ "$repo" != ferro/rw2 ] || { f=fix1.txt; [ ! -e fix1.txt ] || f=fix2.txt; }
       echo fixed > $f && git add $f && git commit -qm fix && git push -q origin HEAD:feat \
@@ -273,6 +274,10 @@ in
       ferro_ip = "${nodes.ferro.networking.primaryIPAddress}"
     '';
     extra.systemd.services.ferromancer.environment.FERRO_SWEEP_SECS = lib.mkForce "600";
+  };
+  # The concurrency caps (ticket 33): five Runnable items with a global cap of two never run more than two at once and start oldest first; an Agent with a cap of one never has two Runs.
+  caps = mk "caps" {
+    extra.ferromancer.agents.solo = { role = "implementer"; description = "may have one Run at a time"; model = "anthropic/m"; reportsTo = "boss"; maxConcurrentRuns = 1; };
   };
   # The review trigger, reviewers in series, Rework (through two reviewers too, with a reviewer that pushes) and merge.
   review = mk "review" { };

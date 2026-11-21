@@ -75,6 +75,8 @@ struct Limits {
     daily_cost_cap: Option<f64>,
     /// Seconds a Run may last before it is killed and recorded as timed_out.
     run_timeout: u64,
+    /// Most Runs of the Agent at once, Task and Chat Runs together; null is no cap of its own (the global one still holds).
+    max_concurrent_runs: Option<usize>,
 }
 
 #[derive(Serialize)]
@@ -97,7 +99,7 @@ async fn detail(State(s): State<Agents>, Path(name): Path<String>) -> Result<Jso
     (filters.agent, filters.limit) = (Some(name.clone()), Some(RECENT_RUNS));
     let runs = runs::list(State(s.db.clone()), Query(filters)).await?.0.runs;
     Ok(Json(Detail {
-        limits: Limits { daily_cost_cap: a.daily_cost_cap, run_timeout: a.run_timeout },
+        limits: Limits { daily_cost_cap: a.daily_cost_cap, run_timeout: a.run_timeout, max_concurrent_runs: a.max_concurrent_runs },
         spent_today: spent_today(&s.db, &name).await.map_err(ise)?,
         agent: summary(&name, a, h),
         runs,

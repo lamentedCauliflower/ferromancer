@@ -170,6 +170,7 @@ function AgentDetail({ name }) {
             <HStack gap={2}><Text>Health:</Text><Health agent={agent} /></HStack>
             <Text>Daily cost cap: {cap == null ? "none" : usd(cap)}</Text>
             <Text>Run timeout: {agent.limits.run_timeout} s</Text>
+            <Text>Concurrent Runs: {agent.limits.max_concurrent_runs ?? "no cap of its own"}</Text>
             <Text>Spent today (UTC): {usd(agent.spent_today)}{cap == null ? "" : ` of ${usd(cap)}`}</Text>
             <Text>Paused until: {agent.paused_until ? <Timestamp value={agent.paused_until} format="date_time" /> : "-"}</Text>
           </VStack>

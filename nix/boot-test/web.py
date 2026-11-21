@@ -275,12 +275,12 @@ assert sorted(a["name"] for a in get("")) == sorted(["boss", "dev", "rev", "rev2
 nokey = get("/nokey")
 assert (nokey["healthy"], nokey["reason"], nokey["role"], nokey["reports_to"], nokey["model"]) == (False, "the API key file of provider gone is missing or empty", "implementer", "boss", "gone/m"), nokey
 boss_agent = get("/boss")
-assert (boss_agent["healthy"], boss_agent["reason"], boss_agent["chatable"], boss_agent["reports_to"], boss_agent["description"], boss_agent["paused"], boss_agent["limits"]) == (True, None, True, None, "owns", False, {"daily_cost_cap": 10, "run_timeout": 7200}), boss_agent
+assert (boss_agent["healthy"], boss_agent["reason"], boss_agent["chatable"], boss_agent["reports_to"], boss_agent["description"], boss_agent["paused"], boss_agent["limits"]) == (True, None, True, None, "owns", False, {"daily_cost_cap": 10, "run_timeout": 7200, "max_concurrent_runs": None}), boss_agent
 capped = get("/capped")
 today = float(ferro.succeed(f"{psql} \"select coalesce(sum(cost), 0) from runs where agent = 'capped' and started_at >= date_trunc('day', now() at time zone 'utc') at time zone 'utc'\""))
 until = ferro.succeed(f"{psql} \"select to_char(paused_until at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS') from agents_state where agent = 'capped'\"").strip()
 assert today >= 0.001 and abs(capped["spent_today"] - today) < 1e-9, (capped["spent_today"], today)
-assert capped["paused"] and capped["paused_until"].replace("T", " ").rstrip("Z") == until and capped["limits"] == {"daily_cost_cap": 0.0005, "run_timeout": 7200}, capped
+assert capped["paused"] and capped["paused_until"].replace("T", " ").rstrip("Z") == until and capped["limits"] == {"daily_cost_cap": 0.0005, "run_timeout": 7200, "max_concurrent_runs": None}, capped
 assert [r["id"] for r in capped["runs"]] == [int(i) for i in ferro.succeed(f"{psql} \"select id from runs where agent = 'capped' order by id desc limit 10\"").split()] and capped["runs"], capped
 ferro.succeed(f"test $(curl -s -b /tmp/op2 -o /dev/null -w '%{{http_code}}' {ui}/api/agents/nobody) = 404")
 assert code("/tmp/anon", ui + "/api/agents").startswith("401") and code("/tmp/anon", ui + "/api/agents/capped").startswith("401")
