@@ -133,6 +133,8 @@ pub struct Supervisor {
     /// Woken when Runnable work is waiting for a Workspace: every Chat Run that is idle at that moment ends.
     /// ponytail: all of them, not just as many as the waiting work needs; one that was mid-turn is asked again at the next sweep.
     reclaim: tokio::sync::Notify,
+    /// Run id to the signal that cancels it (`cancel`); there while its driver runs, gone before the end is recorded.
+    cancels: Mutex<std::collections::HashMap<i64, Arc<tokio::sync::Notify>>>,
 }
 
 impl Supervisor {
@@ -140,7 +142,7 @@ impl Supervisor {
         std::fs::create_dir_all(&runs_dir)?;
         std::fs::create_dir_all(&memory_dir)?;
         let pool = Pool::new(cfg.max_concurrent_runs);
-        Ok(Arc::new(Self { cfg, db, pool, runs_dir, memory_dir, chats: Default::default(), reclaim: Default::default() }))
+        Ok(Arc::new(Self { cfg, db, pool, runs_dir, memory_dir, chats: Default::default(), reclaim: Default::default(), cancels: Default::default() }))
     }
 
     /// Startup recovery (ticket 35), before anything else starts a Run: no Run of an earlier backend is still driven, so every unit is stopped
@@ -183,6 +185,12 @@ impl Supervisor {
         self.launch(ws, agent, prompt, task, None).await
     }
 
+    /// Tells a live Run's driver to stop (ticket 42); false when no driver has it, because the Run is over or about to be recorded as over.
+    /// The caller waits for the end, which is recorded by `launch` as `cancelled`; the unit is stopped first, as for any Run that does not settle.
+    pub fn cancel(&self, id: i64) -> bool {
+        self.cancels.lock().unwrap().get(&id).map(|n| n.notify_one()).is_some()
+    }
+
     /// Posts `text` to the Conversation's Chat Run, starting the Run (which resumes the session file) when none is live,
     /// and returns the Run id at once; `None` when that needs a Workspace and none is free. The reply is not waited for:
     /// it streams from the Run's events (`GET /api/runs/{id}/events`).
@@ -221,17 +229,39 @@ impl Supervisor {
         let id: i64 = sqlx::query_scalar("insert into runs (agent, workspace_user, session_file, repo, issue, trigger, conversation) values ($1, $2, $3, $4, $5, $6, $7) returning id")
             .bind(agent).bind(&ws.user).bind(session.to_str()).bind(task.as_ref().map(|t| &t.repo)).bind(task.as_ref().map(|t| t.issue)).bind(trigger).bind(chat.as_ref().map(|c| c.conversation)).fetch_one(&self.db).await?;
         let (this, agent, prompt) = (self.clone(), agent.to_string(), prompt.to_string());
+        let cancel = Arc::new(tokio::sync::Notify::new()); // notify_one keeps its permit, so a cancel before the select below is not lost
+        self.cancels.lock().unwrap().insert(id, cancel.clone());
         tokio::spawn(async move {
             let started = std::time::Instant::now();
-            let (state, reason) = match this.drive(id, &ws.user, &agent, &prompt, task.as_ref(), chat).await {
-                Ok(done) => done,
-                Err(e) => {
+            let stop = || Command::new("sudo").args(["-n", "ferro-run", "stop", &id.to_string()]).status();
+            let driven = {
+                let mut drive = std::pin::pin!(this.drive(id, &ws.user, &agent, &prompt, task.as_ref(), chat));
+                tokio::select! {
+                    r = &mut drive => Some(r),
+                    () = cancel.notified() => {
+                        // Stop the unit until the driver sees Pi's stream end, which is when `ferro-run start` has exited and wiped the Workspace. Once is not enough: a Run
+                        // still waiting for its Workspace's wipe has no unit yet, and `start` would go on to make one. ponytail: 30 tries, then the driver is dropped (killing `start`'s sudo).
+                        for _ in 0..30 {
+                            let _ = stop().await;
+                            if tokio::time::timeout(std::time::Duration::from_secs(1), &mut drive).await.is_ok() {
+                                break;
+                            }
+                        }
+                        None
+                    }
+                }
+            };
+            this.cancels.lock().unwrap().remove(&id);
+            let (state, reason) = match driven {
+                None => ("cancelled", "cancelled by the Operator".to_string()),
+                Some(Ok(done)) => done,
+                Some(Err(e)) => {
                     // The unit's runtime limit (ferro-run) kills Pi at the timeout, which is how the Run looks from here; no other
                     // Pi exit comes that late. ponytail: the backend's clock, not the unit's Result, which --collect discards.
                     let limit = this.cfg.run_timeout(&agent);
                     let timed_out = e.to_string() == pi::EXITED && started.elapsed() >= limit;
                     // Pi never settled or never started, or timed out: make sure the unit is gone, which also wipes the home.
-                    let _ = Command::new("sudo").args(["-n", "ferro-run", "stop", &id.to_string()]).status().await;
+                    let _ = stop().await;
                     if timed_out { ("timed_out", format!("run timeout of {}s", limit.as_secs())) } else { ("failed", e.to_string()) }
                 }
             };
@@ -245,7 +275,7 @@ impl Supervisor {
                 if let Err(e) = scheduler::comment_if_silent(&this.cfg, &this.db, &t, &agent, id, state, &reason, &crate::auth::ferro_url()).await {
                     eprintln!("commenting on the end of run {id} failed: {e}");
                 }
-                // Before the Claim goes, so that no sweep starts the item again first. Interrupted and cancelled Runs leave no mark (`leaves_mark`).
+                // Before the Claim goes, so that no sweep starts the item again first. Interrupted Runs leave no mark (`leaves_mark`); a cancelled one does, so the Agent stays off the item until someone changes it.
                 if leaves_mark(state) {
                     if let Err(e) = scheduler::mark_progress(&this.cfg, &this.db, &t.repo, t.issue, &agent, t.trigger != "issue").await {
                         eprintln!("recording the progress mark of run {id} failed: {e}");

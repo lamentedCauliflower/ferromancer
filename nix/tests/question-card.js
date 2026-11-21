@@ -1,5 +1,7 @@
-// The built SPA's chat page in headless Chromium (argv: chromium, the built web assets) against a mock API: after a "reload" the Run
+// The built SPA in headless Chromium (argv: chromium, the built web assets) against a mock API. The chat page: after a "reload" the Run
 // is found from the pending question and its stream replays the questions, and each kind of card is answered through the page itself.
+// The Run page (ticket 42): a live Run has a Cancel button that asks first (declining posts nothing, confirming POSTs to the Run's cancel URL
+// and the page then shows the state the API now reports); a finished Run has no button.
 const http = require("http"), fs = require("fs"), os = require("os"), path = require("path"), assert = require("assert"), { spawn } = require("child_process");
 const [chromium, dist] = process.argv.slice(2);
 const q = (id, kind, title, options = [], answer = null) => ({ type: "question", id, kind, title, options, answer });
@@ -8,6 +10,9 @@ const items = [
   q("q4", "confirm", "Already done?", [], { confirmed: false }), q("q5", "choice", "Skip this?", ["a"]),
 ];
 const posts = {}; // question id to the bodies posted for it
+const cancels = []; // every POST to a Run's cancel URL
+let run8 = "running"; // the mock Run 8's state, which the cancel POST changes
+const detail = (id, state) => ({ id, agent: "dev", state, trigger: "issue", repo: "ferro/r", issue: 1, started_at: "2026-01-01T00:00:00Z", ended_at: state === "running" ? null : "2026-01-01T00:01:00Z", exit_reason: null, item_url: "http://x/i", tokens: null, cost: null, transcript: [], transcript_expired: false });
 const server = http.createServer((req, res) => {
   let body = "";
   req.on("data", d => (body += d));
@@ -17,6 +22,14 @@ const server = http.createServer((req, res) => {
     if (req.url === "/api/runs/7/events") {
       res.writeHead(200, { "content-type": "text/event-stream" });
       return items.forEach((item, index) => res.write(`event: item\nid: ${index + 1}\ndata: ${JSON.stringify({ index, item })}\n\n`)); // left open, like a live Run
+    }
+    if (req.url === "/api/runs/9") return res.end(JSON.stringify(detail(9, "succeeded")));
+    if (req.url === "/api/runs/8") return res.end(JSON.stringify(detail(8, run8)));
+    if (req.url === "/api/runs/8/events") return res.writeHead(200, { "content-type": "text/event-stream" }).write(": live\n\n"); // left open
+    if (req.method === "POST" && req.url === "/api/runs/8/cancel") {
+      cancels.push(req.url);
+      run8 = "cancelled";
+      return res.end(JSON.stringify({ state: run8 }));
     }
     if (req.method === "POST") {
       (posts[qid] ??= []).push(JSON.parse(body));
@@ -60,6 +73,10 @@ server.listen(0, "127.0.0.1", async () => {
   const button = (t, label) => `[...${card(t)}.querySelectorAll("button")].find(b => b.textContent === ${JSON.stringify(label)})`;
   const click = async (t, label) => (await until(`${button(t, label)} && !${disabled(button(t, label))}`, `${label} on ${t}`), ev(`${button(t, label)}.click()`));
 
+  // confirm() blocks the page until the dialog is answered: record the question and answer as `accept` says.
+  const dialogs = []; let accept = false;
+  ws.addEventListener("message", m => { const r = JSON.parse(m.data); if (r.method === "Page.javascriptDialogOpening") { dialogs.push(r.params.message); cdp("Page.handleJavaScriptDialog", { accept }); } });
+  await cdp("Page.enable", {});
   await cdp("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/chat/1` });
   for (const t of ["Which colour?", "Sure?", "Your name?", "Already done?", "Skip this?"]) await text(t);
   // A question the stream says is answered is read-only: no buttons, the answer shown.
@@ -88,6 +105,24 @@ server.listen(0, "127.0.0.1", async () => {
   await text("Answer: Cancelled");
   assert.deepStrictEqual(posts.q5, [{ cancelled: true }]);
   assert(!posts.q4, "an answered card posts nothing");
+
+  // A finished Run has no Cancel button.
+  await cdp("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/runs/9` });
+  await text("succeeded");
+  assert.strictEqual(await ev(`[...document.querySelectorAll("button")].some(b => b.textContent === "Cancel Run")`), false);
+  // A live one has it. Declining the confirmation posts nothing; confirming POSTs to its cancel URL, and the page shows the new state with no button.
+  await cdp("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/runs/8` });
+  const cancel = `[...document.querySelectorAll("button")].find(b => b.textContent === "Cancel Run")`;
+  await until(`!!(${cancel})`, "Cancel Run");
+  await ev(`${cancel}.click()`);
+  assert.strictEqual(dialogs.length, 1);
+  assert.deepStrictEqual(cancels, [], "declined: nothing posted");
+  accept = true;
+  await ev(`${cancel}.click()`);
+  await text("cancelled");
+  await until(`!(${cancel})`, "the button gone");
+  assert.strictEqual(dialogs.length, 2);
+  assert.deepStrictEqual(cancels, ["/api/runs/8/cancel"]);
   console.log("question card: ok");
   proc.kill(); server.close(); process.exit(0);
 });

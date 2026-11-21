@@ -205,6 +205,7 @@ function RunDetail({ id }) {
   const [run, setRun] = useState(null);
   const [error, setError] = useState(null);
   const [live, setLive] = useState([]);
+  const [cancelError, setCancelError] = useState(null);
   const load = () =>
     fetch(`/api/runs/${id}`)
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(r.status === 404 ? "no such Run" : `${r.status}`))))
@@ -224,13 +225,23 @@ function RunDetail({ id }) {
     es.addEventListener("end", () => (es.close(), load()));
     return () => es.close();
   }, [id, running]);
+  // The answer comes once the Run is recorded as cancelled (202: still stopping), so the reload shows the new state; a 409 means it ended first, and the reload shows how.
+  const cancel = () => {
+    if (!confirm(`Cancel Run #${id}? Its processes are stopped and it cannot be resumed.`)) return;
+    fetch(`/api/runs/${id}/cancel`, { method: "POST" })
+      .then((r) => (r.ok || r.status === 409 ? setCancelError(null) : failure(r)))
+      .catch((e) => setCancelError(e.message))
+      .finally(load);
+  };
   return (
     <VStack gap={4} padding={4}>
       <Heading level={1}>Run #{id}</Heading>
       <Nav to="/">All Runs</Nav>
       {error && <Banner status="error" title={`Could not load Run: ${error}`} />}
+      {cancelError && <Banner status="error" title={`Could not cancel: ${cancelError}`} />}
       {run && (
         <>
+          {running && <Button label="Cancel Run" variant="secondary" onClick={cancel} />}
           <VStack gap={1}>
             <Text>Agent: {run.agent}</Text>
             <HStack gap={2}><Text>State:</Text><Badge variant={VARIANT[run.state]} label={run.state} /></HStack>

@@ -44,6 +44,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let agents = agents::router(pool.clone(), cfg.clone());
     let chats = conversations::router(pool.clone(), cfg.clone(), supervisor.clone(), provision::gitea(&cfg)?.base.trim_end_matches("/api/v1").into());
     let api_pool = pool.clone();
+    let cancel = Router::new().route("/api/runs/{id}/cancel", post(runs::cancel)).with_state((pool.clone(), supervisor.clone()));
     tokio::spawn(async move {
         let every = std::env::var("FERRO_SWEEP_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(60);
         let mut provisioned = false;
@@ -82,6 +83,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .with_state(api_pool)
         .merge(chats)
         .merge(agents)
+        .merge(cancel)
         .layer(from_fn_with_state(login.clone(), auth::require))
         .merge(auth::router(login))
         // Outermost, so the logout is covered too.

@@ -76,7 +76,7 @@ assert 0 <= late < 10, late  # killed at the limit (the row starts a moment befo
 ferro.fail(f"pgrep -u {slow_user}")  # nothing of the Run is left
 ferro.succeed(f"test ! -e /state/workspaces/{slow_user} && test ! -e /run/{slow_user}")
 ferro.fail("systemctl list-units --plain --no-legend 'ferro-run-*' | grep -q .")
-assert sql("select count(*) from claims") == "0"
+ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from claims') = 0")  # the Claim goes after the Run's Gitea comment and mark (ticket 86), not with its row
 # Every Task Run leaves a comment (ticket 29): this Pi said nothing on its issue, so Ferromancer, as the Agent, states the exit and its reason once, linking to the Run.
 tid = sql("select id from runs where agent = 'timer'")
 assert said("tm", 1, "timer") == [f"Run started: [run {tid}]({ui}/runs/{tid}) (issue for slow)", f"Run {tid} ended (timed_out: run timeout of 20s) without a comment. [run {tid}]({ui}/runs/{tid})"], said("tm", 1, "timer")

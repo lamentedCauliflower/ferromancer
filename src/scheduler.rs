@@ -279,8 +279,12 @@ pub async fn announce_interrupted(cfg: &Config, db: &PgPool, ui: &str, runs: Vec
 /// Called as the Run ends, before its progress mark and Claim release (`supervisor::launch`), so the mark already covers it and no sweep sees the item without it.
 /// Gitea stamps whole seconds, rounded down, so "during the Run" compares with the Run's start rounded down the same way (one clock for both).
 /// ponytail: an Agent comment of the second before the start, in that same second, passes for one.
+/// A cancelled Run (ticket 42) always gets its one comment saying so, whatever the Agent said, and not the failure one; it links to `/runs/` like the others, so it is no word of the Agent's.
 pub async fn comment_if_silent(cfg: &Config, db: &PgPool, t: &Task, agent: &str, id: i64, state: &str, reason: &str, ui: &str) -> Result<()> {
     let g = gitea(cfg)?;
+    if state == "cancelled" {
+        return Ok(comment(&g, &t.token, &t.repo, t.issue, format!("Run {id} was cancelled by the Operator. [run {id}]({ui}/runs/{id})")).await?);
+    }
     let timeline = pages(&g, &format!("/repos/{}/issues/{}/timeline?", t.repo, t.issue)).await?;
     let spoke: bool = sqlx::query_scalar("select coalesce(bool_or(c::timestamptz >= date_trunc('second', r.started_at)), false) from unnest($1::text[]) c, runs r where r.id = $2")
         .bind(agent_words(&timeline, agent)).bind(id).fetch_one(db).await?;

@@ -1,6 +1,7 @@
 //! `GET /api/runs`: the Run list for the UI, newest first, filtered and paged by the database.
 //! `GET /api/runs/{id}`: one Run with its transcript, parsed from the session file the row records.
 //! `GET /api/runs/{id}/events`: the same transcript as SSE while the Run is live.
+//! `POST /api/runs/{id}/cancel`: stops a starting or running Run; answers once it is recorded as cancelled.
 use axum::{extract::{Path, Query, State}, http::{HeaderMap, StatusCode}, response::{sse::{Event, KeepAlive, Sse}, IntoResponse}, Json};
 use ferromancer::pi::Record;
 use serde::{Deserialize, Serialize};
@@ -202,6 +203,33 @@ pub async fn detail(State(db): State<PgPool>, Path(id): Path<i64>) -> Result<Jso
         transcript,
         run,
     }))
+}
+
+/// Cancel (ticket 42): the supervisor stops the Run's unit and records it `cancelled` (with the comment on its item, the progress mark and the Claim release
+/// of the normal end), and this answers 200 with the state once that row is written. 404: no such Run; 409: it is not live, or ended some other way first.
+/// A Run still live after the wait (a slow stop) is 202. A second cancel of a Run that is being cancelled joins the wait.
+/// ponytail: polls the row every 100ms for 15s; the unit stop is bounded by TimeoutStopSec=5.
+pub async fn cancel(State((db, supervisor)): State<(PgPool, std::sync::Arc<crate::supervisor::Supervisor>)>, Path(id): Path<i64>) -> Result<(StatusCode, Json<Value>), (StatusCode, String)> {
+    let state = || async { sqlx::query_scalar::<_, String>("select state from runs where id = $1").bind(id).fetch_optional(&db).await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())) };
+    let live = |s: &str| s == "starting" || s == "running";
+    let mut now = state().await?.ok_or((StatusCode::NOT_FOUND, format!("no Run {id}")))?;
+    if !live(&now) {
+        return Err((StatusCode::CONFLICT, format!("Run {id} is {now}")));
+    }
+    supervisor.cancel(id);
+    for _ in 0..150 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        now = state().await?.unwrap_or(now);
+        if !live(&now) {
+            break;
+        }
+    }
+    let status = match now.as_str() {
+        "cancelled" => StatusCode::OK,
+        _ if live(&now) => StatusCode::ACCEPTED,
+        _ => return Err((StatusCode::CONFLICT, format!("Run {id} is {now}"))),
+    };
+    Ok((status, Json(serde_json::json!({ "state": now }))))
 }
 
 /// The changes made by the complete lines of `session` after line `after`, as (line, index, item). A line still

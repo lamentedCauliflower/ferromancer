@@ -284,3 +284,70 @@ assert capped["paused"] and capped["paused_until"].replace("T", " ").rstrip("Z")
 assert [r["id"] for r in capped["runs"]] == [int(i) for i in ferro.succeed(f"{psql} \"select id from runs where agent = 'capped' order by id desc limit 10\"").split()] and capped["runs"], capped
 ferro.succeed(f"test $(curl -s -b /tmp/op2 -o /dev/null -w '%{{http_code}}' {ui}/api/agents/nobody) = 404")
 assert code("/tmp/anon", ui + "/api/agents").startswith("401") and code("/tmp/anon", ui + "/api/agents/capped").startswith("401")
+
+# Cancel a Run (ticket 42): the Operator's POST, behind the session and the CSRF layer, stops the unit, records `cancelled` and releases everything the normal way.
+cancel = lambda i, hdr=f"-b /tmp/op2 -H 'Origin: {ui}'": ferro.succeed(f"curl -s -m 20 {hdr} -X POST -o /tmp/cancel.out -w '%{{http_code}} %{{time_total}}' {ui}/api/runs/{i}/cancel").split()
+units = "systemctl list-units --plain --no-legend 'ferro-run-*' | grep -q ."
+ferro.succeed("touch /run/hold")
+# A Run started by hand (no item), cancelled twice at once: both are answered, one of them 200, and nothing of the Run is left.
+mid = int(ferro.succeed(start("dev")))
+ferro.wait_until_succeeds(f"{psql} \"select state from runs where id = {mid}\" | grep -qx running")
+ferro.wait_until_succeeds(f"grep -q 'run/hold' /state/ferromancer/runs/{mid}.jsonl")
+muser = sql(f"select workspace_user from runs where id = {mid}")
+ferro.succeed(f"pgrep -u {muser} fake-pi")
+both = f"curl -s -b /tmp/op2 -H 'Origin: {ui}' -X POST -o /dev/null -w '%{{http_code}}\\n' {ui}/api/runs/{mid}/cancel"
+ferro.succeed(f"{both} > /tmp/both1 & {both} > /tmp/both2 & wait")
+codes = sorted(ferro.succeed("cat /tmp/both1 /tmp/both2").split())
+assert codes[0] == "200" and codes[1] in ("200", "409"), codes
+assert sql(f"select state || ':' || exit_reason || ':' || (ended_at is not null) from runs where id = {mid}") == "cancelled:cancelled by the Operator:true"
+ferro.fail(f"pgrep -u {muser}")
+ferro.fail(units)
+
+# A Task Run on an item, held by the fake Pi. Without a session, or with one and no same-origin proof, the request is refused and the Run goes on.
+ferro.succeed(boss("/orgs/ferro/repos", '{"name":"cx","auto_init":true,"default_branch":"main"}') + " | grep -q 201")
+ferro.succeed(boss("/repos/ferro/cx/issues", '{"title":"stop me","assignees":["dev"]}') + " | grep -q 201")
+cx = f"{psql} \"select count(*) from runs where repo = 'ferro/cx'\""
+ferro.wait_until_succeeds(f"{psql} \"select state from runs where repo = 'ferro/cx'\" | grep -qx running")
+cid = int(sql("select id from runs where repo = 'ferro/cx'"))
+ferro.wait_until_succeeds(f"grep -q 'run/hold' /state/ferromancer/runs/{cid}.jsonl")
+cuser = sql(f"select workspace_user from runs where id = {cid}")
+assert sql("select repo || issue from claims") == "ferro/cx1"
+assert cancel(cid, f"-H 'Origin: {ui}'")[0] == "401"  # no session
+assert cancel(cid, "-b /tmp/op2")[0] == "403"  # a session, but no Origin
+assert cancel(cid, "-b /tmp/op2 -H 'Origin: http://evil.example'")[0] == "403"
+assert cancel(cid, "-b /tmp/op2 -H 'Sec-Fetch-Site: cross-site'")[0] == "403"
+assert code("/tmp/op2", f"{ui}/api/runs/{cid}/cancel").startswith("405")  # not a GET
+assert sql(f"select state from runs where id = {cid}") == "running"
+ferro.succeed(f"pgrep -u {cuser} fake-pi")
+assert cancel(99999999)[0] == "404"
+# The Operator's own POST: answered once the Run is recorded as cancelled, within a few seconds.
+status, took = cancel(cid)
+assert status == "200" and float(took) < 10 and json.loads(ferro.succeed("cat /tmp/cancel.out")) == {"state": "cancelled"}, (status, took)
+assert sql(f"select state || ':' || exit_reason || ':' || (ended_at is not null) from runs where id = {cid}") == "cancelled:cancelled by the Operator:true"
+assert json.loads(ferro.succeed(f"curl -sf -b /tmp/op2 {ui}/api/runs/{cid}"))["state"] == "cancelled"
+ferro.fail(f"pgrep -u {cuser}")  # no process of the Run is left
+ferro.fail(units)
+# The Claim goes last, after the comment and the mark, so the comment is there once the Claim is gone; the Workspace is wiped and its user is free.
+ferro.wait_until_succeeds("test $(" + psql + " 'select count(*) from claims') = 0")
+ferro.wait_until_succeeds(f"test ! -e /state/workspaces/{cuser} && test ! -e /run/{cuser}")
+started = lambda i, title: f"Run started: [run {i}]({ui}/runs/{i}) (issue for {title})"
+cancelled = lambda i: f"Run {i} was cancelled by the Operator. [run {i}]({ui}/runs/{i})"
+assert said("cx", 1, "dev") == [started(cid, "stop me"), cancelled(cid)], said("cx", 1, "dev")  # one cancel comment, from the Agent, and no "without a comment" one
+# Cancelling again, a Run that is over, changes nothing.
+assert cancel(cid)[0] == "409" and sql(f"select state from runs where id = {cid}") == "cancelled"
+# The Operator meant stop: the item is still Runnable for dev (open, assigned, unblocked), but the cancelled Run left a mark, so over several sweeps nothing starts.
+ferro.sleep(8)
+assert sql("select count(*) from runs where repo = 'ferro/cx'") == "1" and sql("select count(*) from claims") == "0"
+assert said("cx", 1, "dev") == [started(cid, "stop me"), cancelled(cid)]
+# Until someone else changes the item: the Operator's comment starts exactly one more Run, which can be cancelled again, and is left alone again.
+ferro.succeed(op + "/repos/ferro/cx/issues/1/comments -d '{\"body\":\"go on, then\"}' -o /dev/null")
+ferro.wait_until_succeeds(f"test $({cx}) = 2")
+cid2 = int(sql("select max(id) from runs where repo = 'ferro/cx'"))
+ferro.wait_until_succeeds(f"grep -q 'run/hold' /state/ferromancer/runs/{cid2}.jsonl")  # the unit is up, and the fake Pi in its sleep
+assert cancel(cid2)[0] == "200"
+ferro.wait_until_succeeds("test $(" + psql + " 'select count(*) from claims') = 0")
+ferro.sleep(8)
+assert sql("select count(*) from runs where repo = 'ferro/cx'") == "2"
+assert said("cx", 1, "dev") == [started(cid, "stop me"), cancelled(cid), started(cid2, "stop me"), cancelled(cid2)]
+ferro.succeed(boss("/repos/ferro/cx/issues/1", '{"state":"closed"}', "PATCH") + " | grep -q 201")
+ferro.succeed("rm /run/hold")

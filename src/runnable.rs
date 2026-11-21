@@ -82,11 +82,12 @@ pub struct Runnable<'a> {
     pub seen: i64,
 }
 
-/// Whether a Run that ended in `state` leaves a progress mark. Only a Run that had its go does: `interrupted` (Ferro restarted under it, ticket 35)
-/// and `cancelled` (the Operator stopped it, ticket 42) were cut short, so the Agent has not yet failed to make progress.
-/// A timeout is not an interruption: the Agent used its whole time and the item is unchanged.
+/// Whether a Run that ended in `state` leaves a progress mark. Only `interrupted` (Ferro restarted under it, ticket 35) does not: it was cut short,
+/// so the Agent has not yet failed to make progress. A timeout is not an interruption: the Agent used its whole time and the item is unchanged.
+/// `cancelled` (the Operator stopped it, ticket 42) leaves one: the Operator meant "stop working on this", so the item is not Runnable for that Agent
+/// again until someone else changes it (the cancel comment is the Agent's own words, as every Ferromancer comment is, so it is no change).
 pub fn leaves_mark(state: &str) -> bool {
-    matches!(state, "succeeded" | "failed" | "timed_out")
+    matches!(state, "succeeded" | "failed" | "timed_out" | "cancelled")
 }
 
 /// More than one assignee with an Agent among them breaks the single-assignee rule (ticket 28). Several humans are their own business.
@@ -458,9 +459,9 @@ mod tests {
     }
 
     #[test]
-    fn interrupted_runs_leave_no_mark() {
-        assert!(["succeeded", "failed", "timed_out"].into_iter().all(leaves_mark));
-        assert!(!leaves_mark("interrupted") && !leaves_mark("cancelled"));
+    fn only_interrupted_runs_leave_no_mark() {
+        assert!(["succeeded", "failed", "timed_out", "cancelled"].into_iter().all(leaves_mark));
+        assert!(!leaves_mark("interrupted"));
     }
 
     #[test]
