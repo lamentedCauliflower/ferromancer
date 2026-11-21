@@ -1,11 +1,12 @@
 //! `GET /api/agents`: every Agent with its summary.
 //! `GET /api/agents/{name}`: one Agent with its limits, today's spend and recent Runs.
 //! `POST /api/agents/{name}/unpause` (ticket 44): the Operator lifts the cost cap's pause.
-use crate::{auth::Login, provision::{Agent, Config}, runs::{self, Filters, Run}, supervisor::{cap_spent, spent_today, SPENT_TODAY}};
+//! `GET`/`PUT /api/agents/{name}/memory` (ticket 58): the Operator's view and editor of a chatable Agent's Chat Memory.
+use crate::{auth::Login, memory, provision::{Agent, Config}, runs::{self, Filters, Run}, supervisor::{cap_spent, spent_today, SPENT_TODAY}};
 use axum::{extract::{Path, Query, State}, http::StatusCode, routing::{get, post}, Extension, Json, Router};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
 use tokio::sync::Notify;
 
 type Failure = (StatusCode, String);
@@ -16,10 +17,17 @@ struct Agents {
     cfg: Arc<Config>,
     /// Wakes the sweep, so what the unpause made Runnable starts now.
     wake: Arc<Notify>,
+    /// Where the Chat Memory files are (`memory`), which a Chat Run also reads.
+    memory_dir: PathBuf,
 }
 
-pub fn router(db: PgPool, cfg: Arc<Config>, wake: Arc<Notify>) -> Router {
-    Router::new().route("/api/agents", get(list)).route("/api/agents/{name}", get(detail)).route("/api/agents/{name}/unpause", post(unpause)).with_state(Agents { db, cfg, wake })
+pub fn router(db: PgPool, cfg: Arc<Config>, wake: Arc<Notify>, memory_dir: PathBuf) -> Router {
+    Router::new()
+        .route("/api/agents", get(list))
+        .route("/api/agents/{name}", get(detail))
+        .route("/api/agents/{name}/unpause", post(unpause))
+        .route("/api/agents/{name}/memory", get(read_memory).put(save_memory))
+        .with_state(Agents { db, cfg, wake, memory_dir })
 }
 
 fn ise(e: impl std::fmt::Display) -> Failure {
@@ -121,6 +129,37 @@ async fn detail(State(s): State<Agents>, Path(name): Path<String>) -> Result<Jso
         agent: summary(&name, a, h),
         runs,
     }))
+}
+
+/// Only a chatable Agent has Chat Memory: 404 for no such Agent, 422 for one without Chat Runs.
+fn chatable(s: &Agents, name: &str) -> Result<(), Failure> {
+    let a = s.cfg.agents().get(name).ok_or((StatusCode::NOT_FOUND, format!("no Agent named {name}")))?;
+    if !a.chat.enable {
+        return Err((StatusCode::UNPROCESSABLE_ENTITY, format!("{name} is not chatable")));
+    }
+    Ok(())
+}
+
+/// The memory as it stands, the cap (the editor counts against it) and who last wrote it: a Conversation of this Agent's Chat Runs, or the Operator.
+async fn read_memory(State(s): State<Agents>, Path(name): Path<String>) -> Result<Json<serde_json::Value>, Failure> {
+    chatable(&s, &name)?;
+    Ok(Json(serde_json::json!({
+        "content": memory::read(&s.memory_dir, &name),
+        "max_bytes": memory::MAX_BYTES,
+        "last_change": memory::last_change(&s.memory_dir, &name),
+    })))
+}
+
+#[derive(Deserialize)]
+struct MemoryBody {
+    content: String,
+}
+
+/// Replaces the whole memory, as the Operator (the record says so). Over the cap is 413 with the same message the `memory` tool gets.
+async fn save_memory(State(s): State<Agents>, Extension(Login(actor)): Extension<Login>, Path(name): Path<String>, Json(req): Json<MemoryBody>) -> Result<StatusCode, Failure> {
+    chatable(&s, &name)?;
+    memory::replace(&s.memory_dir, &name, &req.content, memory::Change::operator(&actor)).map_err(|e| (StatusCode::PAYLOAD_TOO_LARGE, e))?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Clears the pause and records it with the Operator's login from the session, in one statement. 404: no such Agent; 409: not paused.

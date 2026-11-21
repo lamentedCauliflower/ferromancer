@@ -189,6 +189,66 @@ function AgentDetail({ name }) {
           <Heading level={2}>Recent Runs</Heading>
           <Table data={agent.runs} columns={columns} idKey="id" />
           <Nav to={`/?agent=${encodeURIComponent(name)}`}>All Runs of {name}</Nav>
+          {agent.chatable && <MemoryEditor name={name} />}
+        </>
+      )}
+    </VStack>
+  );
+}
+
+// Unix seconds as the API's `last_change.at` has them, UTC like the rest of the API's times.
+const when = (at) => `${new Date(at * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+// The cap is in bytes of UTF-8, as the backend counts it, not in characters.
+const bytes = (s) => new TextEncoder().encode(s).length;
+
+// Chat Memory (tickets 57, 58): the whole file as Markdown, saved as it stands. The cap is the backend's (a 413 carrying its message) and
+// this editor's (the counter and a disabled Save), so an over-long one is never sent; the last change says which Conversation wrote it, or
+// that the Operator did, so a wrong note can be found and removed where it came from.
+function MemoryEditor({ name }) {
+  const [memory, setMemory] = useState(null);
+  const [text, setText] = useState("");
+  const [error, setError] = useState(null);
+  const load = () =>
+    fetch(`/api/agents/${encodeURIComponent(name)}/memory`)
+      .then((r) => (r.ok ? r.json() : failure(r)))
+      .then((m) => (setMemory(m), setText(m.content)), (e) => setError(e.message));
+  useEffect(() => { load(); }, [name]);
+  const size = bytes(text);
+  const over = memory != null && size > memory.max_bytes;
+  const save = () =>
+    fetch(`/api/agents/${encodeURIComponent(name)}/memory`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: text }) })
+      .then((r) => (r.ok ? load() : failure(r)))
+      .then(() => setError(null), (e) => setError(e.message));
+  const last = memory?.last_change;
+  return (
+    <VStack gap={3}>
+      <Heading level={2}>Chat Memory</Heading>
+      {error && <Banner status="error" title={`Could not load or save Chat Memory: ${error}`} />}
+      {memory && (
+        <>
+          {last ? (
+            <HStack gap={2}>
+              <Text>Last changed: {when(last.at)}</Text>
+              {last.conversation != null ? (
+                <Text>in <Nav to={`/chat/${last.conversation}`}>Conversation #{last.conversation}</Nav></Text>
+              ) : (
+                <Text>by the Operator{last.actor ? ` (${last.actor})` : ""}</Text>
+              )}
+            </HStack>
+          ) : (
+            <Text>Never changed.</Text>
+          )}
+          <TextArea
+            label="Chat Memory (Markdown)"
+            rows={12}
+            value={text}
+            onChange={setText}
+            status={over ? { type: "error", message: "Over the cap: shorten it. Nothing over the cap is saved." } : undefined}
+          />
+          <HStack gap={3}>
+            <Text>{size} / {memory.max_bytes} bytes</Text>
+            <Button label="Save" isDisabled={over} onClick={save} />
+          </HStack>
         </>
       )}
     </VStack>
@@ -372,6 +432,20 @@ function ChatItem({ item, conversation }) {
     return (
       <ChatMessage sender={user ? "user" : "assistant"}>
         <ChatMessageBubble variant={user ? "filled" : "ghost"}>{user ? item.text : <Markdown>{item.text}</Markdown>}</ChatMessageBubble>
+      </ChatMessage>
+    );
+  }
+  // A Chat Memory change (the `memory` tool) is a step of its own, not one more tool call: the memory becomes part of every later Chat
+  // Run's prompt, so it must be visible (ticket 58). ponytail: the outcome, not the new memory itself, which the Agent page shows in full.
+  if (item.name === "memory") {
+    return (
+      <ChatMessage sender="assistant">
+        <ChatMessageBubble variant="ghost">
+          <VStack gap={1}>
+            <Badge variant={item.is_error ? "error" : "info"} label={item.is_error ? "Chat Memory not saved" : "Chat Memory updated"} />
+            <Text>{item.result ?? "..."}</Text>
+          </VStack>
+        </ChatMessageBubble>
       </ChatMessage>
     );
   }

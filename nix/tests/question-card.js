@@ -7,6 +7,9 @@
 // The header's Escalation count (ticket 45): the figures render and each links to its assigned-to-me view in Gitea.
 // The Conversation list and history (ticket 54): every Conversation, newest first with its title, and opening one shows its session's messages
 // and tool calls rendered as the live chat renders them.
+// The Chat Memory editor (ticket 58): the Agent page loads a chatable Agent's memory with its byte counter and when and in which Conversation it last
+// changed, a save PUTs the whole text and the last change then names the Operator, and over the cap the counter says so and Save sends nothing.
+// A `memory` tool call in a Conversation shows as a Chat Memory event of its own, not as an ordinary tool call.
 const http = require("http"), fs = require("fs"), os = require("os"), path = require("path"), assert = require("assert"), { spawn } = require("child_process");
 const [chromium, dist] = process.argv.slice(2);
 const q = (id, kind, title, options = [], answer = null) => ({ type: "question", id, kind, title, options, answer });
@@ -20,7 +23,12 @@ const history = [
   { type: "message", role: "user", text: "earlier hello" },
   { type: "message", role: "assistant", text: "earlier reply" },
   { type: "tool_call", id: "c1", name: "bash", args: { command: "id" }, result: "root\n", is_error: false },
+  { type: "tool_call", id: "c2", name: "memory", args: { content: "# Notes\ntabs, not spaces" }, result: "Memory saved.", is_error: false },
 ];
+// Chat Memory (ticket 58): the mock's file for the chatable Agent "boss", and every PUT it receives.
+const memContent = "# Notes\ntabs, not spaces";
+let memory = { content: memContent, max_bytes: 16384, last_change: { at: 1767225600, conversation: 2, actor: null } };
+const memPuts = [];
 const posts = {}; // question id to the bodies posted for it
 const cancels = []; // every POST to a Run's cancel URL
 let run8 = "running"; // the mock Run 8's state, which the cancel POST changes
@@ -48,6 +56,14 @@ const server = http.createServer((req, res) => {
     if (req.url === "/api/runs/8/events") return res.writeHead(200, { "content-type": "text/event-stream" }).write(": live\n\n"); // left open
     if (req.url === "/api/agents/pa") return res.end(JSON.stringify(agent("pa", paused, paused ? null : { by: "op", at: "2026-01-01T00:00:00Z" })));
     if (req.url === "/api/agents/ok") return res.end(JSON.stringify(agent("ok", false, null)));
+    if (req.url === "/api/agents/boss") return res.end(JSON.stringify({ ...agent("boss", false, null), chatable: true }));
+    if (req.url === "/api/agents/boss/memory" && req.method === "GET") return res.end(JSON.stringify(memory));
+    if (req.url === "/api/agents/boss/memory" && req.method === "PUT") {
+      const given = JSON.parse(body);
+      memPuts.push(given);
+      memory = { content: given.content, max_bytes: 16384, last_change: { at: 1767312000, conversation: null, actor: "op" } };
+      return res.writeHead(204).end();
+    }
     if (req.method === "POST" && req.url === "/api/agents/pa/unpause") {
       unpauses.push(req.url);
       paused = false;
@@ -112,6 +128,9 @@ server.listen(0, "127.0.0.1", async () => {
   // Its history from the session file, rendered like the live chat, and no error about loading it.
   for (const t of ["earlier hello", "earlier reply"]) await text(t);
   await text("bash");
+  // A Chat Memory change is a visible event of the Conversation, not just another tool call (ticket 58).
+  await text("Chat Memory updated");
+  await text("Memory saved.");
   assert(!(await ev("document.body.innerText")).includes("Could not load the Conversation"));
   for (const t of ["Which colour?", "Sure?", "Your name?", "Already done?", "Skip this?"]) await text(t);
   // The header's Escalation count (ticket 45): the open items assigned to the Operator, each figure linking to its assigned-to-me view in Gitea.
@@ -184,6 +203,33 @@ server.listen(0, "127.0.0.1", async () => {
   await until(`!(${unpause})`, "the button gone");
   assert.strictEqual(dialogs.length, 4);
   assert.deepStrictEqual(unpauses, ["/api/agents/pa/unpause"]);
+  // The Chat Memory editor (ticket 58) on a chatable Agent's page: the file as it stands, the counter in bytes, and where and when it last
+  // changed. A save PUTs the whole text, and the page then shows the Operator as the last change.
+  await cdp("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/agents/boss` });
+  await text("Chat Memory");
+  await text(`${Buffer.byteLength(memContent)} / 16384 bytes`);
+  await text("Last changed:");
+  await text("Conversation #2");
+  assert.strictEqual(await ev(`document.querySelector("textarea").value`), memContent);
+  const setMemory = (t) => ev(`(() => { const a = document.querySelector("textarea"); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(a, ${JSON.stringify(t)}); a.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+  const save = `[...document.querySelectorAll("button")].find(b => b.textContent === "Save")`;
+  // Over the cap: the counter says so by how much, Save is refused, and nothing reaches the API.
+  await setMemory("z".repeat(16385));
+  await text("16385 / 16384 bytes");
+  await text("Over the cap");
+  await until(disabled(save), "Save disabled over the cap");
+  await ev(`${save}.click()`);
+  await sleep(200);
+  assert.deepStrictEqual(memPuts, [], "over the cap: nothing posted");
+  // Within it: Save PUTs the whole memory and the page reloads the record, which now names the Operator (and no Conversation).
+  const edited = "# Notes\nprefers tabs";
+  await setMemory(edited);
+  await text(`${Buffer.byteLength(edited)} / 16384 bytes`);
+  await until(`!${disabled(save)}`, "Save enabled under the cap");
+  await ev(`${save}.click()`);
+  await until(`!document.body.innerText.includes("Conversation #2")`, "the last change replaced");
+  await text("by the Operator (op)");
+  assert.deepStrictEqual(memPuts, [{ content: edited }]);
   console.log("question card: ok");
   proc.kill(); server.close(); process.exit(0);
 });

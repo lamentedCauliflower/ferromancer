@@ -398,8 +398,9 @@ impl Supervisor {
                     deadline = Some(tokio::time::Instant::now() + limit);
                 }
                 // The `memory` tool's update (a Chat Run's Pi only: a Task Run has no such tool). Pi blocks until it gets the answer.
-                if let (true, Some((request, content))) = (chat.is_some(), record.memory_update()) {
-                    let value = crate::memory::replace(&self.memory_dir, agent, content).err().unwrap_or_else(|| "ok".into());
+                // The record names the Conversation it came from (ticket 58), so the operator can trace and remove a wrong note.
+                if let (Some(c), Some((request, content))) = (chat.as_ref(), record.memory_update()) {
+                    let value = crate::memory::replace(&self.memory_dir, agent, content, crate::memory::Change::tool(c.conversation)).err().unwrap_or_else(|| "ok".into());
                     pi.write_raw(&format!("{}\n", serde_json::json!({"type": "extension_ui_response", "id": request, "value": value}))).await?;
                 }
                 drop(writeln!(file, "{line}"));

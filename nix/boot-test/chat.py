@@ -150,6 +150,55 @@ ferro.wait_until_succeeds(f"{psql} \"select state from runs where id = {tr}\" | 
 task_out = "".join(tool_out(tr))
 assert "dir=/run/" in task_out and "Chat Memory" not in task_out and "Prefers spaces." not in task_out, task_out
 
+# The Operator's editor (ticket 58): the same file over the API, behind the session and the same-origin proof (as every state change), with
+# the cap enforced here too. Each write records who made it: the Conversation whose Chat Run's `memory` tool wrote it, or the Operator's login.
+# The last write above was the tool's, in cm2.
+def mem_api(body=None):
+    cmd = f"curl -s -b /tmp/op2 -H 'Origin: {ui}' -H 'Content-Type: application/json' -w '\\n%{{http_code}}'"
+    if body is not None:
+        cmd += f" -X PUT -d {shlex.quote(json.dumps(body))}"
+    out = ferro.succeed(f"{cmd} {ui}/api/agents/boss/memory")
+    text, status = out.rsplit("\n", 1)
+    return int(status), (json.loads(text) if text.startswith("{") else text)
+
+status, api = mem_api()
+assert status == 200 and api["content"] == "Prefers spaces." and api["max_bytes"] == 16384, api
+assert api["last_change"]["conversation"] == cm2 and api["last_change"]["actor"] is None and api["last_change"]["at"] > 0, api
+assert ferro.succeed(f"curl -s -o /dev/null -w '%{{http_code}}' {ui}/api/agents/boss/memory").strip() == "401"  # no session
+assert code("/tmp/op2", ui + "/api/agents/dev/memory").startswith("422")  # not chatable: no Chat Memory
+assert code("/tmp/op2", ui + "/api/agents/nobody/memory").startswith("404")
+put = f"curl -s -X PUT -H 'Content-Type: application/json' -o /dev/null -w '%{{http_code}}' {ui}/api/agents/boss/memory -d '{{\"content\":\"x\"}}'"
+assert ferro.succeed(f"{put} -H 'Origin: {ui}'").strip() == "401"  # no session
+assert ferro.succeed(f"{put} -b /tmp/op2").strip() == "403"  # a session, but no same-origin proof
+assert ferro.succeed(f"{put} -b /tmp/op2 -H 'Origin: http://evil.example'").strip() == "403"
+assert ferro.succeed(f"cat {mem}") == "Prefers spaces."
+# The cap, server-side: one byte over is a 413 with the tool's own message and nothing is written; exactly the cap is saved.
+status, err = mem_api({"content": "z" * 16385})
+assert status == 413 and "limited to 16384 bytes" in err and "is 16385 bytes" in err and "Nothing was saved" in err, (status, err)
+assert ferro.succeed(f"cat {mem}") == "Prefers spaces."
+assert mem_api({"content": "y" * 16384})[0] == 204 and ferro.succeed(f"wc -c < {mem}").strip() == "16384"
+# The Operator's own edit is recorded as theirs, and the next Chat Run (a new Conversation, so a new Run) is handed it.
+edited = "Remembers: the Operator prefers tabs."
+assert mem_api({"content": edited})[0] == 204 and ferro.succeed(f"cat {mem}") == edited
+status, api = mem_api()
+assert status == 200 and api["content"] == edited and api["last_change"]["conversation"] is None and api["last_change"]["actor"] == "op", api
+cm3 = chat_post("/api/conversations", {"agent": "boss"})[1]["id"]
+status, m = ask(cm3, append)
+prompt = tool_out(m["run"])[-1]
+assert status == 202 and prompt.count("\n\n# Chat Memory\n\n") == 1 and prompt.endswith(edited), prompt
+# A change by the tool again records the Conversation it came from, which the API reports, and the Conversation's transcript has it.
+status, m = ask(cm3, "memory The Operator's memory, edited by the agent.")
+assert status == 202 and tool_out(m["run"])[-1] == "Memory saved.", tool_out(m["run"])
+api = mem_api()[1]
+assert api["content"] == "The Operator's memory, edited by the agent." and api["last_change"]["conversation"] == cm3 and api["last_change"]["actor"] is None, api
+# The change is in the Run's transcript, which is what the Conversation's stream shows (the fake Pi writes no `message` lines of its own, so a
+# finished Conversation's history from the session file holds only the operator's messages; a real Pi writes the tool call there too).
+trun = json.loads(ferro.succeed(f"curl -sf -b /tmp/op2 {ui}/api/runs/{m['run']}"))
+memcalls = [i for i in trun["transcript"] if i["type"] == "tool_call" and i["name"] == "memory"]
+assert [(c["args"], c["result"], c["is_error"]) for c in memcalls] == [({"content": "The Operator's memory, edited by the agent."}, "Memory saved.", False)], memcalls
+ferro.succeed(f"systemctl stop ferro-run-{m['run']}.service")
+ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from runs where ended_at is null') = 0")
+
 # The Conversation list and history (ticket 54). Each Conversation has a title (its first message) and last activity, and the list is newest
 # first. While a Chat Run is live its session file is that Run's user's (ticket 51), so the history is empty and the Run is named instead;
 # once it ends the directory is the backend's again and the file is the history. Continuing an older Conversation starts a new Chat Run on

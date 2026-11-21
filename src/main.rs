@@ -28,11 +28,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     // Gitea may not be up yet, or an Agent may be misconfigured: retry in the background, never block serving.
     let cfg = Arc::new(provision::Config::load()?);
+    // Chat Memory (tickets 57, 58): read by Chat Runs, written by the `memory` tool and the Operator's editor.
+    let memory_dir: std::path::PathBuf = std::env::var("FERRO_MEMORY_DIR").unwrap_or_else(|_| "/state/ferromancer/memory".into()).into();
     let supervisor = supervisor::Supervisor::new(
         cfg.clone(),
         pool.clone(),
         std::env::var("FERRO_RUNS_DIR").unwrap_or_else(|_| "/state/ferromancer/runs".into()).into(),
-        std::env::var("FERRO_MEMORY_DIR").unwrap_or_else(|_| "/state/ferromancer/memory".into()).into(),
+        memory_dir.clone(),
     )?;
     // Before a Run can start or a Chat Run be served: the Runs an earlier backend left are interrupted, their units stopped and Claims released.
     let mut interrupted = supervisor.recover().await?;
@@ -50,7 +52,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let login = auth::Auth::from_env(pool.clone(), provision::gitea(&cfg)?);
     // A delivery of Gitea's system webhook (ticket 31) or an unpause (ticket 44) wakes the sweep early. At most one wake-up is kept, so a burst costs one more sweep.
     let wake = Arc::new(tokio::sync::Notify::new());
-    let agents = agents::router(pool.clone(), cfg.clone(), wake.clone());
+    let agents = agents::router(pool.clone(), cfg.clone(), wake.clone(), memory_dir);
     let chats = conversations::router(
         pool.clone(),
         cfg.clone(),
