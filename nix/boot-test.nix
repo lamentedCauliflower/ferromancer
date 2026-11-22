@@ -200,6 +200,9 @@ let
       ferro = { nodes, ... }: {
         imports = [ self.nixosModules.guest extra ];
         virtualisation.memorySize = lib.mkIf (memoryMiB != null) memoryMiB;
+        # The test driver gives a node one vCPU. Two cost the full suite nothing (495 s either way); four made it ~15 % slower on
+        # this 16-core machine, which the checks' concurrency oversubscribes (ticket 112).
+        virtualisation.cores = 2;
         ferromancer.runBlockedAddresses = lib.optional net nodes.fakehost.networking.primaryIPAddress;
         # What the virtiofs share looks like in the guest: sops-style root-owned 0400 files.
         systemd.tmpfiles.rules = [

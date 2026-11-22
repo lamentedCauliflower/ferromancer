@@ -102,7 +102,12 @@
         # which must reach the guest's microvm options and so qemu's `-smp` and `-m`.
         runner =
           let
-            sized = hostWith { services.ferromancer.vm = { vcpu = 3; memory = 3072; }; };
+            sized = hostWith {
+              services.ferromancer.vm = { vcpu = 3; memory = 3072; };
+              # This runner is built and measured, never booted for real: plain lz4 makes the store disk in 7 s where
+              # microvm.nix's default flags take 34 s, for a 17 % bigger image (ticket 112). The dev VM has the same flags.
+              microvm.vms.ferro.config.microvm.storeDiskErofsFlags = [ "-zlz4" ];
+            };
             guest = sized.config.microvm.vms.ferro.config.config;
           in
           assert lib.assertMsg (guest.microvm.vcpu == 3 && guest.microvm.mem == 3072)
