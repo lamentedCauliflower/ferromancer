@@ -21,7 +21,7 @@ groups = [("Spikes", [1, 2, 60]), ("Foundation", range(3, 8)), ("Agents & Roles"
           ("Task Runs", range(12, 15)), ("Real Pi", range(15, 19)), ("Workspace toolbox", range(19, 22)),
           ("Delivery flow", range(22, 32)), ("Limits & recovery", range(32, 37)), ("UI", range(37, 46)),
           ("Skills & prompts", range(46, 51)), ("Chat", range(51, 59)), ("Release", [59]),
-          ("Review follow-ups", range(61, max(T) + 1))]
+          ("Review follow-ups", [*range(61, 110), *range(121, max(T) + 1)]), ("Test speed", range(110, 121))]
 assert sorted(n for _, g in groups for n in g) == sorted(T)
 L = ["```mermaid", "flowchart LR"]
 for name, g in groups:
