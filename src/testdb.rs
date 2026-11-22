@@ -21,7 +21,8 @@ pub async fn migrated() -> (PgPool, TempPg) {
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let dir = std::env::temp_dir().join(format!("ferro-pg-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     let data = dir.join("data");
-    let init = Command::new("initdb").args(["-A", "trust", "-U", "postgres", "--no-locale", "-E", "UTF8", "-D"]).arg(&data).output().expect("initdb not on PATH");
+    // `-N`: the cluster is thrown away, so syncing it to disk buys nothing.
+    let init = Command::new("initdb").args(["-N", "-A", "trust", "-U", "postgres", "--no-locale", "-E", "UTF8", "-D"]).arg(&data).output().expect("initdb not on PATH");
     assert!(init.status.success(), "{}", String::from_utf8_lossy(&init.stderr));
     let child = Command::new("postgres").arg("-D").arg(&data).arg("-k").arg(&dir).args(["-c", "listen_addresses=", "-c", "fsync=off"]).stderr(Stdio::null()).spawn().expect("postgres not on PATH");
     let pg = TempPg { child, dir };
