@@ -7,13 +7,15 @@
       url = "github:microvm-nix/microvm.nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    crane.url = "github:ipetkov/crane"; # the package: one derivation for the dependencies, one for this crate (nix/package.nix)
   };
 
-  outputs = { self, nixpkgs, microvm }:
+  outputs = { self, nixpkgs, microvm, crane }:
     let
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
       lib = nixpkgs.lib;
+      ferromancer = pkgs.callPackage ./nix/package.nix { craneLib = crane.mkLib pkgs; };
       nixos = modules: nixpkgs.lib.nixosSystem {
         inherit system;
         modules = [ self.nixosModules.default ] ++ modules;
@@ -75,7 +77,7 @@
       lib.${system}.devVm = devVmFor;
 
       packages.${system} = {
-        default = pkgs.callPackage ./nix/package.nix { };
+        default = ferromancer;
         dev-vm = devVm;
         e2e-host = e2eHost;
       };
@@ -94,6 +96,8 @@
 
       # boot, runs, sweep, caps, webhook, review, rework-cap, web, chat, chat-questions, flow, containers, workspaces, nix and recovery: the VM test, split into themed checks (nix/boot-test.nix).
       checks.${system} = import ./nix/boot-test.nix { inherit self pkgs; } // {
+        # The unit tests (ticket 111): their own check, against the package's cached dependencies, so no VM check waits for them.
+        cargo-test = ferromancer.cargoTest;
         # Builds the real microVM runner from a host config with the required options only and non-default `vm` sizes (ticket 66),
         # which must reach the guest's microvm options and so qemu's `-smp` and `-m`.
         runner =
