@@ -44,51 +44,74 @@ impl TempGitea {
     /// Starts Gitea with `org` made, and the Operator `op` an admin whose token is in `token_file`. Its database `gitea` must already exist on
     /// `pg`, which `Ferro::start` makes on the same server as the backend's.
     pub async fn start(pg: &crate::testdb::TempPg, org: &str) -> TempGitea {
-        let dir = temp_dir("ferro-gitea");
+        let dir = crate::testdb::temp_dir("ferro-gitea");
         let (work, custom, home) = (dir.join("work"), dir.join("custom"), dir.join("home"));
         for d in [&work, &custom.join("conf"), &home] {
             std::fs::create_dir_all(d).unwrap();
         }
-        // A free loopback port, from the kernel: Gitea binds it a moment later.
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let root = format!("http://127.0.0.1:{port}");
         let conf = custom.join("conf/app.ini");
+        // Gitea's own environment, for `gitea web` and for the CLI alike: its work dir, the custom dir the app.ini is in, and a HOME of its own.
+        let env = |c: &mut Command| {
+            c.env("HOME", &home).env("GITEA_WORK_DIR", &work).env("GITEA_CUSTOM", &custom);
+        };
         // The shell of a repo's hooks (./gitea.nix patches the shebang to name it outright): an absolute path, as the guest names its own.
         let bash = String::from_utf8(Command::new("sh").args(["-c", "command -v bash"]).output().expect("sh not on PATH").stdout).expect("utf8");
-        // The guest's services.gitea.settings, where they change what the API does (nix/guest.nix); the rest is a bare, locked install.
-        let ini = format!(
-            "APP_NAME = Ferromancer test\nWORK_PATH = {work}\n\
-             [server]\nHTTP_ADDR = 127.0.0.1\nHTTP_PORT = {port}\nROOT_URL = {root}/\nDISABLE_SSH = true\nOFFLINE_MODE = true\n\
-             [security]\nINSTALL_LOCK = true\nSECRET_KEY = {}\nINTERNAL_TOKEN = {}\n\
-             [oauth2]\nJWT_SECRET = {}\n\
-             [database]\nDB_TYPE = postgres\nHOST = {socket}\nNAME = gitea\nUSER = postgres\nSSL_MODE = disable\n\
-             [indexer]\nISSUE_INDEXER_TYPE = db\n\
-             [service]\nREQUIRE_SIGNIN_VIEW = true\n\
-             [admin]\nDISABLE_REGULAR_ORG_CREATION = true\n\
-             [repository]\nALLOW_FORK_WITHOUT_MAXIMUM_LIMIT = false\nSCRIPT_TYPE = {}\n\
-             [git.config]\nreceive.hideRefs = refs/for/\n\
-             [log]\nMODE = file\nLEVEL = warn\nROOT_PATH = {work}/log\n",
-            secret("SECRET_KEY"),
-            secret("INTERNAL_TOKEN"),
-            secret("JWT_SECRET"),
-            bash.trim(),
-            socket = pg.dir().display(),
-            work = work.display(),
-        );
-        std::fs::write(&conf, ini).unwrap();
-        let log = std::fs::File::create(work.join("stdout.log")).unwrap();
-        let child = Command::new("gitea")
-            .args(["web", "-c", conf.to_str().unwrap()])
-            .env("HOME", &home).env("GITEA_WORK_DIR", &work).env("GITEA_CUSTOM", &custom)
-            .stdin(Stdio::null()).stdout(Stdio::from(log.try_clone().unwrap())).stderr(Stdio::from(log))
-            .spawn().expect("gitea not on PATH");
+        // The name on every page of this Gitea, so that `wait_up` can tell it from another test's, which may answer on the port this one wanted.
+        let app = format!("Ferromancer test {}", dir.file_name().unwrap().to_str().unwrap());
+        // A free loopback port, from the kernel: Gitea binds it a moment later, so two tests starting at once can be handed the same one. The one that
+        // cannot bind exits, and the other answers on it in its place (its name is not this one's): either way, try another port.
+        let mut tries = 0;
+        let (port, child) = loop {
+            tries += 1;
+            assert!(tries <= 8, "gitea could not start on a port of its own, 8 times");
+            let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+            let root = format!("http://127.0.0.1:{port}");
+            // The guest's services.gitea.settings, where they change what the API does (nix/guest.nix); the rest is a bare, locked install.
+            let ini = format!(
+                "APP_NAME = {app}\nWORK_PATH = {work}\n\
+                 [server]\nHTTP_ADDR = 127.0.0.1\nHTTP_PORT = {port}\nROOT_URL = {root}/\nDISABLE_SSH = true\nOFFLINE_MODE = true\n\
+                 [security]\nINSTALL_LOCK = true\nSECRET_KEY = {}\nINTERNAL_TOKEN = {}\n\
+                 [oauth2]\nJWT_SECRET = {}\n\
+                 [database]\nDB_TYPE = postgres\nHOST = {socket}\nNAME = gitea\nUSER = postgres\nSSL_MODE = disable\n\
+                 [indexer]\nISSUE_INDEXER_TYPE = db\n\
+                 [service]\nREQUIRE_SIGNIN_VIEW = true\n\
+                 [admin]\nDISABLE_REGULAR_ORG_CREATION = true\n\
+                 [repository]\nALLOW_FORK_WITHOUT_MAXIMUM_LIMIT = false\nSCRIPT_TYPE = {}\n\
+                 [git.config]\nreceive.hideRefs = refs/for/\n\
+                 [log]\nMODE = file\nLEVEL = warn\nROOT_PATH = {work}/log\n",
+                secret("SECRET_KEY"),
+                secret("INTERNAL_TOKEN"),
+                secret("JWT_SECRET"),
+                bash.trim(),
+                socket = pg.dir().display(),
+                work = work.display(),
+            );
+            std::fs::write(&conf, ini).unwrap();
+            let log = std::fs::File::create(work.join("stdout.log")).unwrap();
+            let mut web = Command::new("gitea");
+            web.args(["web", "-c", conf.to_str().unwrap()])
+                .stdin(Stdio::null()).stdout(Stdio::from(log.try_clone().unwrap())).stderr(Stdio::from(log));
+            env(&mut web);
+            let mut child = web.spawn().expect("gitea not on PATH");
+            match wait_up(&mut child, &root, &app, &work.join("stdout.log")).await {
+                Ok(()) => break (port, child),
+                Err(why) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    eprintln!("gitea did not start on port {port}, trying another: {why}");
+                }
+            }
+        };
+        // Made before the CLI runs, so that a failing assert below leaves no `gitea web` behind (its Drop stops it).
+        let root = format!("http://127.0.0.1:{port}");
         let token_file = dir.join("admin-token");
         let gitea = TempGitea { child, dir, root: root.clone(), api: format!("{root}/api/v1"), token_file, org: org.into() };
-        gitea.wait_up().await;
-        let gitea_cli = |args: &[&str]| Command::new("gitea")
-            .arg("-c").arg(conf.to_str().unwrap()).args(args)
-            .env("HOME", &home).env("GITEA_WORK_DIR", &work).env("GITEA_CUSTOM", &custom)
-            .output().expect("gitea not on PATH");
+        let gitea_cli = |args: &[&str]| {
+            let mut c = Command::new("gitea");
+            c.arg("-c").arg(conf.to_str().unwrap()).args(args);
+            env(&mut c);
+            c.output().expect("gitea not on PATH")
+        };
         let out = gitea_cli(&["admin", "user", "create", "--admin", "--must-change-password=false", "--username", "op", "--password", "hunter2hunter2", "--email", "op@example.com"]);
         assert!(out.status.success(), "gitea admin user create: {} {}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         let out = gitea_cli(&["admin", "user", "generate-access-token", "--raw", "--username", "op", "--token-name", "ferromancer", "--scopes", "all"]);
@@ -100,20 +123,34 @@ impl TempGitea {
         assert!(made.status().is_success(), "creating the org {}: {} {}", gitea.org, made.status(), made.text().await.unwrap_or_default());
         gitea
     }
+}
 
-    /// Waits for `/api/healthz`, which is Gitea up with its migrations done (a minute would be a hang), then says what it logged if it never is.
-    async fn wait_up(&self) {
-        let http = reqwest::Client::new();
-        for _ in 0..600 {
-            if http.get(format!("{}/api/healthz", self.root)).send().await.is_ok_and(|r| r.status().is_success()) {
-                return;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+/// Waits until the Gitea on `root` is this one: `/api/healthz` (up, its migrations done) and a landing page that names `app`. A Gitea that could not
+/// bind its port exits, but one that took it first answers in its own name, so neither is this one up. `Err` says what went wrong, and what it logged.
+/// ponytail: 60 s, ten times the start this measured (about 1.5 s); nothing in it is worth a longer wait, a hang wants the log.
+async fn wait_up(child: &mut Child, root: &str, app: &str, log: &std::path::Path) -> std::result::Result<(), String> {
+    let http = reqwest::Client::new();
+    for _ in 0..600 {
+        if let Some(status) = child.try_wait().expect("waiting for gitea") {
+            return Err(format!("gitea exited on its own: {status}\n{}", tail(log)));
         }
-        let log = std::fs::read_to_string(self.dir.join("work/stdout.log")).unwrap_or_default();
-        let tail: Vec<&str> = log.lines().rev().take(30).collect();
-        panic!("gitea did not answer /api/healthz:\n{}", tail.into_iter().rev().collect::<Vec<_>>().join("\n"));
+        if http.get(format!("{root}/api/healthz")).send().await.is_ok_and(|r| r.status().is_success()) {
+            // Up; and the sign-in page names it (ponytail: that page, because every other page of the API wants the Operator token this one has not
+            // made yet). Another test's Gitea, on the port that was free a moment ago, answers in its own name: this one never got that port.
+            let page = match http.get(root).send().await {
+                Ok(page) if page.status().is_success() => page.text().await.unwrap_or_default(),
+                _ => String::new(),
+            };
+            return if page.contains(app) { Ok(()) } else { Err(format!("another Gitea answers on {root}\n{}", tail(log))) };
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
+    Err(format!("no /api/healthz answering as {app} after 60 s\n{}", tail(log)))
+}
+
+/// The last lines Gitea logged, for a start that did not work.
+fn tail(log: &std::path::Path) -> String {
+    std::fs::read_to_string(log).unwrap_or_default().lines().rev().take(30).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n")
 }
 
 /// The fake Pi's binary: `cargo test` builds it beside the tests' own (with `tests/pi_rpc.rs`).
@@ -122,12 +159,6 @@ fn fake_pi() -> String {
     let bin = exe.parent().unwrap().parent().unwrap().join("fake-pi");
     assert!(bin.is_file(), "cargo test builds fake-pi beside the test binary ({}); `cargo test --lib` does not", bin.display());
     bin.display().to_string()
-}
-
-/// A directory of its own under the system temp dir: the tests share one process, so the name carries the count.
-fn temp_dir(prefix: &str) -> PathBuf {
-    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    std::env::temp_dir().join(format!("{prefix}-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)))
 }
 
 /// A file of the checked-out repo: the fake Pi's Task Run steps and the skills they work by.
@@ -150,8 +181,10 @@ pub struct Ferro {
 }
 
 impl Drop for Ferro {
-    /// The session files, the fake helper's directories and the fake Pi's `hold` go with the test.
+    /// The Runs still live (a test that failed, or panicked, with one held): the helper's `stop-all`, which is what `recover` does at a start. Then the
+    /// session files, the fake helper's directories and the fake Pi's `hold` go with the test.
     fn drop(&mut self) {
+        let _ = self.cfg.root_helper_blocking(&["stop-all"]).stdin(std::process::Stdio::null()).status();
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
@@ -169,7 +202,7 @@ impl Ferro {
         // Gitea's own database on the same throwaway server: one for the backend, one for Gitea, as the guest has them.
         sqlx::query("create database gitea").execute(&db).await.expect("create the gitea database");
         let gitea = TempGitea::start(&pg, "ferro").await;
-        let dir = temp_dir("ferro-test");
+        let dir = crate::testdb::temp_dir("ferro-test");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("script.json"), script.to_string()).unwrap();
         std::fs::write(dir.join("models.json"), r#"{"anthropic":["m"],"other":["m"]}"#).unwrap();
@@ -186,11 +219,11 @@ impl Ferro {
             "mirror": mirror,
             "giteaApi": gitea.api,
             "giteaTokenFile": gitea.token_file,
-            // Production's `sudo -n ferro-run`; the tests' script runs a Run's command as this user, with no sudo and no systemd.
-            "rootHelper": ["sh", repo_file("tests/fake-ferro-run.sh"), dir.display().to_string()],
+            // Production's `sudo -n ferro-run`; the tests' script runs a Run's command as this user, with no sudo and no systemd. `bash`: `set -m`
+            // makes a process group only where job control works, which `sh` (dash) does not do without a tty.
+            "rootHelper": ["bash", repo_file("tests/fake-ferro-run.sh"), dir.display().to_string()],
         });
-        std::fs::write(dir.join("config.json"), cfg.to_string()).unwrap();
-        let cfg = std::sync::Arc::new(Config::load_from(&dir.join("config.json")).expect("the test's config"));
+        let cfg = std::sync::Arc::new(Config::from_value(cfg).expect("the test's config"));
         let supervisor = Supervisor::new(cfg.clone(), db.clone(), dir.join("runs"), dir.join("conversations"), dir.join("memory")).unwrap();
         // As `main` does before anything starts a Run, and once: nothing is interrupted, and a stale Claim would be released.
         let interrupted = supervisor.recover().await.unwrap();
@@ -306,6 +339,11 @@ mod tests {
         assert!(said.contains(&format!("remote={}/ferro/r2.git", ferro.gitea.root)), "cloned, and no token in the URL: {said}");
         assert!(said.contains("branch=main"), "{said}");
         ferro.api(Method::GET, "/repos/ferro/r2/branches/fake-work", None).await; // pushed as the Agent
+        // ...as the Agent: the branch's commit is the fake Pi's git identity (`dev`, from `SEED`), not Ferromancer's or the test's.
+        let branch = ferro.api(Method::GET, "/repos/ferro/r2/branches/fake-work", None).await;
+        for who in ["author", "committer"] {
+            assert_eq!(branch["commit"][who]["name"], "dev", "pushed as the Agent: {branch}");
+        }
         let token: String = sqlx::query_scalar("select token from agent_tokens where agent = 'dev'").fetch_one(&ferro.db).await.unwrap();
         assert!(!session.contains(&token), "the Agent's token is not in the session file");
 
@@ -329,6 +367,15 @@ mod tests {
         let mut ferro = Ferro::start_mirror(json!({}), json!([]), json!({ "AGENTS.md": text })).await;
         let gitea = ferro.gitea_db().await;
         let repo = "(select id from repository where name = 'config')";
+        // Gitea records the mirror's push as a push update, which lands a moment after the commit that returned, and a loaded machine stretches that
+        // moment: wait for the branch it makes, or it lands after the tampering below and repairs the half-committed state this test makes.
+        for _ in 0..100 {
+            let settled: i64 = sqlx::query_scalar(&format!("select count(*) from branch b join repository r on r.id = b.repo_id where b.repo_id = {repo} and not r.is_empty")).fetch_one(&gitea).await.unwrap();
+            if settled > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
         sqlx::query(&format!("delete from branch where repo_id = {repo}")).execute(&gitea).await.unwrap();
         sqlx::query(&format!("update repository set is_empty = true where id = {repo}")).execute(&gitea).await.unwrap();
         // The tree lists the file; the raw read 404s; Gitea still says the repo is empty.
@@ -384,4 +431,97 @@ mod tests {
         std::fs::remove_file(ferro.dir.join("hold")).unwrap();
         ferro.wait(&format!("{runs} and state = 'succeeded'"), 1, 30).await;
     }
+
+    /// The port race (ticket 126): eight Ferros start at once, each on a Gitea of its own, and each sees only its own Gitea's repos. A Gitea that
+    /// lost the bind for its port exits, and one that answers there instead carries another name, so `wait_up` starts it again on another port.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn eight_ferros_start_at_once_on_a_gitea_each() {
+        let mut starting = Vec::new();
+        for _ in 0..8 {
+            starting.push(tokio::spawn(Ferro::start(json!({}), json!([]))));
+        }
+        let (mut ferros, mut roots) = (Vec::new(), std::collections::HashSet::new());
+        for s in starting {
+            let f = s.await.expect("a Ferro started");
+            roots.insert(f.gitea.root.clone());
+            ferros.push(f);
+        }
+        assert_eq!(roots.len(), 8, "a port of its own for each");
+        for (i, f) in ferros.iter().enumerate() {
+            f.api(Method::POST, "/orgs/ferro/repos", Some(json!({ "name": format!("r{i}"), "auto_init": true, "default_branch": "main" }))).await;
+        }
+        for (i, f) in ferros.iter().enumerate() {
+            let repos = f.api(Method::GET, "/orgs/ferro/repos", None).await;
+            let mut names: Vec<&str> = repos.as_array().unwrap().iter().filter_map(|r| r["name"].as_str()).filter(|n| *n != "config").collect();
+            names.sort();
+            assert_eq!(names, [format!("r{i}")], "only its own Gitea's repo of its own: {repos}");
+        }
+    }
+
+    /// `Supervisor::cancel` and the helper's `stop`, which no test ran before (ticket 126): a held Run ends `cancelled`, and the processes it
+    /// started (the fake Pi, the hold's shell, the helper itself) are gone with it, and so is the helper's `pid-<id>` (a `stop` must not signal
+    /// whatever has that process group now).
+    #[tokio::test]
+    async fn a_cancelled_run_ends_cancelled_and_leaves_no_processes() {
+        let mut ferro = Ferro::start(dev(), json!([[{ "bash": "while [ -e $HOME/../hold ]; do sleep 0.05; done" }]])).await;
+        let id = held(&mut ferro).await;
+        let pid_file = ferro.dir.join(format!("pid-{id}"));
+        assert!(ferro.supervisor.cancel(id), "the Run's driver took the cancel");
+        ferro.wait("select count(*) from runs where repo = 'ferro/r2' and state = 'cancelled'", 1, 30).await;
+        assert!(!pid_file.exists(), "the helper removed its pid file when the Run exited");
+        assert_eq!(gone(&ferro.dir).await, "", "nothing of the Run is left behind");
+    }
+
+    /// What a failing or panicking test leaves (ticket 126): `Drop for Ferro` runs the helper's `stop-all`, so the Run it held leaves nothing behind
+    /// (its fake Pi, the hold's shell, the helper itself) rather than holding a Workspace of the next test.
+    #[tokio::test]
+    async fn a_held_run_is_stopped_when_the_ferro_drops() {
+        let mut ferro = Ferro::start(dev(), json!([[{ "bash": "while [ -e $HOME/../hold ]; do sleep 0.05; done" }]])).await;
+        held(&mut ferro).await;
+        let dir = ferro.dir.clone();
+        drop(ferro);
+        assert_eq!(gone(&dir).await, "", "the held Run went with the Ferro");
+    }
+
+    /// The Agents these two use: `dev` alone, which is enough for one assigned issue.
+    fn dev() -> Value {
+        json!({ "dev": { "role": "implementer", "description": "builds", "model": "anthropic/m", "runTimeout": 60 } })
+    }
+
+    /// `ferro`'s `ferro/r2` issue 1 assigned to `dev`, the test's `hold` file, and one full pass: its Run id, once the fake Pi holds it.
+    async fn held(ferro: &mut Ferro) -> i64 {
+        ferro.api(Method::POST, "/orgs/ferro/repos", Some(json!({ "name": "r2", "auto_init": true, "default_branch": "main" }))).await;
+        ferro.api(Method::POST, "/repos/ferro/r2/issues", Some(json!({ "title": "build it" }))).await;
+        ferro.api(Method::PATCH, "/repos/ferro/r2/issues/1", Some(json!({ "assignees": ["dev"] }))).await;
+        std::fs::write(ferro.dir.join("hold"), "").unwrap();
+        ferro.pass().await;
+        ferro.wait("select count(*) from runs where repo = 'ferro/r2' and state = 'running'", 1, 20).await;
+        let id: i64 = sqlx::query_scalar("select id from runs where repo = 'ferro/r2'").fetch_one(&ferro.db).await.unwrap();
+        for _ in 0..100 {
+            if running(&ferro.dir).contains("fake-pi") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        assert!(running(&ferro.dir).contains("fake-pi"), "the fake Pi runs in the Run's own directory: {}", running(&ferro.dir));
+        assert!(ferro.dir.join(format!("pid-{id}")).exists(), "the helper wrote the Run's process group down");
+        id
+    }
+}
+
+/// The processes whose command line names the test's directory, which is a Run's own: `pgrep -f`, as the ticket says to look.
+fn running(dir: &std::path::Path) -> String {
+    let out = Command::new("pgrep").args(["-af", dir.to_str().unwrap()]).output().expect("pgrep not on PATH");
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// What `pgrep` still finds naming `dir`, waited for: killing a process group takes a moment.
+async fn gone(dir: &std::path::Path) -> String {
+    for _ in 0..50 {
+        if running(dir).is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    running(dir)
 }

@@ -94,16 +94,28 @@ impl Config {
     }
 
     pub fn load() -> Result<Config> {
-        Config::load_from(std::path::Path::new(&std::env::var("FERRO_CONFIG")?))
+        Config::from_value(serde_json::from_slice(&std::fs::read(std::env::var("FERRO_CONFIG")?)?)?)
     }
 
-    pub fn load_from(path: &std::path::Path) -> Result<Config> {
-        Ok(serde_json::from_slice(&std::fs::read(path)?)?)
+    /// What `load` and the tests (`src/testgitea.rs`) both build: an empty `rootHelper` is an error, not a panic on its first element.
+    pub fn from_value(v: Value) -> Result<Config> {
+        let cfg: Config = serde_json::from_value(v)?;
+        if cfg.root_helper.is_empty() {
+            return Err("rootHelper must not be empty".into());
+        }
+        Ok(cfg)
     }
 
     /// The root helper's command with `args` after it: `sudo -n ferro-run` in production (nix/guest.nix), a test's own script beside `src/testgitea.rs`.
-    pub fn root(&self, args: &[&str]) -> tokio::process::Command {
+    pub fn root_helper(&self, args: &[&str]) -> tokio::process::Command {
         let mut c = tokio::process::Command::new(&self.root_helper[0]);
+        c.args(&self.root_helper[1..]).args(args);
+        c
+    }
+
+    /// The same, to run where there is no runtime to await in (`Drop for Ferro` in `src/testgitea.rs`).
+    pub fn root_helper_blocking(&self, args: &[&str]) -> std::process::Command {
+        let mut c = std::process::Command::new(&self.root_helper[0]);
         c.args(&self.root_helper[1..]).args(args);
         c
     }
@@ -404,7 +416,8 @@ async fn runtime_check(cfg: &Config, name: &str, agent: &Agent) -> Result<()> {
     if !knows(&serde_json::from_slice(&std::fs::read(&cfg.models_file)?)?, provider, model) {
         return Err(format!("model {model} is unknown to provider {provider}").into());
     }
-    if !cfg.root(&["check-key", name]).status().await?.success() {
+    // ponytail: the helper's `check-key` always succeeds here (tests/fake-ferro-run.sh); the real one looks for the key share.
+    if !cfg.root_helper(&["check-key", name]).status().await?.success() {
         return Err(format!("the API key file of provider {provider} is missing or empty").into());
     }
     Ok(())
@@ -562,6 +575,16 @@ mod tests {
         let models = BTreeMap::from([("anthropic".to_string(), Some(vec!["m".to_string()])), ("local".to_string(), None)]);
         assert!(knows(&models, "anthropic", "m") && knows(&models, "local", "anything"));
         assert!(!knows(&models, "anthropic", "nope") && !knows(&models, "ghost", "m"));
+    }
+
+    #[test]
+    fn an_empty_root_helper_is_an_error() {
+        let cfg = |helper: Value| json!({
+            "operator": "op", "org": "o", "agents": {}, "maxConcurrentRuns": 2, "chatIdleSeconds": 30, "runRetentionDays": 30,
+            "piCommand": ["pi"], "modelsFile": "/m", "mirror": {}, "rootHelper": helper,
+        });
+        assert!(Config::from_value(cfg(json!([]))).is_err(), "an error, not a panic on the first element");
+        assert!(Config::from_value(cfg(json!(["sudo", "-n", "ferro-run"]))).is_ok());
     }
 
     #[test]

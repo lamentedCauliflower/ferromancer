@@ -193,7 +193,7 @@ impl Supervisor {
     /// live are not offered and cannot be answered (`conversations`). The Workspace pool starts out free, and `ferro-run` wipes a Workspace before its next Run.
     pub async fn recover(&self) -> Result<Vec<(i64, String, String, i64)>> {
         // A failure is logged, not fatal: `ferro-run start` stops its pool user's units itself before it reuses the user.
-        match self.cfg.root(&["stop-all"]).status().await {
+        match self.cfg.root_helper(&["stop-all"]).status().await {
             Ok(s) if s.success() => {}
             other => eprintln!("stopping the units of earlier Runs failed: {other:?}"),
         }
@@ -303,7 +303,7 @@ impl Supervisor {
         self.cancels.lock().unwrap().insert(id, cancel.clone());
         tokio::spawn(async move {
             let started = std::time::Instant::now();
-            let stop = || this.cfg.root(&["stop", &id.to_string()]).status();
+            let stop = || this.cfg.root_helper(&["stop", &id.to_string()]).status();
             let driven = {
                 let mut drive = std::pin::pin!(this.drive(id, &ws.user, &agent, &prompt, task.as_ref(), chat));
                 tokio::select! {
@@ -477,7 +477,7 @@ impl Supervisor {
     /// A Chat Run is also named by its Conversation, which ferro-run binds into the unit, and resumes the Conversation's session file instead of `--no-session`.
     fn command(&self, id: i64, user: &str, agent: &str, task: Option<&Task>, chat: Option<&Chat>) -> Command {
         let id = id.to_string();
-        let mut c = self.cfg.root(&["start", &id, user, agent]);
+        let mut c = self.cfg.root_helper(&["start", &id, user, agent]);
         if let Some(chat) = chat {
             c.args(["chat", &chat.conversation.to_string()]);
         }

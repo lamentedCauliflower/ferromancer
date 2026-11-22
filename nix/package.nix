@@ -1,7 +1,7 @@
 # Built with crane: the dependencies are their own derivation (`buildDepsOnly`), rebuilt only when Cargo.lock or the
 # dependency set in Cargo.toml changes, so a change to a `.rs` file only compiles this crate. The unit tests are the
 # `cargo-test` flake check, not a check phase here: a VM check never waits for them.
-{ lib, craneLib, callPackage, postgresql, git, curl }:
+{ lib, craneLib, callPackage, postgresql, git, curl, procps }:
 let
   # The package's own source. No test files (`src/pi.rs` reads its fixture only under `#[cfg(test)]`), so editing a
   # test leaves the package's out path alone; `tests/fixtures` stays because the shipped `fake-pi` embeds it.
@@ -25,8 +25,9 @@ craneLib.buildPackage (common // {
       inherit cargoArtifacts;
       src = source [ ../Cargo.toml ../Cargo.lock ../src ../tests ../migrations ../nix/boot-test/task-run.sh ../nix/skills/code-review ../nix/skills/implement ];
       # postgresql: the tests that need real SQL start a throwaway server (src/testdb.rs); gitea, git and curl: the ones that run
-      # the backend against a real Gitea, whose Runs clone, push and comment (src/testgitea.rs).
-      nativeCheckInputs = [ postgresql git curl (callPackage ./gitea.nix { }) ];
+      # the backend against a real Gitea, whose Runs clone, push and comment (src/testgitea.rs); procps: its `pgrep`, to see that a Run
+      # left no process behind.
+      nativeCheckInputs = [ postgresql git curl procps (callPackage ./gitea.nix { }) ];
     });
   };
   meta.mainProgram = "ferromancer";

@@ -23,10 +23,16 @@ impl Drop for TempPg {
     }
 }
 
+/// A directory of its own under the system temp dir: the tests share one process, so the name carries the count. `src/testgitea.rs` names its Gitea
+/// and its own directory the same way.
+pub fn temp_dir(prefix: &str) -> PathBuf {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    std::env::temp_dir().join(format!("{prefix}-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)))
+}
+
 /// A migrated database, and the server that keeps it alive.
 pub async fn migrated() -> (PgPool, TempPg) {
-    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let dir = std::env::temp_dir().join(format!("ferro-pg-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let dir = temp_dir("ferro-pg");
     let data = dir.join("data");
     // `-N`: the cluster is thrown away, so syncing it to disk buys nothing.
     let init = Command::new("initdb").args(["-N", "-A", "trust", "-U", "postgres", "--no-locale", "-E", "UTF8", "-D"]).arg(&data).output().expect("initdb not on PATH");

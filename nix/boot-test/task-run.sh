@@ -4,6 +4,10 @@
 # skill's: the Runs work by those command blocks as they stand.
 CODE_REVIEW=$1
 IMPLEMENT=$2
+# A Run's own scratch space: the TMPDIR the Rust harness's helper gives it, or its HOME in the VM (where /tmp is private to the Run anyway).
+tmp=${TMPDIR:-$HOME}
+# The command block that $2 has in it, in the file $1, as it stands in its SKILL.md.
+blk() { awk -v n="$2" '/^```sh$/{b="";f=1;next} /^```$/{if(f&&index(b,n)){printf "%s",b;exit};f=0;next} f{b=b $0 "\n"}' "$1"; }
 [ -d .git ] || exit 0
 echo "remote=$(git remote get-url origin)"
 echo "branch=$(git rev-parse --abbrev-ref HEAD)"
@@ -18,12 +22,11 @@ if [ "$(git config user.name)" = rev ] || [ "$(git config user.name)" = rev2 ]; 
   # fix1.txt is there, then tries to push a small fix of its own (Gitea refuses: a reviewer reads code only), approves, and tries a merge anyway (Gitea refuses: rev still has to review). rev asks for changes until fix2.txt
   # is there, then approves and merges. The request for changes is the skill's approve command with its other flag.
   if [ "$repo" = ferro/rw2 ]; then
-    rblk() { awk -v n="$1" '/^```sh$/{b="";f=1;next} /^```$/{if(f&&index(b,n)){printf "%s",b;exit};f=0;next} f{b=b $0 "\n"}' "$CODE_REVIEW"; }
-    cr() { REPO=$repo N=2 TICKET=1 bash -ec "$(rblk "$1")"; }
+    cr() { REPO=$repo N=2 TICKET=1 bash -ec "$(blk "$CODE_REVIEW" "$1")"; }
     me=$(git config user.name)
     cr 'TICKET=$(' | grep -x 'ticket #1' && cr 'LAST=$(' && cr 'gt pr diff' | grep -m1 '^diff --git'
     if { [ "$me" = rev2 ] && [ ! -e fix1.txt ]; } || { [ "$me" = rev ] && [ ! -e fix2.txt ]; }; then
-      REPO=$repo N=2 bash -ec "$(rblk '--approve' | sed 's/--approve/--request-changes/')" && echo requested-changes
+      REPO=$repo N=2 bash -ec "$(blk "$CODE_REVIEW" '--approve' | sed 's/--approve/--request-changes/')" && echo requested-changes
     elif [ "$me" = rev2 ]; then
       # A commit on the reviewed head, pushed without moving HEAD (the merge pins it).
       tidy=$(git -c user.email=rev2@localhost commit-tree -p HEAD -m tidy 'HEAD^{tree}')
@@ -41,7 +44,7 @@ if [ "$(git config user.name)" = rev ] || [ "$(git config user.name)" = rev2 ]; 
     exit 0
   fi
   curl -sf -H "$h" -H 'Content-Type: application/json' $api/reviews -d '{"event":"APPROVED"}' >/dev/null
-  res=$(mktemp)
+  res=$(mktemp "$tmp/res.XXXXXX")
   for i in $(seq 60); do
     code=$(curl -s -o $res -w '%{http_code}' -H "$h" -H 'Content-Type: application/json' $api/merge -d '{"Do":"merge"}')
     msg=$(sed -n 's/.*"message":"\([^"]*\)".*/\1/p' $res)
@@ -51,13 +54,12 @@ if [ "$(git config user.name)" = rev ] || [ "$(git config user.name)" = rev2 ]; 
   echo "merge=$code${msg:+ $msg}"
   exit 0
 fi
-# The implement skill's command block that $1 has in it, as it stands in its SKILL.md.
-blk() { awk -v n="$1" '/^```sh$/{b="";f=1;next} /^```$/{if(f&&index(b,n)){printf "%s",b;exit};f=0;next} f{b=b $0 "\n"}' "$IMPLEMENT"; }
+# The implement skill's command block that $3 has in it, as it stands in its SKILL.md.
 case "$repo" in ferro/queue*) exit 0;; esac  # the `caps` check's repos: the Run only has to exist, and to be held while /run/hold does
 if [ "$repo" = ferro/rw ] || [ "$repo" = ferro/rw2 ]; then  # a Rework: the detached head gets the fix, pushed to the pull request's branch, and the skill's own commands ask the reviewer again (rw2: the first Rework's fix1.txt, then fix2.txt)
   f=fixed.txt; [ "$repo" != ferro/rw2 ] || { f=fix1.txt; [ ! -e fix1.txt ] || f=fix2.txt; }
   echo fixed > $f && git add $f && git commit -qm fix && git push -q origin HEAD:feat \
-    && REPO=$repo N=2 bash -ec "$(blk 'AGAIN=$(')
+    && REPO=$repo N=2 bash -ec "$(blk "$IMPLEMENT" 'AGAIN=$(')
   echo again=\$AGAIN; echo pending=\$PENDING" && echo reworked
   exit 0
 fi
@@ -76,8 +78,8 @@ if [ "$repo" = ferro/gtr ]; then  # `gt` as the Agent on the Run's loopback, the
   echo "issues=$(gt issue list --repo $repo --json number)"
   echo "html-url=$(gt api repos/$repo --jq .html_url)"  # the root URL, as Gitea hands it out
   echo "clone-url=$(gt repo view $repo --json clone_url --jq .clone_url)"
-  git clone -q "$(gt repo view $repo --json clone_url --jq .clone_url)" /tmp/c && echo "cloned=$(git -C /tmp/c rev-parse --abbrev-ref HEAD)"  # git reaches the root URL on the loopback (insteadOf)
-  echo "gt-clone=$(gt repo clone $repo /tmp/g 2>&1 | grep -c 'does not match the selected instance')"  # documented: gt itself cannot
+  git clone -q "$(gt repo view $repo --json clone_url --jq .clone_url)" $tmp/c && echo "cloned=$(git -C $tmp/c rev-parse --abbrev-ref HEAD)"  # git reaches the root URL on the loopback (insteadOf)
+  echo "gt-clone=$(gt repo clone $repo $tmp/g 2>&1 | grep -c 'does not match the selected instance')"  # documented: gt itself cannot
   echo "token-files=$(printf %s "$GITEA_TOKEN" | grep -rlaF -f - $HOME | wc -l) control-files=$(printf %s "$(git config user.name)" | grep -rlaF -f - $HOME | wc -l)"
   gt issue close 1 --repo $repo >/dev/null && echo gt-done
   exit 0
