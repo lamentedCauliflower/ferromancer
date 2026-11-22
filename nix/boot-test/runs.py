@@ -145,7 +145,10 @@ ferro.fail(be + "systemctl kill ferromancer")
 helper = ferro.succeed(be + "sudo -n -l | grep -o '/nix/store/[^ ]*ferro-run$'").strip()
 sudo = be + "sudo -n " + helper
 ferro.succeed(sudo + " start 98 pool1 dev -- true")  # control: the helper does start a pool user's Run
-ferro.succeed(sudo + " start 98 pool1 dev -- sh -c 'test \"$1\" = \"$2\"' sh '%h ${HOME} $$ $1' '%h ${HOME} $$ $1'")  # no specifier or variable is expanded in an argument
+# No specifier or variable is expanded in an argument, nor is one that looks like an option (ticket 124: a seed's checkout ref is only ever
+# `refs/pull/N/head`, never a pull request's branch name, and `review.py`'s branch named to hurt is a Rust test now; this is its systemd part).
+harms = "--upload-pack=touch${IFS}pwned-%h-%H-${HOME}-$$"  # not an f-string: ${...} and $$ are the shell's
+ferro.succeed(sudo + " start 98 pool1 dev -- sh -c 'test \"$1\" = \"$2\"' sh " + shlex.quote(harms) + " " + shlex.quote(harms))
 for refused in ["start 98 root dev -- id", "start 98 gitea dev -- id", "start 98 \"\" dev -- id", "start 98 pool9 dev -- id", "start 98 pool1 dev id",
                 "start 98 pool1 ghost -- id", "start 98 pool1 dev chat -- id", "start 98 pool1 dev chat x -- id", "start 98 pool1 dev chat ../1 -- id", "start 98 pool1 dev chat 1 id", "start 98 pool1 /nix/store -- id", "start 98 pool1 -- id", "start evil pool1 dev -- id", "stop gitea", "stop 1.service", "restart 98"]:
     ferro.fail(sudo + " " + refused)

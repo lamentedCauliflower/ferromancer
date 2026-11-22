@@ -327,13 +327,7 @@ mod tests {
         assert_eq!(ferro.count(runs).await, 1, "the issue is closed: no second Run");
 
         let id: i64 = sqlx::query_scalar("select id from runs where repo = 'ferro/r2'").fetch_one(&ferro.db).await.unwrap();
-        let session = std::fs::read_to_string(ferro.dir.join(format!("runs/{id}.jsonl"))).unwrap();
-        let out: Vec<String> = session.lines()
-            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-            .filter(|e| e["type"] == "tool_execution_end")
-            .filter_map(|e| Some(e["result"]["content"][0]["text"].as_str()?.to_string()))
-            .collect();
-        let said = out.join("\n");
+        let said = tool_out(&ferro, id).join("\n");
         assert!(said.contains(&format!("remote={}/ferro/r2.git", ferro.gitea.root)), "cloned, and no token in the URL: {said}");
         assert!(said.contains("branch=main"), "{said}");
         ferro.api(Method::GET, "/repos/ferro/r2/branches/fake-work", None).await; // pushed as the Agent
@@ -343,7 +337,7 @@ mod tests {
             assert_eq!(branch["commit"][who]["name"], "dev", "pushed as the Agent: {branch}");
         }
         let token: String = sqlx::query_scalar("select token from agent_tokens where agent = 'dev'").fetch_one(&ferro.db).await.unwrap();
-        assert!(!session.contains(&token), "the Agent's token is not in the session file");
+        assert!(!session_file(&ferro, id).contains(&token), "the Agent's token is not in the session file");
 
         let comments = ferro.api(Method::GET, "/repos/ferro/r2/issues/2/comments", None).await;
         let by_dev: Vec<&str> = comments.as_array().unwrap().iter().filter(|c| c["user"]["login"] == "dev").filter_map(|c| c["body"].as_str()).collect();
@@ -711,6 +705,221 @@ mod tests {
         assert_eq!(ferro.count("select count(*) from runs where repo = 'ferro/multi'").await, 1);
     }
 
+    /// The `review` check's first scenario (ticket 124): the review trigger. Two passes go by with no reviewer requested and start nothing; then the
+    /// reviewer's Run starts on the pull request, in a Workspace checked out at its head, comments on the pull request, approves and merges, which closes
+    /// the issue and takes the head branch with it. The branch is named to hurt: a leading `-` (an option to `git fetch`, one that runs a command and would
+    /// leave `pwned`), and `%` and `$`, which systemd expands in a unit file's command line (that `systemd-run` leaves its arguments alone is the VM's own
+    /// assertion, `nix/boot-test/runs.py`). Only the pull request's number reaches the seed, as `refs/pull/2/head`.
+    #[tokio::test]
+    async fn the_review_trigger_starts_a_review_at_the_pull_requests_head_and_merges_it() {
+        let started = std::time::Instant::now();
+        let mut ferro = Ferro::start(reviewing_agents(), task_script()).await;
+        repo(&ferro, "r5").await;
+        issue(&ferro, "r5", "ship it").await;
+        let br = "--upload-pack=touch${IFS}pwned-%h-%H-${HOME}-$$";
+        let (number, head) = opened(&ferro, "r5", "dev", br, "main", "ship", "Closes #1", &[]).await;
+        assert_eq!(number, 2);
+        let reviews = "select count(*) from runs where repo = 'ferro/r5' and issue = 2 and trigger = 'review'";
+        for _ in 0..2 {
+            ferro.pass().await;
+        }
+        assert_eq!(ferro.count(reviews).await, 0, "no reviewer is requested yet");
+        request_review(&ferro, "r5", 2, &["rev"]).await;
+        passes_until(&mut ferro, &format!("{reviews} and state = 'succeeded'"), 1, 60).await;
+        ferro.wait("select count(*) from claims", 0, 20).await;
+        merged(&ferro, "r5", 2).await;
+        let branches = ferro.api(Method::GET, "/repos/ferro/r5/branches?limit=50", None).await;
+        let names: Vec<&str> = branches.as_array().unwrap().iter().filter_map(|b| b["name"].as_str()).collect();
+        assert_eq!(names, ["main"], "the merged head branch went with the merge (ticket 101)");
+        let closed = ferro.api(Method::GET, "/repos/ferro/r5/issues/1", None).await;
+        assert_eq!(closed["state"], "closed", "closed by the merge");
+        let id = run_id(&ferro, "r5").await;
+        let said_session = session_file(&ferro, id);
+        assert!(said_session.contains("started by the review trigger on pull request ferro/r5#2: ship"), "the item and the trigger: {said_session}");
+        assert!(said_session.contains("/ferro/r5/pulls/2"), "and the link: {said_session}");
+        let out = steps(&ferro, id);
+        let tail: Vec<String> = out.lines().skip(1).map(String::from).collect();
+        assert_eq!(tail, ["branch=HEAD".to_string(), format!("head={head}"), "file=from-the-pr".into(), "pwned=no".into(), "merge=200".into()], "{out}");
+        // The name never reached `git fetch`: had it, the option would have left its file in the Run's clone.
+        let clone = ferro.dir.join(format!("run-{id}")).join("r5");
+        let pwned: Vec<String> = std::fs::read_dir(&clone).unwrap().filter_map(|e| Some(e.ok()?.file_name().to_string_lossy().to_string())).filter(|n| n.starts_with("pwned")).collect();
+        assert!(pwned.is_empty(), "the branch name reached a command line: {pwned:?}");
+        let link = format!("Run started: [run {id}]({}/runs/{id}) (review for ship)", ferro_url());
+        assert!(said_by(&ferro, "r5", 2, "rev").await.iter().any(|c| c.contains(&link)), "on the pull request");
+        for _ in 0..2 {
+            ferro.pass().await;
+        }
+        assert_eq!(ferro.count("select count(*) from runs where repo = 'ferro/r5'").await, 1, "closed: no second Run");
+        eprintln!("the review trigger took {:?}", started.elapsed());
+    }
+
+    /// The `review` check's second scenario (ticket 124): reviewers run in series, in request order. rev2 is asked first and approves without merging (Gitea
+    /// refuses it: rev still has to review), then rev's Run starts, approves and merges; the approval that completes the requirement. Each prompt says which it is.
+    #[tokio::test]
+    async fn reviewers_run_in_series_in_request_order() {
+        let started = std::time::Instant::now();
+        let mut ferro = Ferro::start(reviewing_agents(), task_script()).await;
+        repo(&ferro, "r6").await;
+        issue(&ferro, "r6", "in series").await;
+        opened(&ferro, "r6", "dev", "feat", "main", "serial", "Closes #1", &[]).await;
+        // Asked in one call, so Gitea adds them one at a time: the events the sweep's quiet wait reads, in request order.
+        request_review(&ferro, "r6", 2, &["rev2", "rev"]).await;
+        let timeline = ferro.api(Method::GET, "/repos/ferro/r6/issues/2/timeline", None).await;
+        let order: Vec<&str> = timeline.as_array().unwrap().iter().filter(|c| c["type"] == "review_request").filter_map(|c| c["assignee"]["login"].as_str()).collect();
+        assert_eq!(order, ["rev2", "rev"]);
+        let succeeded = "select count(*) from runs where repo = 'ferro/r6' and issue = 2 and state = 'succeeded'";
+        passes_until(&mut ferro, succeeded, 2, 120).await;
+        ferro.wait("select count(*) from claims", 0, 20).await;
+        assert_eq!(series(&ferro, "r6").await, ["rev2:review", "rev:review"]);
+        assert_eq!(ferro.count("select count(*) from runs a, runs b where a.repo = 'ferro/r6' and a.agent = 'rev2' and b.repo = 'ferro/r6' and b.agent = 'rev' and b.started_at >= a.ended_at").await, 1, "rev started after rev2 was done");
+        merged(&ferro, "r6", 2).await;
+        for (who, merge, prompt) in [
+            ("rev2", "merge=405 There are official review requests", "1 more reviewer(s) follow you: approve if it is good, but do not merge, the last reviewer merges."),
+            ("rev", "merge=200", "Your approval completes the review: once you approve, merge the pull request."),
+        ] {
+            let id: i64 = sqlx::query_scalar(&format!("select id from runs where repo = 'ferro/r6' and agent = '{who}'")).fetch_one(&ferro.db).await.unwrap();
+            assert!(session_file(&ferro, id).contains(prompt), "{who} is told which it is");
+            let out = steps(&ferro, id);
+            assert_eq!(out.lines().last(), Some(merge), "{who}: {out}");
+        }
+        eprintln!("reviewers in series took {:?}", started.elapsed());
+    }
+
+    /// The `review` check's third scenario (ticket 124): the Rework trigger. The reviewer requests changes on a pull request assigned to its implementer; the
+    /// reviewer is no longer pending, so only the implementer's Rework Run starts (seeded at the head, told the branch), pushes the fix to the branch and asks
+    /// the reviewer again; then the review Run approves and merges. Nothing starts twice.
+    #[tokio::test]
+    async fn the_authors_rework_asks_the_reviewer_again_and_the_next_review_merges() {
+        let started = std::time::Instant::now();
+        let mut ferro = Ferro::start(reviewing_agents(), task_script()).await;
+        repo(&ferro, "rw").await;
+        issue(&ferro, "rw", "unassigned, so the pull request is number 2").await;
+        let (number, head) = opened(&ferro, "rw", "dev", "feat", "main", "rework me", "", &["dev"]).await;
+        assert_eq!(number, 2);
+        request_review(&ferro, "rw", 2, &["rev"]).await;
+        let succeeded = "select count(*) from runs where repo = 'ferro/rw' and issue = 2 and state = 'succeeded'";
+        passes_until(&mut ferro, succeeded, 3, 180).await;
+        ferro.wait("select count(*) from claims", 0, 20).await;
+        assert_eq!(series(&ferro, "rw").await, ["rev:review", "dev:rework", "rev:review"]);
+        merged(&ferro, "rw", 2).await;
+        for _ in 0..2 {
+            ferro.pass().await;
+        }
+        assert_eq!(ferro.count("select count(*) from runs where repo = 'ferro/rw'").await, 3, "closed: nothing else starts");
+        let id: i64 = sqlx::query_scalar("select id from runs where repo = 'ferro/rw' and trigger = 'rework'").fetch_one(&ferro.db).await.unwrap();
+        let text = session_file(&ferro, id);
+        assert!(text.contains("started by the rework trigger on pull request ferro/rw#2: rework me"), "{text}");
+        assert!(text.contains("git push origin HEAD:'feat'"), "told the branch to push to: {text}");
+        let out = steps(&ferro, id);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.get(1), Some(&"branch=HEAD"), "detached at the pull request's head, not on a branch of its own: {out}");
+        // The implement skill's re-request found who asked for changes, and rev is pending again.
+        for want in ["rev", "again=rev", "reworked"] {
+            assert!(lines.contains(&want), "{want} in {out}");
+        }
+        let pull = ferro.api(Method::GET, "/repos/ferro/rw/pulls/2", None).await;
+        assert_ne!(pull["head"]["sha"].as_str(), Some(head.as_str()), "the fix is in the pull request: {pull}");
+        eprintln!("the Rework trigger took {:?}", started.elapsed());
+    }
+
+    /// The `review` check's fourth scenario (ticket 124): two reviewers in series through a Rework, by the code-review and implement skills' own commands
+    /// (ticket 50). The ticket names rev2 then rev. rev2 asks for changes, so the implementer's Rework asks again with rev2 first and rev, still pending,
+    /// withdrawn and asked after it. rev2 reviews again, tries to push a fix of its own (refused: a reviewer reads code only, ticket 92), approves and tries to
+    /// merge (Gitea refuses: rev is still to review), then rev asks for changes, the Rework asks rev alone, and rev, the last, approves and merges.
+    #[tokio::test]
+    async fn two_reviewers_meet_again_through_a_rework_by_the_skills_own_commands() {
+        let started = std::time::Instant::now();
+        let mut ferro = Ferro::start(reviewing_agents(), task_script()).await;
+        repo(&ferro, "rw2").await;
+        // The ticket names both reviewers, in order: what the code-review and implement skills read to know who follows, and who asked for changes.
+        ferro.api(Method::POST, "/repos/ferro/rw2/issues", Some(json!({ "title": "two reviewers", "body": "## What to build\n\nA file.\n\n## Reviewers\n\n1. rev2\n2. rev\n" }))).await;
+        opened(&ferro, "rw2", "dev", "feat", "main", "two in series", "Closes #1", &["dev"]).await;
+        request_review(&ferro, "rw2", 2, &["rev2", "rev"]).await;
+        let succeeded = "select count(*) from runs where repo = 'ferro/rw2' and issue = 2 and state = 'succeeded'";
+        passes_until(&mut ferro, succeeded, 6, 300).await;
+        ferro.wait("select count(*) from claims", 0, 20).await;
+        assert_eq!(series(&ferro, "rw2").await, ["rev2:review", "dev:rework", "rev2:review", "rev:review", "dev:rework", "rev:review"]);
+        merged(&ferro, "rw2", 2).await;
+        let ticket = ferro.api(Method::GET, "/repos/ferro/rw2/issues/1", None).await;
+        assert_eq!(ticket["state"], "closed", "the ticket, closed by the merge");
+        for _ in 0..2 {
+            ferro.pass().await;
+        }
+        assert_eq!(ferro.count("select count(*) from runs where repo = 'ferro/rw2'").await, 6, "nothing more starts");
+        let reviews = ferro.api(Method::GET, "/repos/ferro/rw2/pulls/2/reviews", None).await;
+        let got: Vec<(String, String)> = reviews.as_array().unwrap().iter().filter(|r| matches!(r["state"].as_str(), Some("APPROVED" | "REQUEST_CHANGES")))
+            .map(|r| (r["user"]["login"].as_str().unwrap().to_string(), r["state"].as_str().unwrap().to_string())).collect();
+        let want = [("rev2", "REQUEST_CHANGES"), ("rev2", "APPROVED"), ("rev", "REQUEST_CHANGES"), ("rev", "APPROVED")];
+        assert_eq!(got, want.map(|(a, b)| (a.to_string(), b.to_string())), "{reviews}");
+        // rev2's first review: the ticket found, the skill's request-changes, nobody else yet.
+        contains(&lines(&ferro, "rev2", "review", 0).await, &["ticket #1", "not last: rev", "requested-changes"]);
+        // The first Rework asked again in the ticket's order: rev2, who asked for changes, and rev, withdrawn and asked after it.
+        contains(&lines(&ferro, "dev", "rework", 0).await, &["again=rev2", "pending=rev", "reworked"]);
+        // rev2's second review: its push to the pull request's branch is refused, it approves, and the merge it should not have tried is left to rev.
+        contains(&lines(&ferro, "rev2", "review", 1).await, &["push-refused", "others still review"]);
+        contains(&lines(&ferro, "rev", "review", 0).await, &["requested-changes"]);
+        contains(&lines(&ferro, "dev", "rework", 1).await, &["again=rev", "pending=", "reworked"]);
+        contains(&lines(&ferro, "rev", "review", 1).await, &["last", "merged"]);
+        for f in ["fix1.txt", "fix2.txt"] {
+            assert_eq!(raw(&ferro, Method::GET, &format!("/repos/ferro/rw2/contents/{f}?ref=main"), None).await.0, reqwest::StatusCode::OK, "the authors' {f} is on main");
+        }
+        assert_eq!(raw(&ferro, Method::GET, "/repos/ferro/rw2/contents/tidy.txt?ref=main", None).await.0, reqwest::StatusCode::NOT_FOUND, "rev2's refused fix is not");
+        eprintln!("two reviewers through a Rework took {:?}", started.elapsed());
+    }
+
+    /// The `rework-cap` check (ticket 124), for an implementer's pull request.
+    #[tokio::test]
+    async fn the_rework_cap_for_an_implementers_pull_request() {
+        let started = std::time::Instant::now();
+        the_rework_cap("cap", "dev").await;
+        eprintln!("the Rework cap for an implementer took {:?}", started.elapsed());
+    }
+
+    /// The `rework-cap` check (ticket 124), for an owner's pull request (a docs pull request, in the VM's words): the same rules, whichever Role opened it.
+    #[tokio::test]
+    async fn the_rework_cap_for_an_owners_pull_request() {
+        let started = std::time::Instant::now();
+        the_rework_cap("capo", "boss").await;
+        eprintln!("the Rework cap for an owner took {:?}", started.elapsed());
+    }
+
+    /// The Rework cap, for `repo`'s pull request by `who`: a reviewer that always requests changes and a Rework that only pushes an empty commit go three rounds.
+    /// The fourth request-changes starts no Run: Ferromancer assigns the pull request to the Operator alone, with one comment, however many passes go by. When
+    /// the Operator hands it to its author again, a Rework Run starts as usual (a fresh count of cycles).
+    async fn the_rework_cap(name: &str, who: &str) {
+        let mut ferro = Ferro::start(reviewing_agents(), task_script()).await;
+        repo(&ferro, name).await;
+        issue(&ferro, name, "unassigned, so the pull request is number 2").await;
+        opened(&ferro, name, who, "feat", "main", "never good enough", "", &[who]).await;
+        request_review(&ferro, name, 2, &["rev"]).await;
+        let succeeded = format!("select count(*) from runs where repo = 'ferro/{name}' and issue = 2 and state = 'succeeded'");
+        passes_until(&mut ferro, &succeeded, 7, 300).await;
+        ferro.wait("select count(*) from claims", 0, 20).await;
+        let mut want: Vec<String> = (0..3).flat_map(|_| ["rev:review".to_string(), format!("{who}:rework")]).collect();
+        want.push("rev:review".into());
+        assert_eq!(series(&ferro, name).await, want, "three rounds, then the review the cap holds");
+        // Three passes go by: the repeat, if there were one, would be a second comment or a fourth Rework.
+        for _ in 0..3 {
+            ferro.pass().await;
+        }
+        let item = ferro.api(Method::GET, &format!("/repos/ferro/{name}/issues/2"), None).await;
+        let assignees: Vec<&str> = item["assignees"].as_array().unwrap().iter().filter_map(|a| a["login"].as_str()).collect();
+        assert_eq!(assignees, ["op"], "{item}");
+        let comments = ferro.api(Method::GET, &format!("/repos/ferro/{name}/issues/2/comments"), None).await;
+        let capped: Vec<&str> = comments.as_array().unwrap().iter().filter(|c| c["body"].as_str().unwrap_or_default().contains("Rework cap reached (3 cycles)"))
+            .filter_map(|c| c["user"]["login"].as_str()).collect();
+        assert_eq!(capped, ["op"], "one comment, not one a sweep: {comments}");
+        assert_eq!(ferro.count(&format!("select count(*) from runs where repo = 'ferro/{name}'")).await, 7);
+        // Handed back to its author by the Operator: a Rework Run starts as usual.
+        assign(&ferro, name, 2, &[who]).await;
+        let reworks = format!("select count(*) from runs where repo = 'ferro/{name}' and issue = 2 and trigger = 'rework'");
+        passes_until(&mut ferro, &reworks, 4, 120).await;
+        close_pull(&ferro, name, 2).await; // or the rounds would go on
+        ferro.wait("select count(*) from runs where ended_at is null", 0, 60).await;
+        ferro.wait("select count(*) from claims", 0, 20).await;
+        assert_eq!(ferro.count(&reworks).await, 4);
+    }
+
     /// The Agents these two use: `dev` alone, which is enough for one assigned issue.
     fn dev() -> Value {
         json!({ "dev": { "role": "implementer", "description": "builds", "model": "anthropic/m", "runTimeout": 60 } })
@@ -722,6 +931,17 @@ mod tests {
             "dev": { "role": "implementer", "description": "builds", "model": "anthropic/m", "runTimeout": 60 },
             "rev": { "role": "reviewer", "description": "reviews", "model": "anthropic/m", "runTimeout": 60 },
             "boss": { "role": "owner", "description": "owns", "model": "anthropic/m", "runTimeout": 60 },
+        })
+    }
+
+    /// The Agents the review and Rework scenarios need: the implementer that opens the pull request, the owner that opens its own, and the two reviewers,
+    /// `rev2` asked before `rev`.
+    fn reviewing_agents() -> Value {
+        json!({
+            "boss": { "role": "owner", "description": "owns", "model": "anthropic/m", "runTimeout": 60 },
+            "dev": { "role": "implementer", "description": "builds", "model": "anthropic/m", "runTimeout": 60 },
+            "rev": { "role": "reviewer", "description": "reviews", "model": "other/m", "runTimeout": 60 },
+            "rev2": { "role": "reviewer", "description": "reviews before rev", "model": "other/m", "runTimeout": 60 },
         })
     }
 
@@ -790,6 +1010,109 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
         panic!("merging {repo}#{number}: not mergeable in 10 s");
+    }
+
+    /// A pull request of `repo` from `head` (made off `base`) into `base`, opened by `who` with its own token and assigned to `assignees`, with `pr.txt` on the
+    /// head (what the fake Pi's reviewer reads). Its number and head commit. The branch name is the pull request author's string, so the scenarios may name it
+    /// to hurt: nothing but the pull request's number reaches a Run.
+    async fn opened(ferro: &Ferro, repo: &str, who: &str, head: &str, base: &str, title: &str, body: &str, assignees: &[&str]) -> (i64, String) {
+        let sha = branch_with_pr_txt(ferro, repo, who, head, base).await;
+        let pr = as_agent(ferro, who, Method::POST, &format!("/repos/ferro/{repo}/pulls"), Some(json!({ "head": head, "base": base, "title": title, "body": body, "assignees": assignees }))).await;
+        (pr["number"].as_i64().expect("a pull request number"), sha)
+    }
+
+    /// A branch `head` of `repo`, off `base`, with `pr.txt` (`from-the-pr`) committed on it, pushed as `who` by git with its own token, as a Run pushes. Not
+    /// Gitea's contents API: that refuses a branch name beginning with `-`, which the ticket's branch to hurt does. The branch's commit.
+    async fn branch_with_pr_txt(ferro: &Ferro, repo: &str, who: &str, head: &str, base: &str) -> String {
+        let token: String = sqlx::query_scalar("select token from agent_tokens where agent = $1").bind(who).fetch_one(&ferro.db).await.unwrap();
+        let url = ferro.gitea.root.replacen("http://", &format!("http://{who}:{token}@"), 1) + &format!("/ferro/{repo}.git");
+        let dir = ferro.dir.join(format!("pr-{repo}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        let out = std::process::Command::new("git").args(["clone", "-q", &url, dir.to_str().unwrap()]).output().expect("git not on PATH");
+        assert!(out.status.success(), "git clone: {}", String::from_utf8_lossy(&out.stderr));
+        let in_dir = |args: &[&str]| {
+            let out = std::process::Command::new("git").args(args).current_dir(&dir).env("GIT_TERMINAL_PROMPT", "0").output().expect("git not on PATH");
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        in_dir(&["checkout", "-q", "-b", "ticket", base]);
+        std::fs::write(dir.join("pr.txt"), "from-the-pr\n").unwrap();
+        let id = [format!("user.name={who}"), format!("user.email={who}@bots.invalid")];
+        in_dir(&["-c", &id[0], "-c", &id[1], "add", "pr.txt"]);
+        in_dir(&["-c", &id[0], "-c", &id[1], "commit", "-qm", "the pull request"]);
+        in_dir(&["push", "-q", "origin", &format!("HEAD:refs/heads/{head}")]);
+        in_dir(&["rev-parse", "HEAD"])
+    }
+
+    /// Asks `reviewers` for their review of pull request `number` in one call, in that order: Gitea adds them one at a time, and the sweep waits until the
+    /// requests have been quiet (ticket 96).
+    async fn request_review(ferro: &Ferro, repo: &str, number: i64, reviewers: &[&str]) {
+        ferro.api(Method::POST, &format!("/repos/ferro/{repo}/pulls/{number}/requested_reviewers"), Some(json!({ "reviewers": reviewers }))).await;
+    }
+
+    /// The pull request `number` of `repo` is merged and closed.
+    async fn merged(ferro: &Ferro, repo: &str, number: i64) {
+        let pull = ferro.api(Method::GET, &format!("/repos/ferro/{repo}/pulls/{number}"), None).await;
+        assert_eq!((pull["merged"].as_bool(), pull["state"].as_str()), (Some(true), Some("closed")), "{pull}");
+    }
+
+    /// The passes go by, as the VM's every-2-s sweep, until `sql` (one number) counts at least `want`; panics with what it counted after `secs`.
+    /// The runs are driven in the background, so the wait is here, between passes, and not in them.
+    async fn passes_until(ferro: &mut Ferro, sql: &str, want: i64, secs: u64) {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+        loop {
+            ferro.pass().await;
+            let got = ferro.count(sql).await;
+            if got >= want {
+                return;
+            }
+            assert!(std::time::Instant::now() < end, "{sql} was {got}, wanted {want}, after {secs} s");
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+    }
+
+    /// The Runs of `repo`'s pull request that ended `succeeded`, oldest first, as `agent:trigger`: the series a scenario expects.
+    async fn series(ferro: &Ferro, repo: &str) -> Vec<String> {
+        sqlx::query_scalar(&format!("select agent || ':' || trigger from runs where repo = 'ferro/{repo}' and issue = 2 and state = 'succeeded' order by started_at"))
+            .fetch_all(&ferro.db).await.unwrap()
+    }
+
+    /// The id of the one Run of `repo`, once it is over.
+    async fn run_id(ferro: &Ferro, repo: &str) -> i64 {
+        sqlx::query_scalar(&format!("select id from runs where repo = 'ferro/{repo}'")).fetch_one(&ferro.db).await.unwrap()
+    }
+
+    /// Run `id`'s session file, as the VM checks `cat /state/ferromancer/runs/<id>.jsonl`: its prompt, and what its Pi did.
+    fn session_file(ferro: &Ferro, id: i64) -> String {
+        std::fs::read_to_string(ferro.dir.join(format!("runs/{id}.jsonl"))).unwrap()
+    }
+
+    /// The output of Run `id`'s Task Run step (the shared `nix/boot-test/task-run.sh`): its bash step's text, in which empty ones (the hold) do not count.
+    fn steps(ferro: &Ferro, id: i64) -> String {
+        tool_out(ferro, id).into_iter().find(|o| !o.trim().is_empty()).expect("the Task Run step said something")
+    }
+
+    /// The lines Run `id`'s Task Run step printed, for `contains`.
+    async fn lines(ferro: &Ferro, agent: &str, trigger: &str, nth: i64) -> Vec<String> {
+        let id: i64 = sqlx::query_scalar(&format!("select id from runs where agent = '{agent}' and trigger = '{trigger}' and repo = 'ferro/rw2' order by started_at limit 1 offset {nth}"))
+            .fetch_one(&ferro.db).await.unwrap();
+        steps(ferro, id).lines().map(String::from).collect()
+    }
+
+    /// Each `want` is one of the lines, so a skill's own command printed it.
+    fn contains(have: &[String], want: &[&str]) {
+        for w in want {
+            assert!(have.iter().any(|l| l == w), "{w} in {have:?}");
+        }
+    }
+
+    /// The text each `bash` step of Run `id`'s fake Pi printed, in order (its session file's `tool_execution_end` records).
+    fn tool_out(ferro: &Ferro, id: i64) -> Vec<String> {
+        session_file(ferro, id).lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter(|e| e["type"] == "tool_execution_end")
+            .filter_map(|e| Some(e["result"]["content"][0]["text"].as_str()?.to_string()))
+            .collect()
     }
 
     /// A Gitea call as the Operator that may fail (404 for what is gone, 405 while a pull request is re-checked): its status and body.

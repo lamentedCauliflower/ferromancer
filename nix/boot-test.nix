@@ -224,10 +224,6 @@ in
   caps = mk "caps" {
     extra.ferromancer.agents.solo = { role = "implementer"; description = "may have one Run at a time"; model = "anthropic/m"; reportsTo = "boss"; maxConcurrentRuns = 1; chat.enable = true; };
   };
-  # The review trigger, reviewers in series, Rework (through two reviewers too, with a reviewer that pushes) and merge.
-  review = mk "review" { };
-  # The Rework cap, for an implementer's and an owner's pull request.
-  rework-cap = mk "rework-cap" { };
   # Web auth, sessions and the Operator's UI APIs: the Run list and detail, live SSE, the cost cap and the Agent page.
   web = mk "web" { };
   # Conversations, streaming and the idle timeout.

@@ -25,9 +25,9 @@ craneLib.buildPackage (common // {
       inherit cargoArtifacts;
       src = source [ ../Cargo.toml ../Cargo.lock ../src ../tests ../migrations ../nix/boot-test/task-run.sh ../nix/skills/code-review ../nix/skills/implement ];
       # postgresql: the tests that need real SQL start a throwaway server (src/testdb.rs); gitea, git and curl: the ones that run
-      # the backend against a real Gitea, whose Runs clone, push and comment (src/testgitea.rs); procps: its `pgrep`, to see that a Run
-      # left no process behind.
-      nativeCheckInputs = [ postgresql git curl procps (callPackage ./gitea.nix { }) ];
+      # the backend against a real Gitea, whose Runs clone, push and comment (src/testgitea.rs); gitea-cli: the review flow's Runs work
+      # the skills' own `gt` commands (ticket 124); procps: its `pgrep`, to see that a Run left no process behind.
+      nativeCheckInputs = [ postgresql git curl procps (callPackage ./gitea.nix { }) (callPackage ./gitea-cli.nix { }) ];
     });
   };
   meta.mainProgram = "ferromancer";
