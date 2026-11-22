@@ -14,7 +14,7 @@ let
   taskRun = "sh ${./boot-test/task-run.sh} ${./skills/code-review/SKILL.md} ${./skills/implement/SKILL.md}";
   py = "${pkgs.python3}/bin/python3";
   # A fixed OAuth2 JWT signing key for the check nodes (ticket 121): the guest's preStart finds a whole key and skips its 4096-bit RSA
-  # generation, which every fresh VM paid 1.2 s for. Not a secret: the checks sign throwaway tokens in throwaway VMs, and `sweep` still runs
+  # generation, which every fresh VM paid 1.2 s for. Not a secret: the checks sign throwaway tokens in throwaway VMs, and `boot` still runs
   # the real generation path so ticket 109's fix stays tested.
   testJwtKey = pkgs.runCommand "ferro-test-jwt-key" { nativeBuildInputs = [ pkgs.openssl ]; } ''
     mkdir -p $out
@@ -194,8 +194,9 @@ let
   };
 in
 {
-  # Boot, provisioning, Roles, branch protection, secrets, the sub-path and what survives a reboot.
-  boot = mk "boot" { };
+  # Boot, provisioning, Roles, branch protection, secrets, the sub-path and what survives a reboot. The one check that runs Gitea's real
+  # JWT key generation (ticket 121), and so still tests ticket 109's fix.
+  boot = mk "boot" { realJwtKey = true; };
   # The Run supervisor: Workspaces, isolation, the network, provider keys and the backend's systemd rights.
   runs = mk "runs" {
     net = true;
@@ -210,8 +211,6 @@ in
       fakehost.wait_for_unit("http.service")
     '';
   };
-  # The sweep: claims, parking, a repo that cannot be read, multiple assignees and the no-progress rule.
-  sweep = mk "sweep" { realJwtKey = true; };
   # The webhook wake-up (ticket 31): a Run starts within seconds of an assignment or a review request and a new repo is protected at once, though the periodic sweep is minutes away;
   # a bad signature is refused, nginx does not publish the endpoint, and with the hook gone the periodic sweep still starts Runs.
   webhook = mk "webhook" {

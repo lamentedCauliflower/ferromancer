@@ -94,7 +94,7 @@
         };
       };
 
-      # boot, runs, sweep, caps, webhook, review, rework-cap, web, chat, chat-questions, flow, containers, workspaces, nix and recovery: the VM test, split into themed checks (nix/boot-test.nix).
+      # boot, runs, caps, webhook, review, rework-cap, web, chat, chat-questions, flow, containers, workspaces, nix and recovery: the VM test, split into themed checks (nix/boot-test.nix).
       checks.${system} = import ./nix/boot-test.nix { inherit self pkgs; } // {
         # The unit tests (ticket 111): their own check, against the package's cached dependencies, so no VM check waits for them.
         cargo-test = ferromancer.cargoTest;

@@ -233,9 +233,10 @@ impl Ferro {
         ferro
     }
 
-    /// The main loop's full pass once (`main::full_pass`): provisioning, the interrupted Runs' comments, protection, the sweep.
-    pub async fn pass(&mut self) {
-        crate::full_pass(&self.cfg, &self.db, &self.supervisor, &mut self.provisioned, &mut self.interrupted).await.expect("the full pass");
+    /// The main loop's full pass once (`main::full_pass`): provisioning, the interrupted Runs' comments, protection, the sweep. Returns the repos the
+    /// sweep could not read.
+    pub async fn pass(&mut self) -> Vec<String> {
+        crate::full_pass(&self.cfg, &self.db, &self.supervisor, &mut self.provisioned, &mut self.interrupted).await.expect("the full pass")
     }
 
     /// A restart's first pass: every Agent provisioned again, and the Config Mirror regenerated, as a new process does.
@@ -288,18 +289,15 @@ mod tests {
     use super::*;
     use crate::auth::ferro_url;
 
-    /// The `sweep` check's first scenario (nix/boot-test/sweep.py, lines 7–31) against a real Gitea, with no VM: an assigned issue an open issue
-    /// blocks starts no Run over three passes; once the blocker is closed one Run starts, holds its Claim, succeeds and releases it, and two more
-    /// passes start no second one. The Run clones the repo (no token in the URL), pushes `fake-work` as the Agent, and leaves the two comments
-    /// Ferromancer's "Run started" and its own, nothing else.
+    /// The `sweep` check's first scenario (ticket 123), against a real Gitea with no VM: an assigned issue an open issue blocks starts no Run over three
+    /// passes; once the blocker is closed one Run starts, holds its Claim, succeeds and releases it, and two more passes start no second one. The Run
+    /// clones the repo (no token in the URL), pushes `fake-work` as the Agent, and leaves the two comments Ferromancer's "Run started" and its own,
+    /// nothing else.
     #[tokio::test]
     async fn a_blocked_issue_starts_nothing_then_one_run_that_holds_its_claim() {
         let started = std::time::Instant::now();
-        let task_run = format!("sh {} {} {}", repo_file("nix/boot-test/task-run.sh"), repo_file("nix/skills/code-review/SKILL.md"), repo_file("nix/skills/implement/SKILL.md"));
-        // `$HOME/../hold` is the test's own hold, beside the Run's home (tests/fake-ferro-run.sh makes that): the VM checks' /run/hold, per test.
-        let script = json!([[{ "bash": "while [ -e $HOME/../hold ]; do sleep 0.05; done" }, { "bash": task_run }]]);
         // The Agent the Run is for; a fake Pi's models are made up, so the models file knows `anthropic/m`.
-        let mut ferro = Ferro::start(json!({ "dev": { "role": "implementer", "description": "builds", "model": "anthropic/m", "runTimeout": 60 } }), script).await;
+        let mut ferro = Ferro::start(json!({ "dev": { "role": "implementer", "description": "builds", "model": "anthropic/m", "runTimeout": 60 } }), task_script()).await;
         ferro.api(Method::POST, "/orgs/ferro/repos", Some(json!({ "name": "r2", "auto_init": true, "default_branch": "main" }))).await;
         ferro.api(Method::POST, "/repos/ferro/r2/issues", Some(json!({ "title": "blocker" }))).await;
         ferro.api(Method::POST, "/repos/ferro/r2/issues", Some(json!({ "title": "build it" }))).await;
@@ -405,9 +403,7 @@ mod tests {
     /// loop's full pass goes on and an assigned issue still gets its Run, and the mirror is tried again at a later pass (ticket 127).
     #[tokio::test]
     async fn a_failing_config_mirror_never_stops_the_sweep() {
-        let task_run = format!("sh {} {} {}", repo_file("nix/boot-test/task-run.sh"), repo_file("nix/skills/code-review/SKILL.md"), repo_file("nix/skills/implement/SKILL.md"));
-        let script = json!([[{ "bash": "while [ -e $HOME/../hold ]; do sleep 0.05; done" }, { "bash": task_run }]]);
-        let mut ferro = Ferro::start_mirror(json!({ "dev": { "role": "implementer", "description": "builds", "model": "anthropic/m", "runTimeout": 60 } }), script, json!({ "AGENTS.md": "regenerated from Nix\n" })).await;
+        let mut ferro = Ferro::start_mirror(json!({ "dev": { "role": "implementer", "description": "builds", "model": "anthropic/m", "runTimeout": 60 } }), task_script(), json!({ "AGENTS.md": "regenerated from Nix\n" })).await;
         // Tampered behind Ferromancer's back, and then closed to commits: every mirror pass has a file to write and is refused.
         let sha = ferro.api(Method::GET, "/repos/ferro/config/contents/AGENTS.md?ref=main", None).await["sha"].clone();
         ferro.api(Method::DELETE, "/repos/ferro/config/contents/AGENTS.md", Some(json!({ "branch": "main", "message": "gone", "sha": sha }))).await;
@@ -463,7 +459,7 @@ mod tests {
     /// whatever has that process group now).
     #[tokio::test]
     async fn a_cancelled_run_ends_cancelled_and_leaves_no_processes() {
-        let mut ferro = Ferro::start(dev(), json!([[{ "bash": "while [ -e $HOME/../hold ]; do sleep 0.05; done" }]])).await;
+        let mut ferro = Ferro::start(dev(), held_script()).await;
         let id = held(&mut ferro).await;
         let pid_file = ferro.dir.join(format!("pid-{id}"));
         assert!(ferro.supervisor.cancel(id), "the Run's driver took the cancel");
@@ -476,16 +472,362 @@ mod tests {
     /// (its fake Pi, the hold's shell, the helper itself) rather than holding a Workspace of the next test.
     #[tokio::test]
     async fn a_held_run_is_stopped_when_the_ferro_drops() {
-        let mut ferro = Ferro::start(dev(), json!([[{ "bash": "while [ -e $HOME/../hold ]; do sleep 0.05; done" }]])).await;
+        let mut ferro = Ferro::start(dev(), held_script()).await;
         held(&mut ferro).await;
         let dir = ferro.dir.clone();
         drop(ferro);
         assert_eq!(gone(&dir).await, "", "the held Run went with the Ferro");
     }
 
+    /// The `sweep` check's second scenario (ticket 123): with both Workspaces held by Runs the loop still protects and provisions, and the sweep takes no
+    /// Claim for an item it cannot start; a repo created meanwhile is protected and stripped of its creator's admin; once a Workspace is free, a later
+    /// pass starts that item's Run.
+    #[tokio::test]
+    async fn a_full_pool_protects_and_provisions_but_starts_no_run() {
+        let mut ferro = Ferro::start(agents(), held_script()).await;
+        // Two held Runs fill the pool, as `/run/hold` and `start(dev) & start(rev)` do in a VM.
+        std::fs::write(ferro.dir.join("hold"), "").unwrap();
+        for agent in ["dev", "rev"] {
+            ferro.supervisor.start(agent, "go", None).await.expect("a held Run");
+        }
+        ferro.wait("select count(*) from runs where state = 'running'", 2, 20).await;
+        assert!(ferro.supervisor.pool_full(), "both Workspaces in use");
+
+        // r3's issue is Runnable, and nothing may start it or Claim it.
+        repo(&ferro, "r3").await;
+        issue_assigned(&ferro, "r3", "waits", &["dev"]).await;
+        for _ in 0..2 {
+            ferro.pass().await;
+        }
+        assert_eq!(ferro.count("select count(*) from claims").await, 0, "no Run, no Claim");
+        assert_eq!(ferro.count("select count(*) from runs where repo = 'ferro/r3'").await, 0, "a Runnable item waits for a Workspace");
+
+        // A repo created now is still protected, and its creator's admin stripped, with every Workspace in use.
+        repo(&ferro, "r4").await;
+        ferro.api(Method::PUT, "/repos/ferro/r4/collaborators/boss", Some(json!({ "permission": "admin" }))).await;
+        ferro.pass().await;
+        let rule = ferro.api(Method::GET, "/repos/ferro/r4/branch_protections/main", None).await;
+        assert_eq!(rule["required_approvals"], 1, "protected: {rule}");
+        assert_eq!(raw(&ferro, Method::GET, "/repos/ferro/r4/collaborators/boss", None).await.0, reqwest::StatusCode::NOT_FOUND, "the creator's admin is stripped");
+        assert!(ferro.supervisor.pool_full(), "the pool was full throughout");
+        assert_eq!(ferro.count("select count(*) from claims").await, 0);
+
+        // A Workspace freed: a later pass starts it.
+        std::fs::remove_file(ferro.dir.join("hold")).unwrap();
+        ferro.pass().await;
+        ferro.wait("select count(*) from runs where repo = 'ferro/r3'", 1, 20).await;
+        ferro.api(Method::PATCH, "/repos/ferro/r3/issues/1", Some(json!({ "state": "closed" }))).await;
+        ferro.wait("select count(*) from runs where ended_at is null", 0, 20).await;
+        ferro.wait("select count(*) from claims", 0, 10).await;
+    }
+
+    /// The `sweep` check's third and fourth scenarios (ticket 123): a draft pull request that closes an issue parks it, even assigned and commented on;
+    /// closed without merging, the issue is Runnable again. And a pull request that closes an issue need not target the default branch (a stacked one):
+    /// Gitea closes the issue when it merges into whatever its base is, which is why `closing_pulls` counts every closing pull request.
+    #[tokio::test]
+    async fn a_closing_pull_request_parks_an_issue_until_it_closes() {
+        let mut ferro = Ferro::start(agents(), task_script()).await;
+        repo(&ferro, "park").await;
+        issue(&ferro, "park", "parked").await;
+        let pr = pull_request(&ferro, "park", "feat", "main", "WIP: park", "Closes #1").await;
+        assert_eq!(ferro.api(Method::GET, &format!("/repos/ferro/park/pulls/{pr}"), None).await["draft"], true, "a WIP: title is a draft");
+        assign(&ferro, "park", 1, &["dev"]).await;
+        ferro.api(Method::POST, "/repos/ferro/park/issues/1/comments", Some(json!({ "body": "any news?" }))).await;
+        let parked = "select count(*) from runs where repo = 'ferro/park'";
+        for _ in 0..3 {
+            ferro.pass().await;
+        }
+        assert_eq!(ferro.count(parked).await, 0, "the issue is parked, so no Run starts");
+        close_pull(&ferro, "park", pr).await;
+        ferro.pass().await;
+        ferro.wait(&format!("{parked} and issue = 1 and trigger = 'issue'"), 1, 20).await;
+        close_issue(&ferro, "park", 1).await; // or it would start again
+        ferro.wait("select count(*) from runs where ended_at is null", 0, 20).await;
+        ferro.wait("select count(*) from claims", 0, 10).await;
+
+        // Stacked: base2 off main, feat off base2, and the pull request targets base2. Merging it closes the issue (`closing_pulls` counts it: the base
+        // branch does not matter; were that ever to change, the issue would stay open and unrunnable behind its merged pull request).
+        repo(&ferro, "stack").await;
+        issue(&ferro, "stack", "stacked").await;
+        ferro.api(Method::POST, "/repos/ferro/stack/branches", Some(json!({ "new_branch_name": "base2", "old_branch_name": "main" }))).await;
+        let stacked = pull_request(&ferro, "stack", "feat", "base2", "stacked", "Closes #1").await;
+        merge(&ferro, "stack", stacked).await;
+        let item = ferro.api(Method::GET, "/repos/ferro/stack/issues/1", None).await;
+        assert_eq!(item["state"], "closed", "the merge closed the issue: {item}");
+    }
+
+    /// The `sweep` check's fifth scenario (ticket 123): one repo that cannot be read never stops the sweep. With issues and pull requests both disabled Gitea
+    /// answers 404 to `bad`'s issue listing every time, so the sweep skips the whole repo and says so, and still starts a Run in `ok` and protects `late`,
+    /// created after it. A repo with only pull requests disabled (`nopr`) is no such failure: its pull request listing is not even asked for, and its issue gets
+    /// its Run. The VM check froze the backend for this setup (`paused()`), so that no sweep read `bad` before it was disabled; a test that calls the pass
+    /// itself needs no freeze, and the flake ticket 112 saw (a sweep in flight across the freeze) is gone with it.
+    #[tokio::test]
+    async fn an_unreadable_repo_is_skipped_and_the_sweep_goes_on() {
+        let mut ferro = Ferro::start(agents(), task_script()).await;
+        repo(&ferro, "bad").await;
+        issue_assigned(&ferro, "bad", "unreadable", &["dev"]).await;
+        ferro.api(Method::PATCH, "/repos/ferro/bad", Some(json!({ "has_issues": false, "has_pull_requests": false }))).await;
+        repo(&ferro, "nopr").await;
+        ferro.api(Method::PATCH, "/repos/ferro/nopr", Some(json!({ "has_pull_requests": false }))).await;
+        issue_assigned(&ferro, "nopr", "no pulls here", &["dev"]).await;
+        repo(&ferro, "ok").await;
+        issue_assigned(&ferro, "ok", "readable", &["dev"]).await;
+        repo(&ferro, "late").await;
+
+        let skipped = ferro.pass().await;
+        assert_eq!(skipped, ["ferro/bad"], "one unreadable repo, skipped and said so; `nopr` is no failure");
+        ferro.wait("select count(*) from runs where repo = 'ferro/ok'", 1, 20).await;
+        ferro.wait("select count(*) from runs where repo = 'ferro/nopr' and issue = 1 and trigger = 'issue'", 1, 20).await;
+        let rule = ferro.api(Method::GET, "/repos/ferro/late/branch_protections/main", None).await;
+        assert_eq!(rule["required_approvals"], 1, "`late`, created after `bad`, is protected all the same: {rule}");
+        close_issue(&ferro, "ok", 1).await; // or it would start again
+        close_issue(&ferro, "nopr", 1).await;
+        ferro.wait("select count(*) from runs where ended_at is null", 0, 20).await;
+        ferro.wait("select count(*) from claims", 0, 10).await;
+        assert_eq!(ferro.count("select count(*) from runs where repo = 'ferro/bad'").await, 0, "its assigned issue is unreachable");
+    }
+
+    /// The `sweep` check's sixth and seventh scenarios (ticket 123). The no-progress rule: a fake Pi that only comments on its issue leaves it Runnable, and the
+    /// Agent is not started on it again however many passes go by, since its own comments are no change by someone else. The Operator's comment is, and starts
+    /// exactly one more Run; so does an edit by someone else that adds no event (ticket 85): of the issue body, or of the Operator's own earlier comment, while the
+    /// Agent editing its own comment after its Run does not. And every Run leaves a comment (ticket 29): a Pi that commented gets none of Ferromancer's, and one that
+    /// said nothing gets exactly one, as the Agent, so that it is no change by someone else either.
+    #[tokio::test]
+    async fn the_no_progress_rule_the_edits_that_add_no_event_and_the_comment_of_every_run() {
+        let mut ferro = Ferro::start(agents(), task_script()).await;
+        repo(&ferro, "quiet").await;
+        issue_assigned(&ferro, "quiet", "talks only", &["dev"]).await;
+        let quiet = "select count(*) from runs where repo = 'ferro/quiet' and issue = 1";
+        ferro.pass().await;
+        ferro.wait(&format!("{quiet} and state = 'succeeded'"), 1, 30).await;
+        ferro.wait("select count(*) from claims", 0, 10).await;
+        for _ in 0..3 {
+            ferro.pass().await;
+        }
+        assert_eq!(ferro.count(quiet).await, 1, "the issue is open, assigned and unchanged by anyone but dev");
+        assert_eq!(ferro.count("select count(*) from progress_marks where repo = 'ferro/quiet' and agent = 'dev' and issue = 1").await, 1, "a mark");
+
+        // The Operator comments: a change by someone else, and exactly one more Run.
+        ferro.api(Method::POST, "/repos/ferro/quiet/issues/1/comments", Some(json!({ "body": "try again" }))).await;
+        ferro.pass().await;
+        ferro.wait(&format!("{quiet} and state = 'succeeded'"), 2, 30).await;
+        ferro.wait("select count(*) from claims", 0, 10).await;
+        for _ in 0..3 {
+            ferro.pass().await;
+        }
+        assert_eq!(ferro.count(quiet).await, 2, "dev commented again, and that is not a change by someone else");
+
+        let comments = ferro.api(Method::GET, "/repos/ferro/quiet/issues/1/comments", None).await;
+        let theirs = comments.as_array().unwrap().iter().find(|c| c["user"]["login"] == "op").expect("the Operator's comment")["id"].as_i64().unwrap();
+        let mine = comments.as_array().unwrap().iter().find(|c| c["body"].as_str().is_some_and(|b| b.starts_with("looked at it"))).expect("dev's comment")["id"].as_i64().unwrap();
+        // dev edits its own comment, which is no change by someone else.
+        as_agent(&ferro, "dev", Method::PATCH, &format!("/repos/ferro/quiet/issues/comments/{mine}"), Some(json!({ "body": "looked at it: edited" }))).await;
+        for _ in 0..3 {
+            ferro.pass().await;
+        }
+        assert_eq!(ferro.count(quiet).await, 2, "dev edited its own comment: no change by someone else");
+
+        // The Operator edits their own earlier comment: an edit that adds no event, and one more Run.
+        past_the_mark(&ferro).await;
+        ferro.api(Method::PATCH, &format!("/repos/ferro/quiet/issues/comments/{theirs}"), Some(json!({ "body": "try once more" }))).await;
+        ferro.pass().await;
+        ferro.wait(&format!("{quiet} and state = 'succeeded'"), 3, 30).await;
+        ferro.wait("select count(*) from claims", 0, 10).await;
+        for _ in 0..3 {
+            ferro.pass().await;
+        }
+        assert_eq!(ferro.count(quiet).await, 3);
+
+        // The Operator edits the issue's body: no event either, and one more Run.
+        past_the_mark(&ferro).await;
+        ferro.api(Method::PATCH, "/repos/ferro/quiet/issues/1", Some(json!({ "body": "talk less, then" }))).await;
+        ferro.pass().await;
+        ferro.wait(&format!("{quiet} and state = 'succeeded'"), 4, 30).await;
+        ferro.wait("select count(*) from claims", 0, 10).await;
+        for _ in 0..3 {
+            ferro.pass().await;
+        }
+        assert_eq!(ferro.count(quiet).await, 4, "exactly one more Run each time");
+        close_issue(&ferro, "quiet", 1).await;
+
+        // Every Run leaves a comment (ticket 29). `quiet`'s Pi commented, so it got none of Ferromancer's: the Run started and its own, per Run.
+        let said: Vec<String> = said_by(&ferro, "quiet", 1, "dev").await.iter().map(|b| b.split(':').next().unwrap().to_string()).collect();
+        assert_eq!(said, (0..4).flat_map(|_| ["Run started".to_string(), "looked at it".to_string()]).collect::<Vec<_>>());
+
+        // `silent`'s Pi (the shared steps' generic tail) comments on another repo's issue, not its own, so it says nothing here and gets exactly one comment, as
+        // the Agent: one Run however many passes go by.
+        repo(&ferro, "silent").await;
+        issue_assigned(&ferro, "silent", "says nothing", &["dev"]).await;
+        ferro.pass().await;
+        ferro.wait("select count(*) from runs where repo = 'ferro/silent' and state = 'succeeded'", 1, 30).await;
+        ferro.wait("select count(*) from claims", 0, 10).await; // released after the comment
+        for _ in 0..3 {
+            ferro.pass().await;
+        }
+        let id: i64 = sqlx::query_scalar("select id from runs where repo = 'ferro/silent'").fetch_one(&ferro.db).await.unwrap();
+        let ui = ferro_url();
+        assert_eq!(said_by(&ferro, "silent", 1, "dev").await, [
+            format!("Run started: [run {id}]({ui}/runs/{id}) (issue for says nothing)"),
+            format!("Run {id} ended (succeeded: settled) without a comment. [run {id}]({ui}/runs/{id})"),
+        ]);
+        assert!(said_by(&ferro, "silent", 1, "op").await.is_empty(), "not as the Operator");
+        close_issue(&ferro, "silent", 1).await;
+    }
+
+    /// The `sweep` check's eighth scenario (ticket 123): an issue and a pull request each assigned to two Agents start no Run. Ferromancer reassigns each to the
+    /// Operator alone and comments exactly once, however many passes go by; when the Operator then assigns the issue to one Agent, it is Runnable as usual.
+    #[tokio::test]
+    async fn multiple_assignees_are_escalated_once_and_never_run() {
+        let mut ferro = Ferro::start(agents(), task_script()).await;
+        repo(&ferro, "multi").await;
+        issue(&ferro, "multi", "too many").await;
+        assign(&ferro, "multi", 1, &["dev", "boss"]).await;
+        let pr = pull_request(&ferro, "multi", "feat", "main", "too many too", "").await;
+        assign(&ferro, "multi", pr, &["dev", "boss"]).await;
+        for _ in 0..3 {
+            ferro.pass().await;
+        }
+        for n in [1, pr] {
+            let item = ferro.api(Method::GET, &format!("/repos/ferro/multi/issues/{n}"), None).await;
+            let logins: Vec<&str> = item["assignees"].as_array().unwrap().iter().filter_map(|a| a["login"].as_str()).collect();
+            assert_eq!(logins, ["op"], "reassigned to the Operator alone: {item}");
+            let comments = ferro.api(Method::GET, &format!("/repos/ferro/multi/issues/{n}/comments"), None).await;
+            let all = comments.as_array().unwrap();
+            assert_eq!(all.len(), 1, "one comment, not one a sweep: {comments}");
+            assert_eq!(all[0]["user"]["login"], "op", "as the Operator: {comments}");
+            assert!(all[0]["body"].as_str().unwrap_or_default().contains("multiple assignees not allowed"), "{comments}");
+        }
+        assert_eq!(ferro.count("select count(*) from runs where repo = 'ferro/multi'").await, 0);
+
+        // Closed to the Operator's single assignment, the issue is Runnable as usual.
+        close_pull(&ferro, "multi", pr).await;
+        assign(&ferro, "multi", 1, &["dev"]).await;
+        ferro.pass().await;
+        let runs = "select count(*) from runs where repo = 'ferro/multi' and issue = 1 and trigger = 'issue'";
+        ferro.wait(runs, 1, 20).await;
+        close_issue(&ferro, "multi", 1).await; // or it would start again
+        ferro.wait("select count(*) from runs where ended_at is null", 0, 20).await;
+        ferro.wait("select count(*) from claims", 0, 10).await;
+        assert_eq!(ferro.count("select count(*) from runs where repo = 'ferro/multi'").await, 1);
+    }
+
     /// The Agents these two use: `dev` alone, which is enough for one assigned issue.
     fn dev() -> Value {
         json!({ "dev": { "role": "implementer", "description": "builds", "model": "anthropic/m", "runTimeout": 60 } })
+    }
+
+    /// The Agents the sweep's scenarios use: `dev` for the items, `rev` for the pool's other held Run, and `boss` for a collaborator that protection strips.
+    fn agents() -> Value {
+        json!({
+            "dev": { "role": "implementer", "description": "builds", "model": "anthropic/m", "runTimeout": 60 },
+            "rev": { "role": "reviewer", "description": "reviews", "model": "anthropic/m", "runTimeout": 60 },
+            "boss": { "role": "owner", "description": "owns", "model": "anthropic/m", "runTimeout": 60 },
+        })
+    }
+
+    /// The fake Pi waits while the test's `hold` file exists, as the VM checks wait on `/run/hold`: this is how a Run is held live while passes go by.
+    /// `$HOME/../hold` is the test's own hold, beside the Run's home (tests/fake-ferro-run.sh makes that).
+    const HOLD: &str = "while [ -e $HOME/../hold ]; do sleep 0.05; done";
+
+    /// One Run's script: the hold, then the shared Task Run steps (`nix/boot-test/task-run.sh`, the VM checks' too).
+    fn task_script() -> Value {
+        let steps = format!("sh {} {} {}", repo_file("nix/boot-test/task-run.sh"), repo_file("nix/skills/code-review/SKILL.md"), repo_file("nix/skills/implement/SKILL.md"));
+        json!([[{ "bash": HOLD }, { "bash": steps }]])
+    }
+
+    /// A Run's script that only waits, for the Runs that must be live while passes go by.
+    fn held_script() -> Value {
+        json!([[{ "bash": HOLD }]])
+    }
+
+    /// A repo `ferro/<name>` of the org, initialised on `main`.
+    async fn repo(ferro: &Ferro, name: &str) {
+        ferro.api(Method::POST, "/orgs/ferro/repos", Some(json!({ "name": name, "auto_init": true, "default_branch": "main" }))).await;
+    }
+
+    /// Issue `title` in `repo`, as the Operator; its number.
+    async fn issue(ferro: &Ferro, repo: &str, title: &str) -> i64 {
+        ferro.api(Method::POST, &format!("/repos/ferro/{repo}/issues"), Some(json!({ "title": title }))).await["number"].as_i64().expect("an issue number")
+    }
+
+    /// Issue `title` in `repo`, assigned to `agents` (an issue needs one Agent to be Runnable, which matters when it is made).
+    async fn issue_assigned(ferro: &Ferro, repo: &str, title: &str, agents: &[&str]) {
+        let number = issue(ferro, repo, title).await;
+        assign(ferro, repo, number, agents).await;
+    }
+
+    /// Assigns issue or pull request `number` of `repo` to `agents`, as the Operator (an item has one space of numbers for both).
+    async fn assign(ferro: &Ferro, repo: &str, number: i64, agents: &[&str]) {
+        ferro.api(Method::PATCH, &format!("/repos/ferro/{repo}/issues/{number}"), Some(json!({ "assignees": agents }))).await;
+    }
+
+    async fn close_issue(ferro: &Ferro, repo: &str, number: i64) {
+        ferro.api(Method::PATCH, &format!("/repos/ferro/{repo}/issues/{number}"), Some(json!({ "state": "closed" }))).await;
+    }
+
+    async fn close_pull(ferro: &Ferro, repo: &str, number: i64) {
+        ferro.api(Method::PATCH, &format!("/repos/ferro/{repo}/pulls/{number}"), Some(json!({ "state": "closed" }))).await;
+    }
+
+    /// A pull request of `repo` from `head` into `base`, opened as the Agent `dev` (with its own token, as a Run would), with one file on `head` so that there
+    /// is something to merge. `body`'s `Closes #n` is what parks an issue. Its number.
+    async fn pull_request(ferro: &Ferro, repo: &str, head: &str, base: &str, title: &str, body: &str) -> i64 {
+        ferro.api(Method::POST, &format!("/repos/ferro/{repo}/branches"), Some(json!({ "new_branch_name": head, "old_branch_name": base }))).await;
+        // The contents API takes base64: `eA==` is `x`.
+        ferro.api(Method::POST, &format!("/repos/ferro/{repo}/contents/{head}.txt"), Some(json!({ "content": "eA==", "message": head, "branch": head }))).await;
+        let pr = as_agent(ferro, "dev", Method::POST, &format!("/repos/ferro/{repo}/pulls"), Some(json!({ "head": head, "base": base, "title": title, "body": body }))).await;
+        pr["number"].as_i64().expect("a pull request number")
+    }
+
+    /// Merges pull request `number` of `repo` as the Operator, retrying while Gitea is still working out that it can be merged (ticket 71's 405).
+    async fn merge(ferro: &Ferro, repo: &str, number: i64) {
+        for _ in 0..100 {
+            let (status, body) = raw(ferro, Method::POST, &format!("/repos/ferro/{repo}/pulls/{number}/merge"), Some(json!({ "Do": "merge" }))).await;
+            if status.is_success() {
+                return;
+            }
+            assert!(body.contains("Please try again later"), "merging {repo}#{number}: {status} {body}");
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        panic!("merging {repo}#{number}: not mergeable in 10 s");
+    }
+
+    /// A Gitea call as the Operator that may fail (404 for what is gone, 405 while a pull request is re-checked): its status and body.
+    async fn raw(ferro: &Ferro, method: Method, path: &str, body: Option<Value>) -> (reqwest::StatusCode, String) {
+        let g = provision::gitea(&ferro.cfg).unwrap();
+        let mut call = g.as_operator(method, path);
+        if let Some(body) = &body {
+            call = call.json(body);
+        }
+        let response = call.send().await.unwrap_or_else(|e| panic!("{path}: {e}"));
+        (response.status(), response.text().await.unwrap_or_default())
+    }
+
+    /// A Gitea call as `agent`, by the token Ferromancer stored for it, as its Run's Pi would make it; the body.
+    async fn as_agent(ferro: &Ferro, agent: &str, method: Method, path: &str, body: Option<Value>) -> Value {
+        let token: String = sqlx::query_scalar("select token from agent_tokens where agent = $1").bind(agent).fetch_one(&ferro.db).await.unwrap();
+        let mut call = reqwest::Client::new().request(method, format!("{}{path}", ferro.gitea.api)).header("Authorization", format!("token {token}"));
+        if let Some(body) = &body {
+            call = call.json(body);
+        }
+        let response = call.send().await.unwrap_or_else(|e| panic!("{path}: {e}"));
+        let (status, text) = (response.status(), response.text().await.unwrap_or_default());
+        assert!(status.is_success(), "{path}: {status} {text}");
+        serde_json::from_str(&text).unwrap_or(Value::Null)
+    }
+
+    /// What `who` commented on `repo`'s issue `number`, oldest first, as the Operator (its own comments included when `who` is the Operator).
+    async fn said_by(ferro: &Ferro, repo: &str, number: i64, who: &str) -> Vec<String> {
+        let comments = ferro.api(Method::GET, &format!("/repos/ferro/{repo}/issues/{number}/comments"), None).await;
+        comments.as_array().unwrap().iter().filter(|c| c["user"]["login"] == who).filter_map(|c| Some(c["body"].as_str()?.to_string())).collect()
+    }
+
+    /// Gitea stamps whole seconds, so an edit made in the second the newest progress mark was stamped in sorts with that stamp and wakes nothing
+    /// (`runnable::changed_by_others`): wait for the mark's stamp to be a second behind, rather than sleep blindly.
+    /// ponytail: it reads the quiet scenario's mark; another item's edit test wants its own condition.
+    async fn past_the_mark(ferro: &Ferro) {
+        let sql = "select count(*) from progress_marks where repo = 'ferro/quiet' and issue = 1 and edited <> '' and edited::timestamptz + interval '1 second' <= now()";
+        ferro.wait(sql, 1, 5).await;
     }
 
     /// `ferro`'s `ferro/r2` issue 1 assigned to `dev`, the test's `hold` file, and one full pass: its Run id, once the fake Pi holds it.

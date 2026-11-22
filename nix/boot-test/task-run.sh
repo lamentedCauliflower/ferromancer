@@ -85,7 +85,8 @@ if [ "$repo" = ferro/gtr ]; then  # `gt` as the Agent on the Run's loopback, the
   exit 0
 fi
 echo hello > fake.txt && git checkout -q -b fake-work && git add fake.txt && git commit -qm fake && git push -q origin fake-work
-# The generic Run's item is the `sweep` check's ferro/r2#2, whatever repo this Run is on: the other checks count on it staying open.
+# The generic Run's item is ferro/r2#2, whatever repo this Run is on: the other checks count on it staying open. (The Rust harness's tests, `src/testgitea.rs`, play
+# these steps too, and there the repo is not there: the two calls below 404, which the Run's outcome does not depend on.)
 api=$GITEA_CLI_HOST/api/v1/repos/ferro/r2/issues/2
 curl -sf -H "$h" -H 'Content-Type: application/json' $api/comments -d '{"body":"fake pi was here"}'
 curl -sf -H "$h" -H 'Content-Type: application/json' -X PATCH $api -d '{"state":"closed"}'

@@ -1,5 +1,5 @@
 # The review flow: the review trigger, reviewers in series, then Rework, also through two reviewers by the skills' own commands, with a reviewer whose push to the pull request's branch Gitea refuses.
-# The sweep's own triggers, claims and edge repos are in the `sweep` check, the Rework cap in `rework-cap`.
+# The sweep's other triggers, claims and edge repos, and the no-progress rule, are Rust tests on the real-Gitea harness (`src/testgitea.rs`, ticket 123); the Rework cap is `rework-cap`.
 up()
 unhealthy_ghoul()
 

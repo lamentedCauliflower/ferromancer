@@ -16,7 +16,8 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 /// (the Workspace take and the Claim insert are atomic anyway, as a chat message takes Workspaces too).
 /// ponytail: sequential, one item at a time.
 /// `ui` is where the Operator reaches the UI (`FERRO_URL`): Gitea comments link to it.
-pub async fn sweep(cfg: &Config, db: &PgPool, supervisor: &Arc<Supervisor>, ui: &str) -> Result<()> {
+/// Returns the repos it could not read this sweep (logged, and left out whole): the tests assert on them rather than on the log.
+pub async fn sweep(cfg: &Config, db: &PgPool, supervisor: &Arc<Supervisor>, ui: &str) -> Result<Vec<String>> {
     let g = gitea(cfg)?;
     // Everything from the database first, Claims before the rest, and only then Gitea. A Run ends in this order: its Gitea changes (all made before Pi settled),
     // its progress mark, then its Claim goes. So a Claim missing from the snapshot belongs to a Run that ended before the Gitea read began, whose changes that
@@ -27,7 +28,7 @@ pub async fn sweep(cfg: &Config, db: &PgPool, supervisor: &Arc<Supervisor>, ui: 
     let marks: runnable::Marks = sqlx::query_as("select repo, issue, agent, seen, edited from progress_marks")
         .fetch_all(db).await?.into_iter().map(|(repo, issue, agent, seen, edited)| ((repo, issue, agent), (seen, edited))).collect();
     let (runs, unavailable) = (past_runs(db).await?, unavailable(db).await?);
-    let (issues, pulls) = snapshot(&g, cfg, db).await?;
+    let (issues, pulls, skipped) = snapshot(&g, cfg, db).await?;
     for (repo, number) in runnable::escalations(&issues, &pulls, |a| cfg.has_agent(a)) {
         if let Err(e) = escalate(&g, repo, number, "multiple assignees not allowed: an item has one assignee, so that it is clear who owns it.").await {
             eprintln!("escalating {repo}#{number} failed: {e}");
@@ -61,7 +62,7 @@ pub async fn sweep(cfg: &Config, db: &PgPool, supervisor: &Arc<Supervisor>, ui: 
             eprintln!("starting a run for {}#{} failed: {e}", r.repo, r.number);
         }
     }
-    Ok(())
+    Ok(skipped)
 }
 
 /// Escalation: hands `repo#number` (an issue or a pull request) to the Operator alone, then says why in one comment, both as the Operator's Gitea user.
@@ -119,7 +120,7 @@ pub async fn mark_progress(cfg: &Config, db: &PgPool, repo: &str, number: i64, a
 /// (ref_action "closes", neutered when the pull request drops it), and the comment's `ref_issue` is the pull request as it is now.
 /// A merge closes the issue too, but only after it has marked the pull request merged (and closed), so for that moment, longer on a loaded host,
 /// the issue is open with no open pull request: a merged one counts until the issue is closed and drops out of the listing (ticket 84).
-/// A merge closes the issue whatever branch the pull request targets (the `sweep` check merges one into a non-default branch to keep it so), so the base branch does not matter here.
+/// A merge closes the issue whatever branch the pull request targets (a test merges one into a non-default branch to keep it so), so the base branch does not matter here.
 fn closing_pulls(timeline: &[Value]) -> usize {
     timeline.iter().filter(|c| c["type"] == "pull_ref" && c["ref_action"] == "closes" && (c["ref_issue"]["state"] == "open" || c["ref_issue"]["pull_request"]["merged"] == true)).count()
 }
@@ -165,10 +166,10 @@ fn edits(item: &Value, timeline: &[Value]) -> Vec<(String, String)> {
 
 /// Every open issue and pull request of the org's repos. Blockers and closing pull requests are fetched only for issues that could be Runnable.
 /// A repo that fails to read (deleted mid-sweep, a 5xx, an odd state) is logged and left out whole, never half-read into the Runnable evaluator;
-/// only the org listing failing fails the sweep.
+/// only the org listing failing fails the sweep. The repos it left out are returned, with the sweep.
 /// ponytail: lists every repo and issue each sweep; fine for a LAN-sized Ferro.
-async fn snapshot(g: &Gitea, cfg: &Config, db: &PgPool) -> Result<(Vec<Issue>, Vec<Pull>)> {
-    let (mut issues, mut pulls) = (vec![], vec![]);
+async fn snapshot(g: &Gitea, cfg: &Config, db: &PgPool) -> Result<(Vec<Issue>, Vec<Pull>, Vec<String>)> {
+    let (mut issues, mut pulls, mut skipped) = (vec![], vec![], vec![]);
     for repo in pages(g, &format!("/orgs/{}/repos?", cfg.org)).await? {
         // Gitea answers 404 to a pull request listing of an empty repo (a chatting Agent may create one) or one with pull requests disabled,
         // which would fail every sweep: such a repo has no pull requests, and its issues are still read.
@@ -179,10 +180,13 @@ async fn snapshot(g: &Gitea, cfg: &Config, db: &PgPool) -> Result<(Vec<Issue>, V
                 issues.extend(i);
                 pulls.extend(p);
             }
-            Err(e) => eprintln!("reading {repo} failed, skipping it this sweep: {e}"),
+            Err(e) => {
+                eprintln!("reading {repo} failed, skipping it this sweep: {e}");
+                skipped.push(repo);
+            }
         }
     }
-    Ok((issues, pulls))
+    Ok((issues, pulls, skipped))
 }
 
 async fn repo_snapshot(g: &Gitea, cfg: &Config, db: &PgPool, repo: &str, no_pulls: bool) -> Result<(Vec<Issue>, Vec<Pull>)> {

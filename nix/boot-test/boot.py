@@ -1,4 +1,10 @@
+# The first lines of the boot test: Gitea comes up on its own, and with the real key generation (ticket 121): the guest's preStart made the JWT signing key
+# before Gitea looked, so a hard stop leaves no key or a whole one (ticket 109) rather than the zero-length file Gitea's own write leaves. Gitea refuses to
+# start on a key it cannot parse, so its being up says this one loads.
 ferro.wait_for_unit("gitea.service")
+key = "/state/gitea/data/jwt/private.pem"
+ferro.succeed(f"head -c 27 {key} | grep -qx -- '-----BEGIN PRIVATE KEY-----'")
+ferro.succeed(f"test $(wc -c < {key}) -gt 3000")  # a 4096-bit PKCS#8 key is ~3.2 kB (Gitea's own, unreached, makes a 2048-bit one)
 ferro.wait_for_unit("nginx.service")
 ferro.wait_for_open_port(80)
 ferro.succeed("curl -sf http://127.0.0.1/gitea/api/healthz")

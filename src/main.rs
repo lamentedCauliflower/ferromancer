@@ -130,13 +130,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 /// Only the shared setup failing (Gitea down, the teams) is an error, which the loop retries in 5 s; the rest, the Config Mirror's
 /// regeneration included, are logged, as they always were. `provisioned` makes
 /// every pass after the first retry just the unhealthy Agents; `interrupted` is emptied as its comments go out.
+/// Returns the repos the sweep could not read (the tests assert on them; `main` has no use for them).
 pub async fn full_pass(
     cfg: &provision::Config,
     db: &sqlx::PgPool,
     supervisor: &Arc<supervisor::Supervisor>,
     provisioned: &mut bool,
     interrupted: &mut Vec<(i64, String, String, i64)>,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+) -> Result<Vec<String>, Box<dyn std::error::Error + Send + Sync>> {
     // Only the shared setup (Gitea down, teams) fails here; a failing Agent is recorded as unhealthy instead,
     // and each sweep retries just the unhealthy ones, which is how they recover without a restart.
     provision::run(cfg, db, *provisioned).await?;
@@ -148,10 +149,13 @@ pub async fn full_pass(
     if let Err(e) = provision::protect(cfg).await {
         eprintln!("protecting repositories failed: {e}");
     }
-    if let Err(e) = scheduler::sweep(cfg, db, supervisor, &auth::ferro_url()).await {
-        eprintln!("sweeping for runnable items failed: {e}");
-    }
-    Ok(())
+    Ok(match scheduler::sweep(cfg, db, supervisor, &auth::ferro_url()).await {
+        Ok(skipped) => skipped,
+        Err(e) => {
+            eprintln!("sweeping for runnable items failed: {e}");
+            vec![]
+        }
+    })
 }
 
 #[derive(serde::Deserialize)]
