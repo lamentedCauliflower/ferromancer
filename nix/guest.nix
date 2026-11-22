@@ -499,10 +499,8 @@ in
     services.gitea = {
       enable = true;
       stateDir = "/state/gitea";
-      # Merged pull request branches go with the merge (ticket 101). Gitea refuses to delete any protected branch, and the
-      # `**` rule that keeps reviewers from pushing protects every one of them: this patch lets the post-merge cleanup, which
-      # deletes the pull request's own head branch with it, skip the protection check. Nothing else may delete a protected branch.
-      package = pkgs.gitea.overrideAttrs (old: { patches = (old.patches or [ ]) ++ [ ./gitea-merged-branch-delete.patch ]; });
+      # nixpkgs' with the patch that lets a merged pull request's branch be deleted (./gitea.nix, ticket 101): the one the tests start too.
+      package = pkgs.callPackage ./gitea.nix { };
       database = {
         type = "postgres";
         createDatabase = true;
@@ -520,6 +518,9 @@ in
       # `log.Fatal`, ticket 109), while the database answers the same searches and cannot be half-written (Postgres fsyncs its
       # WAL). `db` is Gitea's own supported indexer, exact-words LIKE search instead of bleve's fuzzy matching.
       settings.indexer.ISSUE_INDEXER_TYPE = "db";
+      # The shell of a repo's hooks (`#!/usr/bin/env bash` upstream: ./gitea.nix patches the shebang to name it outright, so the
+      # same package serves a Nix build sandbox, which has no /usr/bin/env).
+      settings.repository.SCRIPT_TYPE = "${pkgs.bash}/bin/bash";
       settings.service.REQUIRE_SIGNIN_VIEW = true; # nothing is readable anonymously; only the Operator and Agents get in
       # Gitea's system webhook reaches the backend (ticket 31) and nothing else (ticket 97): strict means only listed targets (lax lets public hosts through), by exact IP and port.
       settings.security.EGRESS_MODE = "strict";

@@ -11,6 +11,8 @@ mod scheduler;
 mod supervisor;
 #[cfg(test)]
 mod testdb;
+#[cfg(test)]
+mod testgitea;
 
 use axum::{extract::State, http::StatusCode, middleware::from_fn_with_state, routing::{get, post}, Json, Router};
 use sqlx::postgres::PgPoolOptions;
@@ -85,29 +87,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         // The periodic pass (provisioning, protection of every repo, the sweep) is due at `due`; a wake-up only runs the sweep, and never moves `due`.
         let mut due = tokio::time::Instant::now();
         loop {
-            let full = tokio::time::Instant::now() >= due;
-            if full {
-                // Only the shared setup (Gitea down, teams) fails here; a failing Agent is recorded as unhealthy instead,
-                // and each sweep retries just the unhealthy ones, which is how they recover without a restart.
-                if let Err(e) = provision::run(&cfg, &pool, provisioned).await {
+            if tokio::time::Instant::now() >= due {
+                // A failed provisioning is retried in 5 s.
+                if let Err(e) = full_pass(&cfg, &pool, &supervisor, &mut provisioned, &mut interrupted).await {
                     eprintln!("provisioning failed, retrying: {e}");
                     tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                     continue;
                 }
-                provisioned = true;
-                // Once, with Gitea up and the Agents' tokens in place, before the first sweep starts the items again.
-                if let Err(e) = scheduler::announce_interrupted(&cfg, &pool, &auth::ferro_url(), std::mem::take(&mut interrupted)).await {
-                    eprintln!("commenting on interrupted runs failed: {e}");
-                }
-                if let Err(e) = provision::protect(&cfg).await {
-                    eprintln!("protecting repositories failed: {e}");
-                }
-            }
-            if let Err(e) = scheduler::sweep(&cfg, &pool, &supervisor, &auth::ferro_url()).await {
-                eprintln!("sweeping for runnable items failed: {e}");
-            }
-            if full {
                 due = tokio::time::Instant::now() + every;
+            } else if let Err(e) = scheduler::sweep(&cfg, &pool, &supervisor, &auth::ferro_url()).await {
+                eprintln!("sweeping for runnable items failed: {e}");
             }
             tokio::select! { _ = tokio::time::sleep_until(due) => {}, _ = wake.notified() => eprintln!("sweep: woken early") }
         }
@@ -133,6 +122,34 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .layer(from_fn_with_state(auth::ferro_url(), auth::csrf))
         .merge(hooks);
     axum::serve(tokio::net::TcpListener::bind(listen).await?, app).await?;
+    Ok(())
+}
+
+/// The main loop's full pass, in its order and written once, so the tests (`src/testgitea.rs`) drive what the loop drives:
+/// provisioning, the comments on the Runs a stop interrupted, the protection of every repo, then the sweep.
+/// Only provisioning failing is an error (the loop retries it in 5 s); the rest are logged, as they always were. `provisioned` makes
+/// every pass after the first retry just the unhealthy Agents; `interrupted` is emptied as its comments go out.
+pub async fn full_pass(
+    cfg: &provision::Config,
+    db: &sqlx::PgPool,
+    supervisor: &Arc<supervisor::Supervisor>,
+    provisioned: &mut bool,
+    interrupted: &mut Vec<(i64, String, String, i64)>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    // Only the shared setup (Gitea down, teams) fails here; a failing Agent is recorded as unhealthy instead,
+    // and each sweep retries just the unhealthy ones, which is how they recover without a restart.
+    provision::run(cfg, db, *provisioned).await?;
+    *provisioned = true;
+    // Once, with Gitea up and the Agents' tokens in place, before the first sweep starts the items again.
+    if let Err(e) = scheduler::announce_interrupted(cfg, db, &auth::ferro_url(), std::mem::take(interrupted)).await {
+        eprintln!("commenting on interrupted runs failed: {e}");
+    }
+    if let Err(e) = provision::protect(cfg).await {
+        eprintln!("protecting repositories failed: {e}");
+    }
+    if let Err(e) = scheduler::sweep(cfg, db, supervisor, &auth::ferro_url()).await {
+        eprintln!("sweeping for runnable items failed: {e}");
+    }
     Ok(())
 }
 

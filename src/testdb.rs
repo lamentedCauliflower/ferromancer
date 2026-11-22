@@ -8,6 +8,13 @@ pub struct TempPg {
     dir: PathBuf,
 }
 
+impl TempPg {
+    /// The socket's directory, for a second database's server (`src/testgitea.rs`).
+    pub fn dir(&self) -> &std::path::Path {
+        &self.dir
+    }
+}
+
 impl Drop for TempPg {
     fn drop(&mut self) {
         let _ = self.child.kill();

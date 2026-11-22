@@ -29,6 +29,15 @@ pub struct Config {
     models_file: String,
     /// The Config Mirror's files (nix/guest.nix): path to text.
     mirror: BTreeMap<String, String>,
+    /// Where Gitea's API is; `FERRO_GITEA_API` unless set (a test's own Gitea).
+    #[serde(default)]
+    gitea_api: Option<String>,
+    /// The Operator's token file; `FERRO_GITEA_TOKEN_FILE` unless set (a test's own Gitea).
+    #[serde(default)]
+    gitea_token_file: Option<String>,
+    /// The root helper's command, which takes `start`, `stop`, `stop-all` and `check-key`: `sudo -n ferro-run` unless set (the tests' own script).
+    #[serde(default = "root_helper_default")]
+    root_helper: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -85,8 +94,23 @@ impl Config {
     }
 
     pub fn load() -> Result<Config> {
-        Ok(serde_json::from_slice(&std::fs::read(std::env::var("FERRO_CONFIG")?)?)?)
+        Config::load_from(std::path::Path::new(&std::env::var("FERRO_CONFIG")?))
     }
+
+    pub fn load_from(path: &std::path::Path) -> Result<Config> {
+        Ok(serde_json::from_slice(&std::fs::read(path)?)?)
+    }
+
+    /// The root helper's command with `args` after it: `sudo -n ferro-run` in production (nix/guest.nix), a test's own script beside `src/testgitea.rs`.
+    pub fn root(&self, args: &[&str]) -> tokio::process::Command {
+        let mut c = tokio::process::Command::new(&self.root_helper[0]);
+        c.args(&self.root_helper[1..]).args(args);
+        c
+    }
+}
+
+fn root_helper_default() -> Vec<String> {
+    vec!["sudo".into(), "-n".into(), "ferro-run".into()]
 }
 
 pub struct Gitea {
@@ -108,11 +132,12 @@ impl Gitea {
 }
 
 pub fn gitea(cfg: &Config) -> Result<Gitea> {
+    let env = |k: &str, default: &str| std::env::var(k).ok().unwrap_or_else(|| default.into());
     Ok(Gitea {
         http: Client::new(),
-        base: std::env::var("FERRO_GITEA_API").unwrap_or_else(|_| "http://127.0.0.1:3000/api/v1".into()),
+        base: cfg.gitea_api.clone().unwrap_or_else(|| env("FERRO_GITEA_API", "http://127.0.0.1:3000/api/v1")),
         operator: cfg.operator.clone(),
-        token_file: std::env::var("FERRO_GITEA_TOKEN_FILE").unwrap_or_else(|_| "/state/ferromancer-oauth/admin-token".into()),
+        token_file: cfg.gitea_token_file.clone().unwrap_or_else(|| env("FERRO_GITEA_TOKEN_FILE", "/state/ferromancer-oauth/admin-token")),
     })
 }
 
@@ -369,7 +394,7 @@ async fn runtime_check(cfg: &Config, name: &str, agent: &Agent) -> Result<()> {
     if !knows(&serde_json::from_slice(&std::fs::read(&cfg.models_file)?)?, provider, model) {
         return Err(format!("model {model} is unknown to provider {provider}").into());
     }
-    if !tokio::process::Command::new("sudo").args(["-n", "ferro-run", "check-key", name]).status().await?.success() {
+    if !cfg.root(&["check-key", name]).status().await?.success() {
         return Err(format!("the API key file of provider {provider} is missing or empty").into());
     }
     Ok(())

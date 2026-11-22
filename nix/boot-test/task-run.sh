@@ -1,0 +1,89 @@
+#!/bin/sh
+# What the fake Pi does in a Task Run (cwd is the seeded clone): the VM checks (nix/boot-test.nix) and the Rust harness beside
+# `src/testgitea.rs` play this same file, so the two cannot drift. $1 is the code-review skill's SKILL.md, $2 the implement
+# skill's: the Runs work by those command blocks as they stand.
+CODE_REVIEW=$1
+IMPLEMENT=$2
+[ -d .git ] || exit 0
+echo "remote=$(git remote get-url origin)"
+echo "branch=$(git rev-parse --abbrev-ref HEAD)"
+tok=$GITEA_TOKEN
+repo=$(git remote get-url origin | sed 's|.*/\(ferro/.*\)\.git|\1|')
+h="Authorization: token $tok"
+if [ "$(git config user.name)" = rev ] || [ "$(git config user.name)" = rev2 ]; then
+  echo "head=$(git rev-parse HEAD)"
+  echo "file=$(cat pr.txt)"
+  [ -e pwned ] && echo pwned=yes || echo pwned=no
+  # rw2: two reviewers in series (rev2 is asked first) working by the code-review skill's own command blocks, run as they stand in its SKILL.md. rev2 asks for changes until
+  # fix1.txt is there, then tries to push a small fix of its own (Gitea refuses: a reviewer reads code only), approves, and tries a merge anyway (Gitea refuses: rev still has to review). rev asks for changes until fix2.txt
+  # is there, then approves and merges. The request for changes is the skill's approve command with its other flag.
+  if [ "$repo" = ferro/rw2 ]; then
+    rblk() { awk -v n="$1" '/^```sh$/{b="";f=1;next} /^```$/{if(f&&index(b,n)){printf "%s",b;exit};f=0;next} f{b=b $0 "\n"}' "$CODE_REVIEW"; }
+    cr() { REPO=$repo N=2 TICKET=1 bash -ec "$(rblk "$1")"; }
+    me=$(git config user.name)
+    cr 'TICKET=$(' | grep -x 'ticket #1' && cr 'LAST=$(' && cr 'gt pr diff' | grep -m1 '^diff --git'
+    if { [ "$me" = rev2 ] && [ ! -e fix1.txt ]; } || { [ "$me" = rev ] && [ ! -e fix2.txt ]; }; then
+      REPO=$repo N=2 bash -ec "$(rblk '--approve' | sed 's/--approve/--request-changes/')" && echo requested-changes
+    elif [ "$me" = rev2 ]; then
+      # A commit on the reviewed head, pushed without moving HEAD (the merge pins it).
+      tidy=$(git -c user.email=rev2@localhost commit-tree -p HEAD -m tidy 'HEAD^{tree}')
+      git push -q origin "$tidy:refs/heads/feat" 2>/dev/null || echo push-refused
+      cr '--approve' && cr 'gt pr merge'
+    else
+      cr '--approve' && cr 'gt pr merge'
+    fi
+    exit 0
+  fi
+  api=$GITEA_CLI_HOST/api/v1/repos/$repo/pulls/2
+  # In rw the first review asks for changes (the branch has no fixed.txt yet, the Rework adds it); the next approves. In cap and capo every review asks for changes.
+  if [ "$repo" = ferro/cap ] || [ "$repo" = ferro/capo ] || { [ "$repo" = ferro/rw ] && [ ! -e fixed.txt ]; }; then
+    curl -sf -H "$h" -H 'Content-Type: application/json' $api/reviews -d '{"event":"REQUEST_CHANGES","body":"add fixed.txt"}' >/dev/null && echo requested-changes
+    exit 0
+  fi
+  curl -sf -H "$h" -H 'Content-Type: application/json' $api/reviews -d '{"event":"APPROVED"}' >/dev/null
+  res=$(mktemp)
+  for i in $(seq 60); do
+    code=$(curl -s -o $res -w '%{http_code}' -H "$h" -H 'Content-Type: application/json' $api/merge -d '{"Do":"merge"}')
+    msg=$(sed -n 's/.*"message":"\([^"]*\)".*/\1/p' $res)
+    [ "$msg" = "Please try again later" ] || break
+    sleep 1
+  done
+  echo "merge=$code${msg:+ $msg}"
+  exit 0
+fi
+# The implement skill's command block that $1 has in it, as it stands in its SKILL.md.
+blk() { awk -v n="$1" '/^```sh$/{b="";f=1;next} /^```$/{if(f&&index(b,n)){printf "%s",b;exit};f=0;next} f{b=b $0 "\n"}' "$IMPLEMENT"; }
+case "$repo" in ferro/queue*) exit 0;; esac  # the `caps` check's repos: the Run only has to exist, and to be held while /run/hold does
+if [ "$repo" = ferro/rw ] || [ "$repo" = ferro/rw2 ]; then  # a Rework: the detached head gets the fix, pushed to the pull request's branch, and the skill's own commands ask the reviewer again (rw2: the first Rework's fix1.txt, then fix2.txt)
+  f=fixed.txt; [ "$repo" != ferro/rw2 ] || { f=fix1.txt; [ ! -e fix1.txt ] || f=fix2.txt; }
+  echo fixed > $f && git add $f && git commit -qm fix && git push -q origin HEAD:feat \
+    && REPO=$repo N=2 bash -ec "$(blk 'AGAIN=$(')
+  echo again=\$AGAIN; echo pending=\$PENDING" && echo reworked
+  exit 0
+fi
+if [ "$repo" = ferro/cap ] || [ "$repo" = ferro/capo ]; then  # (capo: the owner's pull request) a Rework that changes nothing but the head, and asks the reviewer again
+  git commit -q --allow-empty -m again && git push -q origin HEAD:feat \
+    && curl -sf -H "$h" -H 'Content-Type: application/json' $GITEA_CLI_HOST/api/v1/repos/$repo/pulls/2/requested_reviewers -d '{"reviewers":["rev"]}' >/dev/null && echo reworked
+  exit 0
+fi
+if [ "$repo" = ferro/quiet ]; then  # only comments on its own issue, which stays open
+  curl -sf -H "$h" -H 'Content-Type: application/json' $GITEA_CLI_HOST/api/v1/repos/$repo/issues/1/comments -d '{"body":"looked at it"}' >/dev/null
+  exit 0
+fi
+if [ "$repo" = ferro/gtr ]; then  # `gt` as the Agent on the Run's loopback, then the same search of the home that must not find the token; closes its issue last
+  echo "path=$(command -v gt)"
+  echo "login=$(gt api user --jq .login)"
+  echo "issues=$(gt issue list --repo $repo --json number)"
+  echo "html-url=$(gt api repos/$repo --jq .html_url)"  # the root URL, as Gitea hands it out
+  echo "clone-url=$(gt repo view $repo --json clone_url --jq .clone_url)"
+  git clone -q "$(gt repo view $repo --json clone_url --jq .clone_url)" /tmp/c && echo "cloned=$(git -C /tmp/c rev-parse --abbrev-ref HEAD)"  # git reaches the root URL on the loopback (insteadOf)
+  echo "gt-clone=$(gt repo clone $repo /tmp/g 2>&1 | grep -c 'does not match the selected instance')"  # documented: gt itself cannot
+  echo "token-files=$(printf %s "$GITEA_TOKEN" | grep -rlaF -f - $HOME | wc -l) control-files=$(printf %s "$(git config user.name)" | grep -rlaF -f - $HOME | wc -l)"
+  gt issue close 1 --repo $repo >/dev/null && echo gt-done
+  exit 0
+fi
+echo hello > fake.txt && git checkout -q -b fake-work && git add fake.txt && git commit -qm fake && git push -q origin fake-work
+# The generic Run's item is the `sweep` check's ferro/r2#2, whatever repo this Run is on: the other checks count on it staying open.
+api=$GITEA_CLI_HOST/api/v1/repos/ferro/r2/issues/2
+curl -sf -H "$h" -H 'Content-Type: application/json' $api/comments -d '{"body":"fake pi was here"}'
+curl -sf -H "$h" -H 'Content-Type: application/json' -X PATCH $api -d '{"state":"closed"}'
