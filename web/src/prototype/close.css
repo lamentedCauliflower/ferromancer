@@ -1,0 +1,72 @@
+@import url("https://fonts.googleapis.com/css2?family=Sorts+Mill+Goudy:ital@0;1&display=swap");
+/* PROTOTYPE, throw away. Variant E: cold colours only. Slate-blue paper, navy ink, and ballpoint blue for the Operator's own marks,
+   which circle what needs them. One old-style serif, very large for the one step in view, small for everything else. */
+.pe {
+  --paper: #d9e0e6;
+  --ink: #111d33;
+  --dim: #6b7a8b;
+  --pen: #1d3fc9;
+  min-height: 100vh;
+  background: var(--paper);
+  color: var(--ink);
+  font: 17px/1.4 "Sorts Mill Goudy", Georgia, serif;
+  display: flex;
+  flex-direction: column;
+}
+.pe * { font-family: inherit; }
+.pe a { color: inherit; text-decoration: none; border-bottom: 1px solid rgba(17, 29, 51, .25); }
+.pe a:hover { color: var(--pen); border-color: var(--pen); }
+.pe p { color: inherit; }
+.pe button { all: unset; cursor: pointer; font-style: italic; color: var(--pen); margin: 0 .5em; }
+.pe button:hover { text-decoration: underline; }
+.pe button:disabled { opacity: .4; }
+.pe .s-failed, .pe .s-timed_out, .pe .s-interrupted { font-style: italic; color: #7a2a3a; }
+
+.pe-index { position: absolute; top: 18px; left: 5vw; right: 5vw; z-index: 3; font-size: 15px; }
+.pe-index > button { font-style: normal; color: var(--ink); margin: 0; letter-spacing: .08em; }
+.pe-lists { background: var(--paper); max-width: 760px; padding: 6px 0 12px; border-bottom: 1px solid rgba(17, 29, 51, .2); }
+.pe-lists p { margin: 6px 0; }
+.pe-lists b { font-weight: normal; font-style: italic; color: var(--dim); margin-right: .4em; }
+
+/* The stage: one step, close. */
+.pe-stage { flex: 1; display: flex; flex-direction: column; justify-content: center; padding: 90px 8vw 190px; max-width: 1300px; }
+.pe-head { color: var(--dim); font-size: 15px; margin: 0 0 18px; }
+.pe-head a { color: var(--ink); }
+.pe-ghosts p { margin: 0 0 4px; color: var(--dim); font-size: 19px; opacity: .55; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 60vw; }
+.pe-ghosts p:last-child { opacity: .8; font-size: 22px; }
+.pe-close { margin-top: 18px; }
+.pe-kind { font-style: italic; color: var(--dim); margin: 0 0 4px; font-size: 16px; }
+.pe-line { margin: 0; line-height: 1.04; letter-spacing: -.01em; word-break: break-word; max-width: 18em; white-space: pre-wrap; }
+.pe-line.big { font-size: clamp(44px, 7.2vw, 118px); }
+.pe-line.mid { font-size: clamp(32px, 4.8vw, 76px); }
+.pe-line.small { font-size: clamp(24px, 3.1vw, 48px); line-height: 1.12; max-width: 26em; }
+.pe-line.tiny { font-size: clamp(19px, 2.1vw, 30px); line-height: 1.2; max-width: 36em; }
+.pe-line.cmd { font-style: italic; }
+.pe-line.err { color: #7a2a3a; }
+.pe-result { font: 14px/1.45 ui-monospace, monospace; color: var(--dim); margin: 16px 0 0; white-space: pre-wrap; max-width: 80ch; }
+.pe-opts { margin-top: 26px; font-size: 24px; }
+.pe-opts button { font-style: normal; margin: 0 1.1em 8px 0; border-bottom: 1px solid var(--pen); }
+.pe-opts button.quiet { color: var(--dim); border-color: transparent; font-style: italic; font-size: 17px; }
+.pe-small { max-width: 640px; font-size: 16px; margin-top: 40px; }
+.pe-small textarea { width: 100%; box-sizing: border-box; background: rgba(255, 255, 255, .35); color: var(--ink); border: 1px solid rgba(17, 29, 51, .25); padding: 8px; font: 13px/1.45 ui-monospace, monospace; }
+.pe-say { position: fixed; left: 8vw; right: 8vw; bottom: 128px; z-index: 2; }
+.pe-say input { width: min(900px, 100%); background: transparent; border: 0; border-bottom: 1px solid var(--ink); font-size: 24px; padding: 4px 0; color: var(--ink); outline: none; }
+.pe-say input::placeholder { color: var(--dim); font-style: italic; }
+
+/* Ballpoint: a loop that overshoots, an underline that wavers. */
+.pe-circ { position: relative; display: inline-block; }
+.pe-circ svg { position: absolute; left: -4%; top: -28%; width: 108%; height: 156%; overflow: visible; pointer-events: none; }
+.pe-circ path, .pe-under path { fill: none; stroke: var(--pen); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; opacity: .85; }
+.pe-dial { position: fixed; left: 0; right: 0; bottom: 0; padding: 14px 5vw 64px; display: flex; gap: 34px; align-items: baseline; flex-wrap: wrap; background: linear-gradient(transparent, var(--paper) 30%); font-size: 18px; }
+.pe-hint { color: var(--dim); font-size: 13px; font-style: italic; }
+.pe .pe-st { border: 0; position: relative; padding: 4px 6px; }
+.pe-st small { color: var(--dim); font-size: 13px; font-style: italic; }
+.pe-st.off { color: var(--pen); }
+.pe-under { position: absolute; left: 0; right: 0; bottom: -6px; width: 100%; height: 10px; overflow: visible; }
+
+@media (max-width: 700px) {
+  .pe-stage { padding: 80px 16px 190px; }
+  .pe-index { left: 16px; right: 16px; }
+  .pe-dial { padding: 10px 16px 64px; gap: 18px; }
+  .pe-say { left: 16px; right: 16px; bottom: 120px; }
+}

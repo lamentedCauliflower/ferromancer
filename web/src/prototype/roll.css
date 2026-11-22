@@ -1,0 +1,106 @@
+@import url("https://fonts.googleapis.com/css2?family=Martian+Mono:wdth,wght@75..112.5,100..800&display=swap");
+/* PROTOTYPE, throw away. Variant C: thermal paper coming out of the dark housing of the machine. Black print, and red, the second
+   colour of two-colour thermal paper, only for what needs the Operator. Faded print is a Run whose transcript was deleted. */
+.pr {
+  --ground: #1c1e1e;
+  --paper: #f3f4f1;
+  --ink: #141414;
+  --red: #c8141c;
+  --face: #d6d8d2;
+  --face-dim: #8b8e88;
+  --face-red: #ff5a52;
+  height: 100vh;
+  overflow: hidden;
+  background: var(--ground);
+  display: grid;
+  grid-template-columns: minmax(300px, 400px) 1fr;
+  gap: 6vw;
+  padding: 0 0 0 7vw;
+  font: 13px/1.4 "Martian Mono", ui-monospace, monospace;
+  font-stretch: 75%;
+}
+.pr * { font-family: inherit; font-stretch: inherit; }
+.pr a { color: inherit; }
+.pr-paper { position: relative; padding: 0 14px 130px 14px; margin-left: -14px; height: 100vh; overflow-y: auto; box-sizing: border-box; scrollbar-width: none; }
+.pr-roll-top { color: var(--face-dim); font-size: 10px; letter-spacing: .1em; padding: 26px 0 10px; }
+.pr-rcpt, .pr-stamp, .pr-skip, .pr-tear-body { background: var(--paper); padding: 10px 18px 0; box-shadow: 4px 0 0 rgba(0,0,0,.25); }
+.pr-rcpt { color: rgba(20, 20, 20, var(--ink-d, 1)); }
+.pr-rcpt.faded { color: #7e7f7a; }
+.pr-rcpt.faded .pr-no, .pr-rcpt.faded b { font-weight: 500; }
+.pr-head { display: block; text-decoration: none; }
+.pr-head:hover .pr-no { background: var(--ink); color: var(--paper); }
+.pr-line { display: flex; justify-content: space-between; gap: 12px; }
+.pr-line span:last-child { text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pr-no { font-size: 15px; font-weight: 800; }
+.pr-red { color: var(--red); }
+.pr-dots { height: 14px; background: radial-gradient(circle, currentColor 0.8px, transparent 1.2px) 0 50% / 8px 8px repeat-x; opacity: .45; }
+.pr-rcpt.printing { position: relative; }
+.pr-rcpt.printing::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--ink); animation: pr-head 1.4s linear infinite; transform-origin: left; }
+@keyframes pr-head { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+.pr-tail, .pr-body { border-top: 1px dashed currentColor; margin-top: 6px; padding-top: 6px; }
+.pr-it { display: block; margin: 0 0 4px; word-break: break-word; }
+.pr-it.msg.user { opacity: .7; }
+.pr-it.op { font-weight: 700; margin: 10px 0; }
+.pr-it.red { color: var(--red); font-weight: 700; }
+.pr-it > :first-child { margin-top: 0; }
+.pr-it p { margin: 0 0 4px; }
+.pr-it.call summary { cursor: pointer; list-style: none; }
+.pr-it.call.err summary { color: var(--red); font-weight: 700; }
+.pr-it.call pre { margin: 2px 0 6px 2ch; white-space: pre-wrap; font: inherit; font-size: 11px; opacity: .8; }
+.pr-rcpt.open { box-shadow: 4px 0 0 rgba(0,0,0,.25), -14px 0 0 var(--ink); }
+.pr-btn { all: unset; cursor: pointer; border: 1.5px solid currentColor; padding: 3px 8px; margin: 6px 6px 4px 0; font-weight: 700; font-size: 12px; }
+.pr-btn:hover { background: var(--ink); color: var(--paper); }
+.pr-btn.red { color: var(--red); }
+.pr-btn.red:hover { background: var(--red); color: var(--paper); }
+.pr-stamp { color: var(--red); font-weight: 800; font-size: 14px; line-height: 1.3; padding-bottom: 10px; border-top: 2px solid var(--red); border-bottom: 2px solid var(--red); text-transform: uppercase; }
+.pr-skip { color: #8a8b86; text-align: center; padding-bottom: 8px; }
+.pr-rcpt.chat { padding-bottom: 14px; }
+
+/* The cut at UTC midnight: the day's subtotal, the paper's torn edge, a gap of housing, the next day's edge. */
+.pr-tear { margin: 0; }
+.pr-tear-body { font-weight: 700; padding-bottom: 8px; }
+.pr-tear-body .pr-line span:first-child { font-weight: 500; }
+.pr-tear-body .pr-line:first-child span:first-child { font-weight: 800; }
+.pr-tear-edge { height: 9px; background: conic-gradient(from -45deg at bottom, var(--paper) 90deg, #0000 0) 0 0 / 12px 100% repeat-x; margin-bottom: 26px; }
+.pr-tear-edge.down { background: conic-gradient(from 135deg at top, var(--paper) 90deg, #0000 0) 3px 0 / 12px 100% repeat-x; margin-bottom: 0; }
+
+/* The face of the machine. */
+.pr-face { height: 100vh; overflow-y: auto; box-sizing: border-box; padding: 26px 7vw 120px 0; color: var(--face); }
+.pr-nav { display: flex; gap: 18px; font-size: 11px; letter-spacing: .14em; }
+.pr-nav a { text-decoration: none; color: var(--face-dim); }
+.pr-nav a:hover { color: var(--face); }
+.pr-nav button { all: unset; cursor: pointer; margin-left: auto; color: var(--face-dim); }
+.pr-total { font-size: clamp(72px, 11vw, 190px); font-weight: 200; line-height: .9; letter-spacing: -.04em; margin: 4vh 0 3vh; font-stretch: 75%; }
+.pr-total small { display: block; font-size: 12px; letter-spacing: .14em; font-weight: 500; color: var(--face-dim); margin-bottom: 8px; }
+.pr-agents { display: grid; gap: 2px; max-width: 560px; }
+.pr-ag { display: grid; grid-template-columns: 7ch 18ch 9ch 1fr; gap: 10px; text-decoration: none; padding: 3px 6px; }
+.pr-ag:hover, .pr-ag.on { background: var(--face); color: var(--ground); }
+.pr-ag.red { color: var(--face-red); }
+.pr-ag span:nth-child(3) { text-align: right; }
+.pr-red-face { color: var(--face-red); max-width: 560px; }
+.pr-agent { max-width: 560px; margin-top: 4vh; border-top: 1px solid #3a3d3c; padding-top: 14px; }
+.pr-agent h2 { font-size: 40px; font-weight: 700; margin: 0; }
+.pr-agent h3 { font-size: 11px; letter-spacing: .14em; font-weight: 600; color: var(--face-dim); margin: 22px 0 6px; }
+.pr-dim { color: var(--face-dim); }
+.pr-fbtn { all: unset; color: var(--face); cursor: pointer; border: 1px solid var(--face); padding: 4px 10px; margin: 4px 6px 4px 0; }
+.pr-fbtn:hover { background: var(--face); color: var(--ground); }
+.pr-fbtn:disabled { opacity: .35; }
+.pr-face textarea { width: 100%; box-sizing: border-box; background: #121414; color: var(--face); border: 1px solid #3a3d3c; padding: 8px; font-size: 12px; }
+.pr-conv { display: grid; grid-template-columns: 6ch 1fr; gap: 10px; text-decoration: none; padding: 3px 6px; }
+.pr-conv:hover, .pr-conv.on { background: var(--face); color: var(--ground); }
+
+/* The slot the paper comes out of, across the whole machine. */
+.pr-slot { position: fixed; left: 0; right: 0; bottom: 0; height: 64px; background: linear-gradient(#0c0d0d, #161818); border-top: 1px solid #2c2f2e; z-index: 10; display: flex; align-items: center; padding: 0 7vw; }
+.pr-slit { position: absolute; top: 9px; left: 7vw; width: min(400px, 86vw); height: 4px; background: #000; box-shadow: 0 1px 0 #3b3e3d, inset 0 1px 2px #000; }
+.pr-status { color: var(--face-dim); font-size: 11px; letter-spacing: .1em; margin: 14px 0 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 50vw; }
+.pr-say { display: flex; gap: 10px; align-items: center; color: var(--face); margin-top: 12px; width: min(560px, 60vw); }
+.pr-say input { flex: 1; background: transparent; border: 0; border-bottom: 1px solid var(--face-dim); color: var(--face); font-size: 14px; padding: 4px 0; outline: none; }
+
+@media (max-width: 760px) {
+  .pr { grid-template-columns: 1fr; padding: 0 16px; gap: 0; height: auto; overflow: visible; }
+  .pr-paper { height: auto; overflow: visible; }
+  .pr-face { position: static; height: auto; padding: 20px 0; order: -1; }
+  .pr-total { font-size: 64px; }
+  .pr-slot { padding: 0 16px; }
+  .pr-status { max-width: 60vw; }
+}

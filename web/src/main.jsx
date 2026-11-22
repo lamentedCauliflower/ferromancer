@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Theme } from "@astryxdesign/core/theme";
 import { Heading } from "@astryxdesign/core/Heading";
@@ -23,18 +23,33 @@ import { VStack } from "@astryxdesign/core/VStack";
 import { neutralTheme } from "@astryxdesign/theme-neutral/built";
 import "./main.css";
 
+// PROTOTYPE (web redesign, `npm run prototype`): a mock backend and six variants behind ?variant=, never in a normal build.
+const PROTOTYPE = import.meta.env.MODE === "prototype";
+if (PROTOTYPE) await import("./prototype/mock.js");
+const Proto = PROTOTYPE && {
+  A: lazy(() => import("./prototype/VariantLine.jsx")),
+  B: lazy(() => import("./prototype/VariantFolds.jsx")),
+  C: lazy(() => import("./prototype/VariantRoll.jsx")),
+  D: lazy(() => import("./prototype/VariantField.jsx")),
+  E: lazy(() => import("./prototype/VariantClose.jsx")),
+  F: lazy(() => import("./prototype/VariantLineField.jsx")),
+  Switcher: lazy(() => import("./prototype/Switcher.jsx").then((m) => ({ default: m.Switcher }))),
+};
+
 // Few routes, so no router: the server returns this page for every client path.
 function useRoute() {
-  const [path, setPath] = useState(location.pathname);
+  const [path, setPath] = useState(location.pathname + location.search);
   useEffect(() => {
-    const on = () => setPath(location.pathname);
+    const on = () => setPath(location.pathname + location.search);
     addEventListener("popstate", on);
     return () => removeEventListener("popstate", on);
   }, []);
-  return path;
+  return path.split("?")[0];
 }
 
 const navigate = (to) => {
+  const v = PROTOTYPE && new URLSearchParams(location.search).get("variant"); // PROTOTYPE: keep the variant across links
+  if (v) { const u = new URL(to, location.origin); u.searchParams.set("variant", v); to = u.pathname + u.search; }
   history.pushState(null, "", to);
   dispatchEvent(new PopStateEvent("popstate"));
 };
@@ -542,6 +557,15 @@ function App() {
   const agent = path.match(/^\/agents\/([^/]+)\/?$/);
   const chat = path.match(/^\/chat\/(\d+)\/?$/);
   const signOut = () => fetch("/auth/logout", { method: "POST" }).then((r) => r.ok && setOut(true));
+  const variant = PROTOTYPE && (new URLSearchParams(location.search).get("variant") ?? "A");
+  if (PROTOTYPE && variant !== "current") {
+    const V = Proto[variant] ?? Proto.A;
+    return (
+      <Theme theme={neutralTheme}>
+        <Suspense fallback={null}><V path={path} key={variant} /><Proto.Switcher current={variant} /></Suspense>
+      </Theme>
+    );
+  }
   return (
     <Theme theme={neutralTheme}>
       {out ? (
@@ -555,6 +579,7 @@ function App() {
           {run ? <RunDetail id={run[1]} /> : chat ? <Conversation key={chat[1]} id={chat[1]} /> : /^\/chat\/?$/.test(path) ? <ChatStart /> : agent ? <AgentDetail name={decodeURIComponent(agent[1])} /> : /^\/agents\/?$/.test(path) ? <AgentList /> : <RunList />}
         </>
       )}
+      {PROTOTYPE && <Suspense fallback={null}><Proto.Switcher current="current" /></Suspense>}
     </Theme>
   );
 }

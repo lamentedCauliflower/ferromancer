@@ -1,0 +1,87 @@
+/* PROTOTYPE, throw away. Variant A: black on white, the serial console's font at poster size, and one accent:
+   Gitea's green, for what needs the Operator, since most of it is answered in Gitea. */
+.pl {
+  --ink: #111;
+  --mute: #6b6b6b;
+  --rule: #111;
+  --hot: #4c7a1a;
+  --hot-fill: #609926;
+  --ground: #fff;
+  min-height: 100vh;
+  background: var(--ground);
+  color: var(--ink);
+  font: 15px/1.5 ui-monospace, "SFMono-Regular", "DejaVu Sans Mono", Menlo, monospace;
+  padding-bottom: 120px;
+}
+.pl * { font-family: inherit; }
+.pl a { color: inherit; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+.pl a:hover { background: var(--ink); color: var(--ground); text-decoration: none; }
+.pl kbd { font: inherit; border: 1px solid currentColor; padding: 0 .3em; }
+.pl-top { display: flex; justify-content: space-between; padding: 14px 6vw; font-size: 13px; color: var(--mute); }
+.pl-top a { text-decoration: none; letter-spacing: .3em; }
+.pl-act { all: unset; cursor: pointer; font: inherit; font-size: .8em; border: 1px solid currentColor; padding: 1px 8px; margin: 0 4px 0 0; vertical-align: .15em; }
+.pl-act:hover { background: var(--ink); color: var(--ground); }
+.pl-act:disabled { opacity: .35; cursor: default; }
+.pl .pl-act.hot { background: var(--hot-fill); border-color: var(--hot-fill); color: #fff; }
+
+/* The line: one rule from edge to edge, the address written on it. */
+.pl-linewrap { position: relative; margin-top: 18vh; }
+.pl-line { display: flex; align-items: baseline; gap: .4em; padding: 0 6vw; border-bottom: 3px solid var(--rule); font-size: clamp(28px, 5.4vw, 72px); line-height: 1.25; }
+.pl-prompt { color: var(--mute); white-space: nowrap; }
+.pl-line input { all: unset; flex: 1; min-width: 0; font: inherit; caret-color: var(--hot-fill); }
+.pl-line input::placeholder { color: #c4c4c4; }
+.pl-hint { padding: 6px 6vw 0; font-size: 12px; color: var(--mute); }
+.pl-suggest { list-style: none; margin: 0; padding: 0; position: absolute; left: 0; right: 0; top: 100%; background: var(--ground); z-index: 5; border-bottom: 1px solid var(--rule); }
+.pl-suggest li { padding: 10px 6vw; font-size: clamp(16px, 2vw, 24px); cursor: pointer; }
+.pl-suggest li.on { background: var(--ink); color: var(--ground); }
+.pl-suggest li.none { color: var(--mute); cursor: default; }
+
+.pl-main { padding: 36px 6vw 0; max-width: 1200px; }
+.pl-now p, .pl-big { font-size: clamp(19px, 2.3vw, 30px); line-height: 1.35; margin: 0 0 .5em; max-width: 36em; }
+.pl-needs { margin-top: 1.2em; }
+.pl .hot { color: var(--hot); }
+.pl-needs .hot::before, .pl-big.hot::before { content: "→ "; }
+.pl-h2 { font-size: 13px; font-weight: normal; letter-spacing: .2em; text-transform: uppercase; color: var(--mute); margin: 48px 0 8px; border-top: 1px solid #ddd; padding-top: 10px; }
+.pl-h2 small { letter-spacing: 0; text-transform: none; margin-left: 1em; }
+.pl-facts { color: var(--mute); font-size: 13px; }
+
+/* The log: one Run per line, its state carried by weight, not colour. */
+.pl-log { display: grid; }
+.pl .pl-row { display: grid; grid-template-columns: 5ch 6ch 7ch 7ch 15ch 12ch 1fr; gap: 1ch; text-decoration: none; padding: 2px 0; white-space: nowrap; }
+.pl .pl-row.agent { grid-template-columns: 8ch 19ch 13ch 11ch 1fr; }
+.pl .pl-row.conv { grid-template-columns: 5ch 7ch 1fr 12ch; }
+.pl .pl-row span { overflow: hidden; text-overflow: ellipsis; }
+.pl-row.s-failed .st, .pl-row.s-timed_out .st, .pl-row.s-interrupted .st { font-weight: 700; }
+.pl-row.s-cancelled .st { text-decoration: line-through; }
+.pl-row.s-running .st, .pl-row.s-starting .st { background: var(--ink); color: var(--ground); padding: 0 .4ch; }
+.pl-row.s-succeeded { color: var(--mute); }
+.pl-dl { display: grid; grid-template-columns: 14ch 1fr; margin: 24px 0 0; }
+.pl-dl dt { color: var(--mute); }
+.pl-dl dd { margin: 0; }
+
+.pl-steps { margin-top: 28px; border-left: 1px solid #ddd; }
+.pl-msg { display: grid; grid-template-columns: 9ch 1fr; padding: 8px 0 8px 2ch; }
+.pl-msg.user { color: var(--mute); }
+.pl .who { color: var(--mute); font-size: 12px; padding-top: .2em; }
+.pl-msg > div > :first-child { margin-top: 0; }
+.pl-call button { all: unset; cursor: pointer; display: grid; grid-template-columns: 9ch 1fr; width: calc(100% - 2ch); padding: 1px 0 1px 2ch; white-space: pre-wrap; word-break: break-all; }
+.pl-call button:hover { background: #f0f0f0; }
+.pl-call.busy button { font-style: italic; }
+.pl-call.err button { font-weight: 700; }
+.pl-call.err button::after { content: "  exit ≠ 0"; color: var(--mute); font-weight: normal; }
+.pl-call pre { margin: 2px 0 8px 11ch; padding: 6px 1ch; background: #f4f4f4; white-space: pre-wrap; font: inherit; font-size: 13px; }
+.pl-steps.chat { border-left: 0; }
+.pl-steps.chat .pl-msg.user { color: var(--ink); font-weight: 700; }
+
+.pl-ask { border: 3px solid var(--hot-fill); padding: 16px 20px; margin-bottom: 18px; max-width: 760px; }
+.pl-ask p { font-size: clamp(19px, 2.3vw, 28px); margin: 0 0 14px; color: var(--hot); }
+.pl-ask .pl-act { font-size: 14px; padding: 4px 12px; margin-bottom: 6px; }
+.pl-ask input { font: inherit; border: 0; border-bottom: 1px solid var(--ink); margin-right: 8px; }
+.pl-memory { width: 100%; box-sizing: border-box; font: inherit; border: 1px solid var(--ink); padding: 10px; background: #fff; color: var(--ink); }
+
+@media (max-width: 640px) {
+  .pl .pl-row { grid-template-columns: 5ch 6ch 1fr 10ch; }
+  .pl .pl-row span:nth-child(4), .pl .pl-row span:nth-child(5), .pl .pl-row span:nth-child(7) { display: none; }
+  .pl-linewrap { margin-top: 8vh; }
+}
+.pl-msg.memory { color: var(--hot); }
