@@ -2,6 +2,12 @@
 # issue it waits; the closed blocker is still in Gitea's dependency list and must not matter. Also its claims, parking, unreadable repos,
 # multiple assignees and the no-progress rule. The review flow is in the `review` and `rework-cap` checks.
 up()
+# The real JWT signing key path, the one check that still takes it (ticket 121; the others get a fixed key): the guest's preStart made it
+# before Gitea looked, so a hard stop leaves no key or a whole one (ticket 109) rather than the zero-length file Gitea's own write leaves.
+# Gitea refuses to start on a key it cannot parse, so its being up says this one loads.
+key = "/state/gitea/data/jwt/private.pem"
+ferro.succeed(f"head -c 27 {key} | grep -qx -- '-----BEGIN PRIVATE KEY-----'")
+ferro.succeed(f"test $(wc -c < {key}) -gt 3000")  # a 4096-bit PKCS#8 key is ~3.2 kB (Gitea's own, unreached, makes a 2048-bit one)
 unhealthy_ghoul()
 
 ferro.succeed(boss("/orgs/ferro/repos", '{"name":"r2","auto_init":true,"default_branch":"main"}', "POST") + " | grep -q 201")

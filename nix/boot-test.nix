@@ -98,6 +98,13 @@ let
     curl -sf -H "$h" -H 'Content-Type: application/json' -X PATCH $api -d '{"state":"closed"}'
   '';
   py = "${pkgs.python3}/bin/python3";
+  # A fixed OAuth2 JWT signing key for the check nodes (ticket 121): the guest's preStart finds a whole key and skips its 4096-bit RSA
+  # generation, which every fresh VM paid 1.2 s for. Not a secret: the checks sign throwaway tokens in throwaway VMs, and `sweep` still runs
+  # the real generation path so ticket 109's fix stays tested.
+  testJwtKey = pkgs.runCommand "ferro-test-jwt-key" { nativeBuildInputs = [ pkgs.openssl ]; } ''
+    mkdir -p $out
+    openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:4096 -out $out/private.pem
+  '';
   # Every Run of the fake Pi plays this: who am I, was my home empty, can I read the other Run's home, what do I see on
   # the network, what do I leave in /tmp, /var/tmp, /dev/shm and SysV IPC, and what is there afterwards.
   # In the middle it waits while /run/hold exists (not /tmp: that is private to the Run), which is how the test keeps
@@ -187,11 +194,12 @@ let
     { bash = "while [ -e /run/hold ]; do sleep 1; done"; }
     { bash = "echo web=$(curl -s -m 3 http://127.0.0.1:8080/)"; }
   ] ]);
+  # `realJwtKey` keeps the guest's own 4096-bit key generation for that check (ticket 121); the others get a fixed test key.
   # `net` adds those two machines (and blocks the second from the Runs); `header` is Python that runs before the prelude;
   # `only` keeps just those Agents; `pi` is the fake Pi script; `timeout` is the Run timeout of the Agent `timer`, in seconds; `workspacesMiB` sizes the Workspaces volume;
   # `memoryMiB` is the node's RAM (the default is the test driver's); `nixStoreMiB` puts the store overlay on a disk of its own, as the microVM does;
   # `extra` is more NixOS config for the node.
-  mk = name: { net ? false, header ? (_: ""), only ? null, pi ? script net, timeout ? 20, workspacesMiB ? 1024, memoryMiB ? null, nixStoreMiB ? null, extra ? { } }: pkgs.testers.runNixOSTest {
+  mk = name: { net ? false, header ? (_: ""), only ? null, pi ? script net, timeout ? 20, workspacesMiB ? 1024, memoryMiB ? null, nixStoreMiB ? null, extra ? { }, realJwtKey ? false }: pkgs.testers.runNixOSTest {
     name = "ferro-${name}";
     nodes = lib.optionalAttrs net {
       outside = webNode "hello-internet";
@@ -213,6 +221,16 @@ let
           "f /run/host-secrets/websearch 0400 root root - sk-web"
         ];
         ferromancer.maxConcurrentRuns = 2;
+        # Ticket 121: a check's database goes away with its VM, so neither initdb nor Postgres's commits wait for the disk (a fresh VM's
+        # `gitea migrate` spent 1.5–7 s in per-commit fsyncs, the 7 s while the host's disk was busy). Every check ends with the driver's
+        # clean ACPI poweroff, which writes the page cache out, and no check kills a VM under a running database.
+        services.postgresql.initdbArgs = [ "--no-sync" ];
+        services.postgresql.settings.fsync = "off";
+        # The guest's preStart makes the JWT key only when it is missing or unusable; give it one before it looks (mkBefore runs before the
+        # guest's mkAfter) so only `realJwtKey` checks pay for the generation. A restart or reboot keeps whatever key is there.
+        systemd.services.gitea.preStart = lib.mkIf (!realJwtKey) (lib.mkBefore ''
+          [ -s data/jwt/private.pem ] || { install -d -m 0750 data/jwt; install -m 0600 ${testJwtKey}/private.pem data/jwt/private.pem; }
+        '');
         ferromancer.chatIdleSeconds = 30; # long enough for the chat sections to finish a turn and send the next message in time
         ferromancer.pi.command = [ "${pkgs.coreutils}/bin/env" "FAKE_PI_SCRIPT=${pi}" "${package}/bin/fake-pi" ];
         ferromancer.operator = { username = "op"; email = "op@example.com"; passwordFile = "/run/host-secrets/op"; };
@@ -278,7 +296,7 @@ in
     '';
   };
   # The sweep: claims, parking, a repo that cannot be read, multiple assignees and the no-progress rule.
-  sweep = mk "sweep" { };
+  sweep = mk "sweep" { realJwtKey = true; };
   # The webhook wake-up (ticket 31): a Run starts within seconds of an assignment or a review request and a new repo is protected at once, though the periodic sweep is minutes away;
   # a bad signature is refused, nginx does not publish the endpoint, and with the hook gone the periodic sweep still starts Runs.
   webhook = mk "webhook" {
