@@ -127,7 +127,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
 /// The main loop's full pass, in its order and written once, so the tests (`src/testgitea.rs`) drive what the loop drives:
 /// provisioning, the comments on the Runs a stop interrupted, the protection of every repo, then the sweep.
-/// Only provisioning failing is an error (the loop retries it in 5 s); the rest are logged, as they always were. `provisioned` makes
+/// Only the shared setup failing (Gitea down, the teams) is an error, which the loop retries in 5 s; the rest, the Config Mirror's
+/// regeneration included, are logged, as they always were. `provisioned` makes
 /// every pass after the first retry just the unhealthy Agents; `interrupted` is emptied as its comments go out.
 pub async fn full_pass(
     cfg: &provision::Config,

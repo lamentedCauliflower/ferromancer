@@ -160,6 +160,11 @@ impl Ferro {
     /// A Ferro whose Agents are `agents` (the JSON of `Config::agents`) and whose fake Pi plays `script` (as `FAKE_PI_SCRIPT` does: an array of
     /// actions per Run). A Run of the shared Task Run steps is `[[{"bash": "sh <nix/boot-test/task-run.sh> ..."}]]`; `$HOME/../hold` holds it.
     pub async fn start(agents: Value, script: Value) -> Ferro {
+        Ferro::start_mirror(agents, script, json!({})).await
+    }
+
+    /// A Ferro whose Config Mirror has `mirror` (path to text), as `nix/guest.nix` gives it.
+    pub async fn start_mirror(agents: Value, script: Value, mirror: Value) -> Ferro {
         let (db, pg) = crate::testdb::migrated().await;
         // Gitea's own database on the same throwaway server: one for the backend, one for Gitea, as the guest has them.
         sqlx::query("create database gitea").execute(&db).await.expect("create the gitea database");
@@ -178,7 +183,7 @@ impl Ferro {
             // The fake Pi, with its script in the environment (nix/guest.nix puts it in the command the same way).
             "piCommand": ["env", format!("FAKE_PI_SCRIPT={}", dir.join("script.json").display()), fake_pi()],
             "modelsFile": dir.join("models.json").display().to_string(),
-            "mirror": {},
+            "mirror": mirror,
             "giteaApi": gitea.api,
             "giteaTokenFile": gitea.token_file,
             // Production's `sudo -n ferro-run`; the tests' script runs a Run's command as this user, with no sudo and no systemd.
@@ -200,6 +205,12 @@ impl Ferro {
         crate::full_pass(&self.cfg, &self.db, &self.supervisor, &mut self.provisioned, &mut self.interrupted).await.expect("the full pass");
     }
 
+    /// A restart's first pass: every Agent provisioned again, and the Config Mirror regenerated, as a new process does.
+    pub async fn restart(&mut self) {
+        self.provisioned = false;
+        self.pass().await;
+    }
+
     /// A Gitea API call as the Operator, the way a test sets Gitea's state up; returns the body.
     pub async fn api(&self, method: Method, path: &str, body: Option<Value>) -> Value {
         let g = provision::gitea(&self.cfg).unwrap();
@@ -217,6 +228,12 @@ impl Ferro {
     /// One number out of the database, for the tests' assertions.
     pub async fn count(&self, sql: &str) -> i64 {
         sqlx::query_scalar(sql).fetch_one(&self.db).await.unwrap_or_else(|e| panic!("{sql}: {e}"))
+    }
+
+    /// Gitea's own database, which the backend's pool cannot see (the same throwaway server, another database).
+    pub async fn gitea_db(&self) -> PgPool {
+        let options = sqlx::postgres::PgConnectOptions::new().socket(self._pg.dir()).username("postgres").database("gitea");
+        PgPool::connect_with(options).await.unwrap()
     }
 
     /// Polls `sql` (one number) every 20 ms until it is `want`; panics with both after `secs`.
@@ -300,5 +317,71 @@ mod tests {
         assert!(by_dev.iter().any(|c| c.contains("fake pi was here")), "{by_dev:?}");
         assert_eq!(by_dev.len(), 2, "it commented itself (ticket 29): no comment of Ferromancer's: {by_dev:?}");
         eprintln!("the sweep scenario took {:?}", started.elapsed());
+    }
+
+    /// The state an interrupted `contents` commit leaves (ticket 127: reproduced on this harness, see the ticket's notes): the push had put
+    /// the commit on the branch, but the post-receive hook that syncs Gitea's own record of the repo was killed with it. So Gitea still reads
+    /// the repo as empty: the branch's tree lists the file, `raw` answers 404 (an empty repo's), and `mirror`'s `error_for_status` on that read
+    /// failed every provisioning. A later pass must converge from it, and the repo's protection must still hold.
+    #[tokio::test]
+    async fn a_half_committed_config_mirror_is_repaired() {
+        let text = "the Config Mirror, regenerated from Nix\n";
+        let mut ferro = Ferro::start_mirror(json!({}), json!([]), json!({ "AGENTS.md": text })).await;
+        let gitea = ferro.gitea_db().await;
+        let repo = "(select id from repository where name = 'config')";
+        sqlx::query(&format!("delete from branch where repo_id = {repo}")).execute(&gitea).await.unwrap();
+        sqlx::query(&format!("update repository set is_empty = true where id = {repo}")).execute(&gitea).await.unwrap();
+        // The tree lists the file; the raw read 404s; Gitea still says the repo is empty.
+        ferro.api(Method::GET, "/repos/ferro/config/git/trees/main?recursive=true", None).await;
+        let empty = ferro.api(Method::GET, "/repos/ferro/config", None).await;
+        assert_eq!(empty["empty"], true);
+        let raw = provision::gitea(&ferro.cfg).unwrap().as_operator(Method::GET, "/repos/ferro/config/raw/AGENTS.md?ref=main").send().await.unwrap();
+        assert_eq!(raw.status(), 404, "an empty repo's raw read");
+
+        // On today's code the provisioning fails here, forever. A later pass converges: the push repairs Gitea's record as it commits.
+        ferro.pass().await;
+        let served = provision::gitea(&ferro.cfg).unwrap().as_operator(Method::GET, "/repos/ferro/config/raw/AGENTS.md?ref=main").send().await.unwrap();
+        assert_eq!(served.status(), 200, "the mirror converges");
+        assert_eq!(served.text().await.unwrap(), text);
+        let empty = ferro.api(Method::GET, "/repos/ferro/config", None).await;
+        assert_eq!(empty["empty"], false, "Gitea's record of the repo is repaired");
+        // The protection still holds: the `**` rule, the Operator alone pushing.
+        let rules = ferro.api(Method::GET, "/repos/ferro/config/branch_protections", None).await;
+        let all = rules.as_array().unwrap();
+        assert_eq!(all.len(), 1, "{rules}");
+        assert_eq!(all[0]["rule_name"], "**");
+        assert_eq!(all[0]["enable_push_whitelist"], true);
+        assert_eq!(all[0]["push_whitelist_usernames"], json!(["op"]));
+    }
+
+    /// A Config Mirror that keeps failing (here an archived `config` repo, which Gitea refuses a commit to) must not hold the sweep: the main
+    /// loop's full pass goes on and an assigned issue still gets its Run, and the mirror is tried again at a later pass (ticket 127).
+    #[tokio::test]
+    async fn a_failing_config_mirror_never_stops_the_sweep() {
+        let task_run = format!("sh {} {} {}", repo_file("nix/boot-test/task-run.sh"), repo_file("nix/skills/code-review/SKILL.md"), repo_file("nix/skills/implement/SKILL.md"));
+        let script = json!([[{ "bash": "while [ -e $HOME/../hold ]; do sleep 0.05; done" }, { "bash": task_run }]]);
+        let mut ferro = Ferro::start_mirror(json!({ "dev": { "role": "implementer", "description": "builds", "model": "anthropic/m", "runTimeout": 60 } }), script, json!({ "AGENTS.md": "regenerated from Nix\n" })).await;
+        // Tampered behind Ferromancer's back, and then closed to commits: every mirror pass has a file to write and is refused.
+        let sha = ferro.api(Method::GET, "/repos/ferro/config/contents/AGENTS.md?ref=main", None).await["sha"].clone();
+        ferro.api(Method::DELETE, "/repos/ferro/config/contents/AGENTS.md", Some(json!({ "branch": "main", "message": "gone", "sha": sha }))).await;
+        ferro.api(Method::PATCH, "/repos/ferro/config", Some(json!({ "archived": true }))).await;
+        ferro.api(Method::POST, "/orgs/ferro/repos", Some(json!({ "name": "r2", "auto_init": true, "default_branch": "main" }))).await;
+        ferro.api(Method::POST, "/repos/ferro/r2/issues", Some(json!({ "title": "build it" }))).await;
+        ferro.api(Method::PATCH, "/repos/ferro/r2/issues/1", Some(json!({ "assignees": ["dev"] }))).await;
+        std::fs::write(ferro.dir.join("hold"), "").unwrap();
+
+        let runs = "select count(*) from runs where repo = 'ferro/r2' and issue = 1";
+        ferro.restart().await; // a restart, as an Operator's `systemctl restart`: must be logged, not returned, so the sweep below is reached
+        ferro.wait(&format!("{runs} and state = 'running'"), 1, 20).await;
+        let gone = provision::gitea(&ferro.cfg).unwrap().as_operator(Method::GET, "/repos/ferro/config/raw/AGENTS.md?ref=main").send().await.unwrap();
+        assert_eq!(gone.status(), 404, "the mirror is still broken: it failed, it was not skipped");
+        // Opened to commits again, the next pass's mirror recreates the file: the failure was retried at a later pass, not just logged once.
+        ferro.api(Method::PATCH, "/repos/ferro/config", Some(json!({ "archived": false }))).await;
+        ferro.pass().await;
+        let served = provision::gitea(&ferro.cfg).unwrap().as_operator(Method::GET, "/repos/ferro/config/raw/AGENTS.md?ref=main").send().await.unwrap();
+        assert_eq!(served.status(), 200, "a later pass retried the mirror");
+        assert_eq!(ferro.count(runs).await, 1, "and the Run got no second one");
+        std::fs::remove_file(ferro.dir.join("hold")).unwrap();
+        ferro.wait(&format!("{runs} and state = 'succeeded'"), 1, 30).await;
     }
 }

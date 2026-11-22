@@ -277,9 +277,6 @@ fn differs(current: &Value, wanted: &Value) -> bool {
 /// `retry_only` skips the healthy Agents: after the first full pass, only an unhealthy one needs another go.
 pub async fn run(cfg: &Config, pool: &PgPool, retry_only: bool) -> Result<()> {
     let unhealthy: Vec<String> = sqlx::query_scalar("select agent from agents_state where not healthy").fetch_all(pool).await?;
-    if retry_only && unhealthy.is_empty() {
-        return Ok(());
-    }
     let gitea = gitea(cfg)?;
     let teams = ensure_teams(&gitea, &cfg.org).await?;
     if !retry_only {
@@ -298,7 +295,13 @@ pub async fn run(cfg: &Config, pool: &PgPool, retry_only: bool) -> Result<()> {
         sqlx::query("insert into agents_state (agent, healthy, reason) values ($1, $2, $3) on conflict (agent) do update set healthy = excluded.healthy, reason = excluded.reason")
             .bind(name).bind(failure.is_none()).bind(failure).execute(pool).await?;
     }
-    if retry_only { Ok(()) } else { mirror(&gitea, cfg).await }
+    // The Config Mirror is regenerated on every pass (after the Agents exist, which its protection names), and its failure is logged rather
+    // than returned: a mirror that cannot converge (an interrupted commit left it half-done, ticket 127) must not hold the sweep that comes
+    // next, so the next pass tries again.
+    if let Err(e) = mirror(&gitea, cfg).await {
+        eprintln!("regenerating the Config Mirror failed, retrying at the next pass: {e}");
+    }
+    Ok(())
 }
 
 /// Deprovisions the Agents the config no longer declares: the account keeps its history (issues, comments and commits stay attributed to
@@ -367,8 +370,15 @@ async fn mirror(g: &Gitea, cfg: &Config) -> Result<()> {
     for (path, text) in &cfg.mirror {
         let op = match have.get(path) {
             None => "create",
-            Some(_) if g.as_operator(Method::GET, &format!("/repos/{repo}/raw/{path}?ref={branch}")).send().await?.error_for_status()?.text().await? == *text => continue,
-            Some(_) => "update",
+            Some(_) => {
+                // A read Gitea refuses is a write to do, not an error: an interrupted commit (ticket 127) leaves the branch holding the
+                // files while Gitea still reads the repo as empty, so `raw` answers 404; the commit this makes repairs that record too.
+                let raw = g.as_operator(Method::GET, &format!("/repos/{repo}/raw/{path}?ref={branch}")).send().await?;
+                if raw.status().is_success() && raw.text().await? == *text {
+                    continue;
+                }
+                "update"
+            }
         };
         files.push(json!({ "operation": op, "path": path, "content": B64.encode(text), "sha": have.get(path) }));
     }
