@@ -567,8 +567,15 @@ in
 
     services.nginx = {
       enable = true;
-      recommendedProxySettings = true;
+      # Not `recommendedProxySettings`: it sends `Host $host`, which drops the port, so on a forwarded port (host `port` not 80) Gitea sees a Host
+      # that never matches the browser's Origin and refuses every form POST as cross-origin. `$http_host` keeps it.
+      recommendedProxySettings = false;
       commonHttpConfig = ''
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $http_host;
         map $request_uri $gitea_path { default ""; ~^/gitea(?<p>/.*)$ $p; }
       '';
       clientMaxBodySize = "0"; # git pushes can be big
