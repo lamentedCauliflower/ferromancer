@@ -11,7 +11,7 @@
 
 Each "N sweeps go by" sleep becomes N calls of the pass, so nothing waits on the clock. The VM check's `paused()` (SIGSTOP of the backend, so no sweep sees a half-done change) is not needed when the test calls the pass itself. That also ends the `nopr` flake ticket 112 saw (a sweep in flight across the SIGSTOP). Found benchmarking the test loop (tickets 110–125).
 
-**Blocked by:** 122 (Sweep scenarios against a real Gitea, without a VM)
+**Blocked by:** 122 (Sweep scenarios against a real Gitea, without a VM), 126 (Harden the Gitea test harness)
 
 **Status:** ready-for-agent
 
@@ -27,3 +27,4 @@ Each "N sweeps go by" sleep becomes N calls of the pass, so nothing waits on the
 
 - `sweep.py`'s sections start at lines 1, 36, 54, 61, 79, 90, 115, 149 and 162 (the comment blocks).
 - The pass and the sweep are separate (ADR 0004, `docs/adr/0004-sweep-is-truth-webhook-is-wakeup.md`). Some of these sleeps prove that provisioning or protection changes nothing, so they need the full pass, not just `scheduler::sweep`.
+- `full_pass` returns only provisioning's error. `reading {repo} failed, skipping it this sweep` is an `eprintln` inside `scheduler::sweep` (`src/scheduler.rs`, the `Err(e) => eprintln!` in the snapshot loop). To assert which repos were skipped, have the sweep say so: return them, or record them where the test can read them. Never parse stderr. (Review of 110–122.)
