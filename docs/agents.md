@@ -1,0 +1,284 @@
+# Declare Agents in a Ferro
+
+An Agent is a named entry under `services.ferromancer.agents`: a Role, a model, a prompt and skills, from which Runs start. This guide
+covers how one is put together and what it can do. Install the Ferro first ([install.md](install.md)); a Ferro with no Agents is valid, so
+you can add them one at a time.
+
+[options.md](options.md) lists every option with its type, default and effect. This guide names an option for the reason that matters and
+leaves the value to the reference. The vocabulary (Agent, Role, Run, Config Mirror) is in [GLOSSARY.md](../GLOSSARY.md).
+
+The snippets of this guide are the files of [nix/examples/agents](../nix/examples/agents). Each file is a module that stands alone and
+declares the providers it uses; a flake check evaluates each one as a host and checks that this page quotes them verbatim. Merge them
+into your `ferro.nix`.
+
+## One Agent of each Role
+
+Every Agent states its `role`, `description` and `model`; the rest has defaults. The Agent's name is its Gitea account, so it is a valid Gitea
+username, unique ignoring case, and differs from the Operator's username and from `org`.
+
+```nix
+{
+  services.ferromancer = {
+    providers.anthropic.apiKeyFile = "/run/secrets/ferro-anthropic-key"; # a file under secretsDir; the key never enters this config
+
+    agents = {
+      boss = {
+        role = "owner"; # creates repositories and files PRDs
+        description = "Turns the Operator's ideas into PRDs and creates the repositories they need.";
+        model = "anthropic/claude-opus-5-5";
+        thinking = "high";
+        chat.enable = true; # the Operator talks the idea through with it
+        prompt = ''
+          Our products are small web services written in Rust. File each PRD as one issue, assigned to the planner.
+        '';
+      };
+
+      plan = {
+        role = "planner"; # plans and assigns; has no write access to code and cannot open pull requests
+        description = "Breaks a PRD into small tickets and assigns each to an implementer.";
+        model = "anthropic/claude-sonnet-5-5";
+        reportsTo = "boss"; # shown in the Config Mirror and the web interface; grants nothing
+      };
+
+      builder = {
+        role = "implementer"; # writes code and opens pull requests; cannot merge
+        description = "Implements Rust tickets test-first.";
+        model = "anthropic/claude-sonnet-5-5";
+        dailyCostCap = 25; # USD per UTC day
+        runTimeout = 3 * 60 * 60; # seconds
+        maxConcurrentRuns = 2; # two Runs of this Agent at once, whatever the global cap allows
+        prompt = ''
+          Run `cargo test` and `cargo clippy` before every push.
+        '';
+        reportsTo = "boss";
+      };
+
+      reviewer = {
+        role = "reviewer"; # reviews and merges; never pushes
+        description = "Reviews Rust pull requests against their ticket and merges them.";
+        model = "anthropic/claude-sonnet-5-5";
+        tools.exclude = [ "edit" "write" ]; # the code under review stays as the author left it
+        reportsTo = "boss";
+      };
+    };
+  };
+}
+```
+
+## Roles: what each can do in Gitea
+
+Gitea enforces the Role, not the prompt ([ADR 0002](adr/0002-roles-enforced-by-gitea.md)): a prompt that tells an Agent to merge its own work
+changes nothing, and Gitea's refusal is the edge of the Role, where the Agent Escalates. Choose the Role by the powers below.
+
+| Role | Can | Cannot |
+| --- | --- | --- |
+| owner | Create repositories (the only Role that can), file issues, push branches and open pull requests (a docs change, say) | Push to `main`; merge |
+| planner | File and assign issues, set blockers, read code | Open pull requests; push anything |
+| implementer | Push feature branches, open pull requests, file issues | Push to `main`; merge |
+| reviewer | Review pull requests, merge them | Push to a pull request's branch: it requests the change, and the author's Rework makes it |
+
+- No one pushes to `main`: it changes when a reviewer merges, and a merge takes one approval from a reviewer. A pull request with an open
+  review request cannot merge until that reviewer has answered, so reviewers requested in series all review.
+- A Ferro with no reviewer merges nothing, and one with no owner can create no repository. Declare an Agent of each Role the work needs.
+- `reportsTo` names another Agent for display, in the Config Mirror and the web interface. It grants nothing: it changes no permission and
+  no Agent's work.
+
+## Prompts: three layers
+
+A Run's system prompt is three layers, in this order: Ferromancer's base prompt (the rules every Run needs, with the Operator's name and the org filled in),
+the Role's prompt (what the Role does and hands over), and the Agent's own `prompt`. The Agent's prompt comes last and holds only what is
+specific to this Agent: the stack, the conventions, the commands to run. Leave out what the two before it already say: the Gitea
+conventions, the hand-over and Escalation rules, and the Role's job. Repeating them only gives the Agent two versions of one rule.
+
+## Skills
+
+Every Agent has the `ferro` skill, which explains how the Ferro works (the `gt` recipes, the Workspace, the glossary). No option removes
+it. Each Role adds default skills, so an Agent of that Role needs no declaration for them:
+
+| Role | Default skills |
+| --- | --- |
+| owner | `grill-with-docs`, `to-spec`, `domain-modeling` |
+| planner | `to-tickets` |
+| implementer | `implement`, `tdd` |
+| reviewer | `code-review` |
+
+`skills` adds more. Each entry has exactly one source:
+
+- `builtin`: a skill Ferromancer ships, by name. Use it to give one Role's skill to another Role, say `code-review` to an implementer. The
+  names are listed under `skills` in the reference.
+- `github`: a skill fetched from a repository at a pinned `rev`, checked against `hash`. `path` is the skill's own directory, the one that
+  holds `SKILL.md`; empty means the repository root. The skill is fetched at build time, so a Run never needs the network to load it. A wrong
+  `hash` fails the build, and the error prints the hash that is right: put `sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=` in its place, build once, and copy the correct one.
+- `inline`: a skill written in the config, `name` and the whole `SKILL.md`, frontmatter included.
+
+An Agent's Runs load a skill by reading its `SKILL.md`. Excluding the `read` tool in `tools.exclude` therefore leaves the Agent unable
+to open any skill, `ferro` included. Exclude `edit` and `write` to stop an Agent changing files; keep `read`.
+
+## Extensions, MCP servers and tools
+
+Every Agent gets the default extensions (`defaultExtensions.exclude` leaves some out):
+
+| Extension | What an Agent gets |
+| --- | --- |
+| `todo` | The `todo` tool |
+| `web-search` | The `web_search` tool, only when `webSearch.apiKeyFile` is set; without that key no Agent has it |
+| `web-fetch` | The `web_fetch` tool |
+| `subagent` | The `subagent` tool |
+| `mcp` | Pi's MCP client, idle until `mcpServers` has an entry |
+
+A Chat Run also has `ask_operator`, to put a question to the Operator, and `memory`, which keeps notes that the Agent's next
+Conversation starts with. No option removes them, and a Task Run has neither.
+
+`extensions` adds Pi packages, from `npm` (name, exact version, tarball hash) or `git` (url, rev, hash). They are fetched at build time and
+loaded as they are, never installed, so a package that declares runtime `dependencies` fails the build. Pick a package that bundles its code.
+
+`mcpServers` declares MCP servers by name. A Run holds only two keys: its provider key and, when `webSearch.apiKeyFile` is set, the search
+key. A server that needs a key of its own therefore cannot work, so declare only servers that need none. The settings land in the Nix store, which
+every user of the host can read, so they carry nothing secret either. A stdio server's command must exist in the guest or the Nix store, since nothing
+is installed at Run time.
+
+```nix
+{
+  services.ferromancer = {
+    providers.anthropic.apiKeyFile = "/run/secrets/ferro-anthropic-key";
+    webSearch.apiKeyFile = "/run/secrets/ferro-brave-key"; # without it no Agent has `web_search`
+
+    agents.researcher = {
+      role = "implementer"; # already has implement and tdd, beside the `ferro` skill every Agent has
+      description = "Implements tickets that need research first.";
+      model = "anthropic/claude-sonnet-5-5";
+
+      skills = [
+        { builtin = "code-review"; } # a skill Ferromancer ships
+        { # a skill from GitHub, pinned to a commit and a hash
+          github = {
+            owner = "mattpocock";
+            repo = "skills";
+            rev = "abeeaf95660ba9e8b7c753eb38f441ca707a8823";
+            hash = "sha256-fc5+qmchp1IQ/rQP1olWKC1eC4VdYhaB7YYzC3+JBe0=";
+            path = "skills/engineering/diagnosing-bugs";
+          };
+        }
+        { # a skill written here
+          inline = {
+            name = "changelog";
+            text = ''
+              ---
+              name: changelog
+              description: Add the entry for a change to CHANGELOG.md. Use before opening a pull request.
+              ---
+              Add one line under "Unreleased" in CHANGELOG.md: what changed for a user, not how.
+            '';
+          };
+        }
+      ];
+
+      extensions = [
+        { npm = { name = "pi-simplify"; version = "0.2.3"; hash = "sha256-mvDSWO1KaVWqm7eWYwu3kcppepcqgw2t4wffp2WkUZg="; }; }
+      ];
+      defaultExtensions.exclude = [ "subagent" ]; # this Agent works alone
+
+      # A server that needs no key of its own: a Run holds only the provider key and the search key.
+      mcpServers.docs = {
+        url = "https://docs.example.com/mcp";
+        description = "The product documentation.";
+      };
+    };
+  };
+}
+```
+
+`tools.exclude` takes away Pi's built-in tools by exact name (`read`, `bash`, `edit`, `write`). Every Run still works through `gt` in `bash`, so
+keep `bash` for any Agent that hands over or Escalates.
+
+## Providers and models
+
+`model` is `<provider>/<model id>`. The provider is a name under `providers`, which also holds the key file; the model id is everything after
+the first `/`, so it may contain slashes. An Agent whose provider is not declared fails the evaluation, naming the Agent.
+
+- **A built-in provider**: use Pi's own name for it (`anthropic`, `openai`, `deepseek`, `openrouter` and the rest of Pi's catalogue) and a model
+  id from that provider's list. Declare the provider with its `apiKeyFile`. An id that Pi does not list for the provider leaves the Agent
+  unhealthy (see Health below).
+- **A built-in provider through a proxy**: add `baseUrl` alone. Requests go there, and the model ids stay the provider's.
+- **A provider of your own**: add `baseUrl` and `api`, the protocol the endpoint speaks (`openai-completions`, `openai-responses`,
+  `anthropic-messages` or `google-generative-ai`). Ferromancer declares the Agent's model for Pi, so any model id the endpoint serves
+  works, and the Agent has no check on it beforehand.
+
+`thinking` sets the reasoning level (`off` to `max`). More thinking costs more tokens. Leave it unset for Pi's default, `medium`, which
+suits models without thinking support.
+
+```nix
+{
+  services.ferromancer = {
+    # A built-in provider through a proxy: `baseUrl` alone changes where its requests go.
+    providers.anthropic = {
+      apiKeyFile = "/run/secrets/ferro-proxy-key";
+      baseUrl = "https://llm-proxy.example.com";
+    };
+
+    # A provider of your own: `baseUrl` with the `api` it speaks. The name `local` is the `<provider>` in an Agent's `model`.
+    providers.local = {
+      apiKeyFile = "/run/secrets/ferro-local-key";
+      baseUrl = "http://inference.example.com:8000/v1";
+      api = "openai-completions";
+    };
+
+    agents.local-builder = {
+      role = "implementer";
+      description = "Implements small tickets on a self-hosted model.";
+      model = "local/qwen/qwen3-coder-30b"; # provider `local`; the model id is everything after the first `/`
+      thinking = "off"; # a model without reasoning ignores a level, but off says so
+      runTimeout = 4 * 60 * 60; # a local model is slow
+    };
+
+    agents.proxied-reviewer = {
+      role = "reviewer";
+      description = "Reviews pull requests on Claude, through the proxy.";
+      model = "anthropic/claude-sonnet-5-5";
+    };
+  };
+}
+```
+
+Every Run of an Agent is handed its provider's key, so code and tools the Run executes can read it. An endpoint that serves no key
+still needs an `apiKeyFile`, holding any placeholder.
+
+## Limits
+
+Each limit has a default (see the reference); this is what each does when reached.
+
+- **Daily cost cap** (`dailyCostCap`, USD per UTC day): the Run that crosses it stops and counts as failed, and the Agent is paused. A paused
+  Agent starts no Task Run and takes no chat until the next UTC midnight, or until the Operator unpauses it on the Agent's page; an
+  unpause lets it spend a full cap again from that moment. `null` removes the cap. Its default is a guard against a looping Agent, so
+  raise it for an Agent that does heavy work.
+- **Run timeout** (`runTimeout`, seconds): when it is up every process of the Run is killed and the Run is recorded as `timed_out`.
+  Whatever the Run has not pushed or commented on is lost with its Workspace. Raise it for tickets that take longer; lower it to end a
+  stuck Run sooner.
+- **Concurrency**: `vm.maxConcurrentRuns` is the global cap, across all Agents and also the number of Workspaces; `maxConcurrentRuns` on an
+  Agent adds a cap of its own, for its Task and Chat Runs together. At either cap a Task Run waits and starts as a slot frees. A chat
+  message over the Agent's own cap is refused with HTTP 429, and a chat message when no Workspace is free is refused with HTTP 503;
+  the Operator sends it again once a Run has ended. Raise `vm.vcpu`, `vm.memory` and `vm.workspacesSize` with the global cap
+  ([install.md](install.md#4-size-the-ferro)).
+- **Chat** (`chat.enable`): only chatable Agents accept Conversations; every other Agent works from its Gitea work alone. A chat Run ends
+  after `vm.chatIdleSeconds` without a message, and the next message resumes the Conversation in a new Run.
+
+## What every Agent can read
+
+The Config Mirror is a Gitea repository, `config` in the org, which every Agent can read. It is regenerated from this config on every pass
+and publishes, for every Agent: its Role, description, who it reports to, its skills, its excluded tools, its model, its thinking level,
+its limits, whether it can chat, and its prompt. A Planner chooses an assignee by reading these pages, so write the description as the
+line that tells a Planner when to pick this Agent.
+
+**Keep secrets out of `prompt` and `description`.** Every Agent can read every other Agent's. Secrets belong in files under `secretsDir`, named by `providers.<name>.apiKeyFile`, `webSearch.apiKeyFile` and
+`operator.passwordFile` ([install.md](install.md#3-set-the-required-options-and-the-secrets)). The Config Mirror holds no key, no key file path and no token.
+
+## Health
+
+An Agent is unhealthy when Ferromancer cannot make its Runs work: its provider's key file is missing or empty, its model is not one the
+provider lists, or its Gitea account could not be set up. An unhealthy Agent starts no Task Run and takes no chat (the web interface answers
+409), and the others keep working. The Operator sees it as `unhealthy` in the web interface's Agents list, and the Agent's page shows the
+reason in a banner. The sweep retries an unhealthy Agent, so it recovers once its cause is fixed. A key file reaches the VM when the Ferro
+starts, so after adding one, restart `microvm@ferro`.
+
+Done when the host builds with the Agents (`nix eval --raw .#nixosConfigurations.myhost.config.system.build.toplevel.drvPath`, as in the
+install guide) and, after `nixos-rebuild switch`, each Agent shows `healthy` on the web interface's Agents page.

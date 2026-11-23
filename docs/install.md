@@ -4,8 +4,8 @@ A Ferro is one microVM on a NixOS host, declared by the `services.ferromancer` o
 flake from "no Ferro" to "the Operator signs in". Each step ends on a state you can check; move on when it holds.
 
 [docs/options.md](options.md) lists every option with its type, default and effect. This guide names an option only for the reason it
-matters; look the value up there. The vocabulary (Ferro, Operator, Agent) is in [GLOSSARY.md](../GLOSSARY.md). Writing Agents is the Agents
-guide's job; a Ferro with zero Agents is valid and runs Gitea and the web interface alone, which is the right first install. To try a Ferro without a NixOS host or root, use the [dev VM](dev-vm.md); it runs the same
+matters; look the value up there. The vocabulary (Ferro, Operator, Agent) is in [GLOSSARY.md](../GLOSSARY.md). Writing Agents is the
+[Agents guide](agents.md)'s job; a Ferro with zero Agents is valid and runs Gitea and the web interface alone, which is the right first install. To try a Ferro without a NixOS host or root, use the [dev VM](dev-vm.md); it runs the same
 module.
 
 ## 1. Check the host
@@ -191,4 +191,4 @@ curl -u alice http://ferro.example.com/gitea/api/v1/version   # curl asks for th
 The web interface is at `http://ferro.example.com/`: it redirects to `/auth/login`, which signs in through Gitea. Only Gitea
 administrators may sign in, and the Operator is one. Gitea itself is at `/gitea/`, with the same account.
 
-The Ferro is installed. Declare Agents in the Agents guide.
+The Ferro is installed. Declare Agents with the [Agents guide](agents.md).

@@ -21,20 +21,17 @@
         modules = [ self.nixosModules.default ] ++ modules;
       };
       # A host with the required options only. `address` has no default (ticket 66): a localhost one would put unusable clone URLs into Gitea.
-      hostWith = extra: nixos [
-        extra
-        {
-          services.ferromancer = {
-            enable = true;
-            address = "localhost";
-            operator = { username = "op"; email = "op@example.com"; passwordFile = "/run/secrets/op"; };
-            providers.anthropic.apiKeyFile = "/run/secrets/anthropic";
-          };
-          boot.loader.grub.enable = false;
-          fileSystems."/" = { device = "none"; fsType = "tmpfs"; };
-          system.stateVersion = "26.05";
-        }
-      ];
+      hostBase = {
+        services.ferromancer = {
+          enable = true;
+          address = "localhost";
+          operator = { username = "op"; email = "op@example.com"; passwordFile = "/run/secrets/op"; };
+        };
+        boot.loader.grub.enable = false;
+        fileSystems."/" = { device = "none"; fsType = "tmpfs"; };
+        system.stateVersion = "26.05";
+      };
+      hostWith = extra: nixos [ extra hostBase { services.ferromancer.providers.anthropic.apiKeyFile = "/run/secrets/anthropic"; } ];
       host = hostWith { };
       # The unprivileged dev runner (ticket 102), and the app that boots it: `nix run .#dev-vm -- --dir DIR --secrets DIR`.
       # `extra` is the Operator's own module (ticket 105), merged over the dev host.
@@ -245,6 +242,17 @@ ${failures ./nix/dev-vm-example.nix}";
                 }));
               };
             };
+            # The Agents guide's snippets (docs/agents.md, ticket docs/07): each file is a module that stands alone, declaring its own
+            # providers, so each is evaluated as a host of its own. Together they must show every Role and an endpoint of its own.
+            agentsDir = ./nix/examples/agents;
+            agentFiles = [ "roles.nix" "custom-endpoint.nix" "skills-and-tools.nix" ];
+            agentHosts = lib.genAttrs agentFiles (f: nixos [ hostBase (agentsDir + "/${f}") ]);
+            agentFailures = lib.concatMap (f: map (a: "${f}: ${a.message}") (lib.filter (a: !a.assertion) agentHosts.${f}.config.assertions)) agentFiles;
+            agentCfgs = map (f: agentHosts.${f}.config.services.ferromancer) agentFiles;
+            agentRoles = lib.sort (a: b: a < b) (lib.unique (lib.concatMap (c: lib.mapAttrsToList (_: a: a.role) c.agents) agentCfgs));
+            agentMirrors = map (f: builtins.deepSeq agentHosts.${f}.config.microvm.vms.ferro.config.config.ferromancer.mirror true) agentFiles;
+            agentsGuide = builtins.readFile ./docs/agents.md;
+            agentsUnquoted = lib.filter (f: !lib.hasInfix (builtins.readFile (agentsDir + "/${f}")) agentsGuide) agentFiles;
             installDir = ./nix/examples/install;
             installFlake = import (installDir + "/flake.nix");
             installHost = (installFlake.outputs {
@@ -261,6 +269,11 @@ ${failures ./nix/dev-vm-example.nix}";
           assert lib.assertMsg (installHost.config.services.ferromancer.enable
             && installHost.config.microvm.vms ? ferro) "the install guide's host does not enable the Ferro";
           assert lib.assertMsg (unquoted == [ ]) "docs/install.md must quote these files of nix/examples/install verbatim: ${toString unquoted}";
+          assert lib.assertMsg (agentFailures == [ ]) "the Agents guide's examples have failing assertions: ${lib.concatStringsSep "; " agentFailures}";
+          assert lib.assertMsg (agentRoles == [ "implementer" "owner" "planner" "reviewer" ]) "the Agents guide's examples must declare an Agent of every Role (got ${toString agentRoles})";
+          assert lib.assertMsg (lib.any (c: lib.any (p: p.api != null) (lib.attrValues c.providers)) agentCfgs) "the Agents guide's examples must include a provider with an endpoint of its own";
+          assert lib.assertMsg (lib.all lib.id agentMirrors) "the Agents guide's examples must build their Agents' bundles";
+          assert lib.assertMsg (agentsUnquoted == [ ]) "docs/agents.md must quote these files of nix/examples/agents verbatim: ${toString agentsUnquoted}";
           assert lib.assertMsg (example == "") "the dev host of the example config has a failing assertion: ${example}";
           assert mirrorChecks;
           pkgs.runCommand "assertions" { } "touch $out";

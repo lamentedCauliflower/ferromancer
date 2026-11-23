@@ -1,0 +1,46 @@
+{
+  services.ferromancer = {
+    providers.anthropic.apiKeyFile = "/run/secrets/ferro-anthropic-key"; # a file under secretsDir; the key never enters this config
+
+    agents = {
+      boss = {
+        role = "owner"; # creates repositories and files PRDs
+        description = "Turns the Operator's ideas into PRDs and creates the repositories they need.";
+        model = "anthropic/claude-opus-5-5";
+        thinking = "high";
+        chat.enable = true; # the Operator talks the idea through with it
+        prompt = ''
+          Our products are small web services written in Rust. File each PRD as one issue, assigned to the planner.
+        '';
+      };
+
+      plan = {
+        role = "planner"; # plans and assigns; has no write access to code and cannot open pull requests
+        description = "Breaks a PRD into small tickets and assigns each to an implementer.";
+        model = "anthropic/claude-sonnet-5-5";
+        reportsTo = "boss"; # shown in the Config Mirror and the web interface; grants nothing
+      };
+
+      builder = {
+        role = "implementer"; # writes code and opens pull requests; cannot merge
+        description = "Implements Rust tickets test-first.";
+        model = "anthropic/claude-sonnet-5-5";
+        dailyCostCap = 25; # USD per UTC day
+        runTimeout = 3 * 60 * 60; # seconds
+        maxConcurrentRuns = 2; # two Runs of this Agent at once, whatever the global cap allows
+        prompt = ''
+          Run `cargo test` and `cargo clippy` before every push.
+        '';
+        reportsTo = "boss";
+      };
+
+      reviewer = {
+        role = "reviewer"; # reviews and merges; never pushes
+        description = "Reviews Rust pull requests against their ticket and merges them.";
+        model = "anthropic/claude-sonnet-5-5";
+        tools.exclude = [ "edit" "write" ]; # the code under review stays as the author left it
+        reportsTo = "boss";
+      };
+    };
+  };
+}
