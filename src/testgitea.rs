@@ -486,7 +486,7 @@ mod tests {
         }
         assert_eq!(roots.len(), 8, "a port of its own for each");
         for (i, f) in ferros.iter().enumerate() {
-            f.api(Method::POST, "/orgs/ferro/repos", Some(json!({ "name": format!("r{i}"), "auto_init": true, "default_branch": "main" }))).await;
+            repo(f, &format!("r{i}")).await;
         }
         for (i, f) in ferros.iter().enumerate() {
             let repos = f.api(Method::GET, "/orgs/ferro/repos", None).await;
@@ -554,12 +554,8 @@ mod tests {
     #[tokio::test]
     async fn a_full_pool_protects_and_provisions_but_starts_no_run() {
         let mut ferro = Ferro::start(agents(), held_script()).await;
-        // The ghoul is not ours any more: provisioning refuses it ("username taken by a non-Agent account") and records why. A restart, as the VM's
-        // `systemctl restart ferromancer` was, so that this pass provisions every Agent again: a healthy one is not looked at by a later pass.
-        ferro.api(Method::PATCH, "/admin/users/ghoul", Some(json!({ "email": "ghoul@example.com" }))).await;
-        sqlx::query("delete from agent_tokens where agent = 'ghoul'").execute(&ferro.db).await.unwrap();
-        ferro.restart().await;
-        assert_eq!(ferro.count("select count(*) from agents_state where agent = 'ghoul' and not healthy").await, 1, "the ghoul is unhealthy from here on");
+        // One Agent unhealthy from the start, as the VM's `unhealthy_ghoul()` made one: with the pool full, the passes below each see provisioning retry it.
+        unhealthy_ghoul(&mut ferro).await;
         // Two held Runs fill the pool, as `/run/hold` and `start(dev) & start(rev)` do in a VM.
         std::fs::write(ferro.dir.join("hold"), "").unwrap();
         for agent in ["dev", "rev"] {
@@ -660,13 +656,17 @@ mod tests {
         assert_eq!(raw(&ferro, Method::GET, "/repos/ferro/bad/issues", None).await.0, reqwest::StatusCode::NOT_FOUND, "`bad`'s issue listing");
         assert_eq!(raw(&ferro, Method::GET, "/repos/ferro/nopr/pulls", None).await.0, reqwest::StatusCode::NOT_FOUND, "`nopr`'s pull request listing");
 
+        // Held, so the Runs stay live while the passes go by, as `/run/hold` kept them in the VM check.
+        std::fs::write(ferro.dir.join("hold"), "").unwrap();
         passes_skipping(&mut ferro, &["ferro/bad"], 2).await;
-        ferro.wait("select count(*) from runs where repo = 'ferro/ok'", 1, 20).await;
-        ferro.wait("select count(*) from runs where repo = 'ferro/nopr' and issue = 1 and trigger = 'issue'", 1, 20).await;
+        ferro.wait("select count(*) from runs where repo = 'ferro/ok' and state = 'running'", 1, 20).await;
+        ferro.wait("select count(*) from runs where repo = 'ferro/nopr' and issue = 1 and trigger = 'issue' and state = 'running'", 1, 20).await;
         // And still, with `nopr`'s Run live: the skipped list is the same on every pass.
         passes_skipping(&mut ferro, &["ferro/bad"], 2).await;
+        assert_eq!(ferro.count("select count(*) from runs where repo = 'ferro/nopr' and state = 'running'").await, 1, "`nopr`'s Run was live through those passes");
         let rule = ferro.api(Method::GET, "/repos/ferro/late/branch_protections/main", None).await;
         assert_eq!(rule["required_approvals"], 1, "`late`, created after `bad`, is protected all the same: {rule}");
+        std::fs::remove_file(ferro.dir.join("hold")).unwrap();
         close_issue(&ferro, "ok", 1).await; // or it would start again
         close_issue(&ferro, "nopr", 1).await;
         ferro.wait("select count(*) from runs where ended_at is null", 0, 20).await;
@@ -692,7 +692,8 @@ mod tests {
             ferro.pass().await;
         }
         assert_eq!(ferro.count(quiet).await, 1, "the issue is open, assigned and unchanged by anyone but dev");
-        assert_eq!(ferro.count("select count(*) from progress_marks where repo = 'ferro/quiet'").await, 1, "exactly one mark row for the repo, and its Agent and item are dev's and 1's");
+        let marks: Vec<String> = sqlx::query_scalar("select agent || issue from progress_marks where repo = 'ferro/quiet'").fetch_all(&ferro.db).await.unwrap();
+        assert_eq!(marks, ["dev1"], "exactly one mark row for the repo, and it is dev's on issue 1");
 
         // The Operator comments: a change by someone else, and exactly one more Run.
         ferro.api(Method::POST, "/repos/ferro/quiet/issues/1/comments", Some(json!({ "body": "try again" }))).await;
@@ -810,6 +811,7 @@ mod tests {
     async fn the_review_trigger_starts_a_review_at_the_pull_requests_head_and_merges_it() {
         let started = std::time::Instant::now();
         let mut ferro = Ferro::start(reviewing_agents(), task_script()).await;
+        unhealthy_ghoul(&mut ferro).await;
         repo(&ferro, "r5").await;
         issue(&ferro, "r5", "ship it").await;
         let br = "--upload-pack=touch${IFS}pwned-%h-%H-${HOME}-$$";
@@ -856,6 +858,7 @@ mod tests {
     async fn reviewers_run_in_series_in_request_order() {
         let started = std::time::Instant::now();
         let mut ferro = Ferro::start(reviewing_agents(), task_script()).await;
+        unhealthy_ghoul(&mut ferro).await;
         repo(&ferro, "r6").await;
         issue(&ferro, "r6", "in series").await;
         opened(&ferro, "r6", "dev", "feat", "main", "serial", "Closes #1", &[]).await;
@@ -889,6 +892,7 @@ mod tests {
     async fn the_authors_rework_asks_the_reviewer_again_and_the_next_review_merges() {
         let started = std::time::Instant::now();
         let mut ferro = Ferro::start(reviewing_agents(), task_script()).await;
+        unhealthy_ghoul(&mut ferro).await;
         repo(&ferro, "rw").await;
         issue(&ferro, "rw", "unassigned, so the pull request is number 2").await;
         let (number, head) = opened(&ferro, "rw", "dev", "feat", "main", "rework me", "", &["dev"]).await;
@@ -929,6 +933,7 @@ mod tests {
     async fn two_reviewers_meet_again_through_a_rework_by_the_skills_own_commands() {
         let started = std::time::Instant::now();
         let mut ferro = Ferro::start(reviewing_agents(), task_script()).await;
+        unhealthy_ghoul(&mut ferro).await;
         repo(&ferro, "rw2").await;
         // The ticket names both reviewers, in order: what the code-review and implement skills read to know who follows, and who asked for changes.
         ferro.api(Method::POST, "/repos/ferro/rw2/issues", Some(json!({ "title": "two reviewers", "body": "## What to build\n\nA file.\n\n## Reviewers\n\n1. rev2\n2. rev\n" }))).await;
@@ -988,6 +993,7 @@ mod tests {
     /// passes go by after the cap's comment: a repeat would be a second comment or a fourth Rework.
     async fn the_rework_cap(name: &str, who: &str) {
         let mut ferro = Ferro::start(reviewing_agents(), task_script()).await;
+        unhealthy_ghoul(&mut ferro).await;
         repo(&ferro, name).await;
         issue(&ferro, name, "unassigned, so the pull request is number 2").await;
         opened(&ferro, name, who, "feat", "main", "never good enough", "", &[who]).await;
@@ -1154,12 +1160,9 @@ mod tests {
         // The second ticket's Run started only after the first pull request merged, the planner's second PRD Run only after both tickets closed.
         assert_eq!(ferro.count(&format!("select count(*) from runs where agent = 'dev' and issue = 4 and started_at > {}", at(&pull5, "merged_at"))).await, 1, "the second ticket's Run started only after the first pull request merged");
         assert_eq!(ferro.count(&format!("select count(*) from runs where agent = 'plan' and issue = 2 and started_at > greatest({}, {})", at(&ticket3, "closed_at"), at(&ticket4, "closed_at"))).await, 1, "the planner's second PRD Run started only after both tickets closed");
-        // The first PRD Run came before the tickets existed, so the PRD was blocked only afterwards, and then waited. Gitea's stamps have whole
-        // seconds and the fake Pi files the tickets well inside the second its Run starts, so `started_at < created_at` cannot be kept for that pair
-        // (the notes say so): the order is read from Gitea's ids instead, its one sequence for issues and pull requests, where the PRD comes before
-        // its tickets, and from the earliest plan Run's own output (`planned=#3,#4`, below): the tickets are that Run's, filed after it started.
-        let prd = ferro.api(Method::GET, "/repos/ferro/app/issues/2", None).await;
-        assert!(ticket3["id"].as_i64() > prd["id"].as_i64() && ticket4["id"].as_i64() > prd["id"].as_i64(), "the PRD before its tickets: {prd} {ticket3} {ticket4}");
+        // The first PRD Run came before the tickets existed, so the PRD was blocked only afterwards, and then waited: ticket 3 was created while that Run
+        // was live (its start taken to the whole second, which is all Gitea's stamps have).
+        assert_eq!(ferro.count(&format!("select count(*) from runs where agent = 'plan' and issue = 2 and date_trunc('second', started_at) <= {0} and ended_at >= {0}", at(&ticket3, "created_at"))).await, 1, "ticket #3 was created while the first PRD Run was live");
         // What the Agents did, as the fake Pi printed it (each Run's one bash step, its first tool result).
         assert_eq!(said_by_run(&ferro, "plan", 2).await, "planned=#3,#4");
         assert_eq!(said_by_run(&ferro, "dev", 3).await, "ticket=#3 pull=#5");
@@ -1224,13 +1227,15 @@ mod tests {
     }
 
     /// The Agents the review and Rework scenarios need: the implementer that opens the pull request, the owner that opens its own, and the two reviewers,
-    /// `rev2` asked before `rev`.
+    /// `rev2` asked before `rev`. `ghoul` is the unhealthy one every review check had from the start (`unhealthy_ghoul()` in the deleted review.py and
+    /// rework-cap.py): provisioning retries it on every pass, beside the flow.
     fn reviewing_agents() -> Value {
         json!({
             "boss": { "role": "owner", "description": "owns", "model": "anthropic/m", "runTimeout": 60 },
             "dev": { "role": "implementer", "description": "builds", "model": "anthropic/m", "runTimeout": 60 },
             "rev": { "role": "reviewer", "description": "reviews", "model": "other/m", "runTimeout": 60 },
             "rev2": { "role": "reviewer", "description": "reviews before rev", "model": "other/m", "runTimeout": 60 },
+            "ghoul": { "role": "implementer", "description": "is made unhealthy", "model": "anthropic/m", "runTimeout": 60 },
         })
     }
 
@@ -1486,7 +1491,7 @@ mod tests {
 
     /// The text each `bash` step of Run `id`'s fake Pi printed, in order (its session file's `tool_execution_end` records).
     fn tool_out(ferro: &Ferro, id: i64) -> Vec<String> {
-        session_file(ferro, id).lines()
+        whole_lines(&session_file(ferro, id)).into_iter()
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())
             .filter(|e| e["type"] == "tool_execution_end")
             .filter_map(|e| Some(e["result"]["content"][0]["text"].as_str()?.to_string()))
@@ -1511,6 +1516,16 @@ mod tests {
     async fn said_by(ferro: &Ferro, repo: &str, number: i64, who: &str) -> Vec<String> {
         let comments = ferro.api(Method::GET, &format!("/repos/ferro/{repo}/issues/{number}/comments"), None).await;
         comments.as_array().unwrap().iter().filter(|c| c["user"]["login"] == who).filter_map(|c| Some(c["body"].as_str()?.to_string())).collect()
+    }
+
+    /// An Agent unhealthy from the start, as `unhealthy_ghoul()` made one in the VM checks: its Gitea email is no longer ours and its token row goes,
+    /// then a restart (the VM's `systemctl restart`) so that the pass provisions every Agent again, a healthy one not being looked at by a later pass.
+    /// Every pass from here retries it, beside the flow the test plays.
+    async fn unhealthy_ghoul(ferro: &mut Ferro) {
+        ferro.api(Method::PATCH, "/admin/users/ghoul", Some(json!({ "email": "ghoul@example.com" }))).await;
+        sqlx::query("delete from agent_tokens where agent = 'ghoul'").execute(&ferro.db).await.unwrap();
+        ferro.restart().await;
+        assert_eq!(ferro.count("select count(*) from agents_state where agent = 'ghoul' and not healthy").await, 1, "the ghoul is unhealthy from here on");
     }
 
     /// Gitea stamps whole seconds, so an edit made in the second the newest progress mark was stamped in sorts with that stamp and wakes nothing
@@ -1546,11 +1561,11 @@ mod tests {
     }
 
     /// A repo with one issue per entry (created in order), all assigned at once, so that one pass sees them all Runnable.
-    async fn queue(ferro: &Ferro, repo: &str, agents: &[&str]) {
-        ferro.api(Method::POST, "/orgs/ferro/repos", Some(json!({ "name": repo, "auto_init": true, "default_branch": "main" }))).await;
+    async fn queue(ferro: &Ferro, name: &str, agents: &[&str]) {
+        repo(ferro, name).await;
         for (n, agent) in agents.iter().enumerate() {
-            let number = issue(ferro, repo, &format!("item {}", n + 1)).await;
-            assign(ferro, repo, number, &[agent]).await;
+            let number = issue(ferro, name, &format!("item {}", n + 1)).await;
+            assign(ferro, name, number, &[agent]).await;
         }
     }
 
@@ -1582,7 +1597,8 @@ mod tests {
         let file = ferro.dir.join(format!("runs/{id}.jsonl"));
         until!(30, 50, async {
             let text = std::fs::read_to_string(&file).unwrap_or_default();
-            if text.matches("agent_settled").count() >= want { Ok(()) } else { Err(format!("the Chat Run {id} never settled {want} message(s): {text}")) }
+            let got = whole_lines(&text).iter().filter(|l| l.contains("agent_settled")).count();
+            if got >= want { Ok(()) } else { Err(format!("the Chat Run {id} never settled {want} message(s): {text}")) }
         });
     }
 
@@ -1611,6 +1627,14 @@ mod tests {
         });
         id
     }
+}
+
+/// The whole lines of a file the backend is still appending to: a last line whose newline is not there yet is not a line yet, so nothing in it is
+/// counted or parsed (prelude.py's `run_events`, and chat-questions.py:23's rule for the SSE stream a `curl -m` can cut).
+fn whole_lines(text: &str) -> Vec<&str> {
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    lines.pop(); // the partial line, or the empty one a final newline leaves
+    lines
 }
 
 /// The processes whose command line names the test's directory, which is a Run's own: `pgrep -f`, as the ticket says to look.

@@ -96,10 +96,11 @@ def run_events(run):
     return [json.loads(l) for l in ferro.succeed(f"cat /state/ferromancer/runs/{run}.jsonl").split("\n")[:-1]]
 
 
-def wait_line(run, pattern, n=1, **kw):
-    """Wait until the Run's file has `n` whole lines matching `pattern`, by the same rule as run_events."""
+def wait_line(run, pattern, n=1, exact=False, **kw):
+    """Wait until the Run's file has `n` whole lines matching `pattern` (exactly `n` where a later one would mean the Pi went on unasked), by the same rule as run_events."""
     f = f"/state/ferromancer/runs/{run}.jsonl"
-    ferro.wait_until_succeeds(f'test $(grep -c -- {shlex.quote(pattern)} {f}) -ge {n} && [ -z "$(tail -c1 {f})" ]', **kw)
+    count = f"grep -c -- {shlex.quote(pattern)} {f}"
+    ferro.wait_until_succeeds(f'test $({count}) {"-eq" if exact else "-ge"} {n} && [ -z "$(tail -c1 {f})" ]', **kw)
 
 
 tool_out = lambda run: [e["result"]["content"][0]["text"] for e in run_events(run) if e["type"] == "tool_execution_end"]

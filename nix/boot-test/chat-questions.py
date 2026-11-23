@@ -43,7 +43,7 @@ pending(1)
 [q2] = questions()
 assert (q2["kind"], q2["title"], q2["options"]) == ("confirm", "Delete everything?", []), q2
 assert ans({"value": "yes"}, q2["id"])[0] == 422 and ans({"confirmed": False}, q2["id"]) == (204, "")
-wait_line(r5, "agent_settled", 2)
+wait_line(r5, "agent_settled", 2, exact=True)  # exactly: a third would be the Pi going on without a message
 assert tool_out(r5)[-1] == "no", tool_out(r5)
 assert chat_post(f"/api/conversations/{cid5}/messages", {"text": "ask text What is your name?"}) == (202, {"run": r5})
 pending(1)

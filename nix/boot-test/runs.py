@@ -108,7 +108,7 @@ ferro.succeed(boss("/orgs/ferro/repos", '{"name":"gtr","auto_init":true,"default
 ferro.succeed(boss("/repos/ferro/gtr/issues", '{"title":"gt","assignees":["dev"]}') + " | grep -q 201")
 ferro.wait_until_succeeds(f"{psql} \"select count(*) from runs where repo = 'ferro/gtr' and state = 'running'\" | grep -qx 1")
 grun, guser = sql("select id || ' ' || workspace_user from runs where repo = 'ferro/gtr'").split()
-wait_line(grun, r"issues=\[")
+wait_line(grun, r"issues=\[{")
 gt = dict(l.split("=", 1) for l in next(o for o in tool_out(grun) if "gt-done" in o).splitlines() if "=" in l)
 assert "-gitea-cli-2.0.0/bin/gt" in ferro.succeed(f"readlink -f {gt['path']}"), gt  # Gitea's gt, not nixpkgs' USB one
 assert gt["login"] == "dev" and json.loads(gt["issues"]) == [{"number": 1}], gt

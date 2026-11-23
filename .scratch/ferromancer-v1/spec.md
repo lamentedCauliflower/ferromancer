@@ -101,7 +101,7 @@ The vocabulary used here is defined in GLOSSARY.md. The architectural decisions 
 33. As an Agent, I want to read the Ferro's Agent configuration in a Gitea repository, so that I know which Agents exist, their Roles and their domains.
 34. As an owner Agent, I want each Agent's description in the Config Mirror, so that I can pick the planner whose domain best fits a PRD.
 35. As an Agent, I want to request a configuration change (for example hiring a new Agent) by opening an issue assigned to the Operator, so that I can propose improvements without being able to make them.
-36. As an Operator, I want the Config Mirror regenerated from Nix on every Ferro start, with a new commit only when content changes, so that it always reflects reality and never contains secrets.
+36. As an Operator, I want the Config Mirror regenerated from Nix on every pass of the main loop, with a new commit only when content changes, so that it always reflects reality and never contains secrets.
 37. As an Operator, I want Agents unable to modify the Config Mirror, so that the only source of truth for configuration remains my Nix config.
 
 ### Task Runs and scheduling
