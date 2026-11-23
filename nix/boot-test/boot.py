@@ -99,8 +99,8 @@ unhealthy_ghoul()
 
 # A requested pass that fails is answered 500 with what failed, not 204 (ticket 131): with the Operator's token gone, provisioning cannot run, so
 # `sweeps()` fails the check instead of passing for a pass whose provisioning never happened. The token comes back from bootstrap, as after a lost one.
-admin = "/state/ferromancer-oauth/admin-token"
-ferro.succeed(f"rm {admin}")
+tfile = "/state/ferromancer-oauth/admin-token"  # the Operator's token (ticket 65); its scopes are checked further down
+ferro.succeed(f"rm {tfile}")
 ferro.systemctl("restart ferromancer")
 ferro.wait_for_open_port(8080)  # the ctl socket is bound before it, so a connect is not what fails below
 # One request, its body then its status: 500, and the body says what failed.
@@ -318,7 +318,6 @@ ferro.succeed("curl -sf -u op:hunter2hunter2 -H 'Content-Type: application/json'
 ferro.succeed("test $(curl -s -o /dev/null -w '%{http_code}' -u u:hunter2hunter2 -H 'Content-Type: application/json' http://127.0.0.1/gitea/api/v1/orgs -d '{\"username\":\"x\"}') = 403")
 
 # Ferromancer's own token (ticket 65): bootstrap minted `ferromancer` on the Operator's account, with its scopes, into a file only the backend's group reads.
-tfile = "/state/ferromancer-oauth/admin-token"
 scopes = ["write:admin", "write:issue", "write:organization", "write:repository", "write:user"]
 op_tokens = lambda: json.loads(ferro.succeed(f"curl -sf -u op:hunter2hunter2 {gitea}/users/op/tokens"))
 op_ids = lambda: sorted(t["id"] for t in op_tokens())  # not the whole list: Gitea stamps a token with when it was last used

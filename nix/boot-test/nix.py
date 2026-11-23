@@ -4,23 +4,7 @@
 # devenv and the GC beside a live Run are `nix-devenv`'s (ticket 118). Not proven here: the real substituters (no internet).
 up()
 ferro.succeed(f"echo {outside_ip} > /run/nix-outside")
-done_runs = 0
-
-
-def run(mode):
-    """One Run of the fake Pi in `mode`; returns its id."""
-    global done_runs
-    ferro.succeed(f"echo {mode} > /run/nix-mode")
-    ferro.succeed(start("dev"))
-    done_runs += 1
-    return done_runs
-
-
-def finished(rid):
-    ferro.wait_until_succeeds(f"{psql} \"select state from runs where id = {rid}\" | grep -qx succeeded", timeout=900)
-    lines = tool_out(rid)[0].splitlines()
-    print(f"Run {rid}:", *lines, sep="\n  ")
-    return lines
+run, finished = nix_run, nix_finished  # shared with nix-devenv (prelude.py)
 
 
 # Two Runs of the same repository: the second reuses what the first built.
@@ -60,4 +44,5 @@ ferro.succeed(f"nix-store --check-validity {rooted}")  # still in the store, sti
 ferro.succeed(f"test -s {rooted}")
 ferro.succeed("systemctl start nix-gc")
 ferro.fail(f"nix-store --check-validity {rooted}")
+ferro.fail(f"nix-store --check-validity {out}")  # collected: no Run holds it (a finished Run's build leaves no GC root)
 ferro.succeed("nix-store --check-validity /run/current-system")

@@ -20,7 +20,11 @@ u5 = ferro.succeed(f"{psql} \"select workspace_user from runs where id = {r5}\""
 assert re.search(r" -e /nix/store/[a-z0-9]+-ask-operator -e /nix/store/[a-z0-9]+-memory$", argv(u5).strip()) and "--session /conversation/session.jsonl" in argv(u5), argv(u5)
 assert not [e for e in run_events(r5) if e["type"] == "agent_settled"]  # Pi is blocked on the question
 ferro.succeed(f"{psql} \"select state from runs where id = {r5}\" | grep -qx running")
-events = lambda: [json.loads(l[5:]) for l in ferro.succeed(f"curl -sN -m 3 -b /tmp/op2 {ui}/api/runs/{r5}/events || true").splitlines() if l.startswith("data: {")]
+# The Run's events as the SSE endpoint streams them. Whole lines only: `curl -m 3` cuts the line it is on when its timeout comes, so a last one
+# without its newline is not an event yet (`run_events`' rule in prelude.py).
+def events():
+    out = ferro.succeed(f"curl -sN -m 3 -b /tmp/op2 {ui}/api/runs/{r5}/events || true")
+    return [json.loads(l[5:]) for l in out.split("\n")[:-1] if l.startswith("data: {")]
 assert [e["item"] for e in events() if e["item"]["type"] == "question"] == [{"type": "question", "id": q["id"], "kind": "choice", "title": "Which colour?", "options": ["red", "blue"], "answer": None}]
 ans = lambda body, qid=q["id"], c=cid5: chat_post(f"/api/conversations/{c}/questions/{qid}/answer", body)
 ferro.succeed(f"test $(curl -s -b /tmp/op2 -o /dev/null -w '%{{http_code}}' -H 'Content-Type: application/json' {ui}/api/conversations/{cid5}/questions/{q['id']}/answer -d '{{\"value\":\"red\"}}') = 403")  # no Origin: CSRF
@@ -66,9 +70,10 @@ assert status == 202
 ferro.wait_until_succeeds(f"test $(curl -sf -b /tmp/op2 {ui}/api/conversations/{cid6}/questions | grep -o '\"kind\"' | wc -l) = 1")
 u6 = ferro.succeed(f"{psql} \"select workspace_user from runs where id = {r6}\"").strip()
 ferro.wait_until_succeeds(f"{psql} \"select state || ':' || exit_reason from runs where id = {r6}\" | grep -qx 'failed:abort timed out'")
-# Both halves of that wait are spent before the failure: the question's idle timeout (30 s, chatIdleSeconds) and the abort grace
-# (5 s, FERRO_ABORT_GRACE_SECS). A 30 s grace would end it at 60 s, so the bound is not merely loosened.
-ferro.succeed(f"{psql} \"select r.ended_at - q.asked_at >= interval '35 seconds' and r.ended_at - q.asked_at < interval '45 seconds' from runs r join questions q on q.run = r.id where r.id = {r6}\" | grep -qx t")
+# All three parts of that wait are spent before the failure: the question's idle timeout (30 s, chatIdleSeconds), the abort grace (5 s,
+# FERRO_ABORT_GRACE_SECS), then the unit's stop and the Workspace's wipe (the 10 s of room in the bound, under a full suite's load). A 30 s grace
+# would end it at 60 s plus that stop and wipe, so the 55 s upper bound still catches a grace this setting did not shorten.
+ferro.succeed(f"{psql} \"select r.ended_at - q.asked_at >= interval '35 seconds' and r.ended_at - q.asked_at < interval '55 seconds' from runs r join questions q on q.run = r.id where r.id = {r6}\" | grep -qx t")
 ferro.succeed(f"test \"$(systemctl show -p LoadState --value ferro-run-{r6}.service)\" = not-found")
 ferro.succeed(f"test ! -e /state/workspaces/{u6}")
 ferro.fail(f"pgrep -u {u6} fake-pi")

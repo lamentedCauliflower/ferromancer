@@ -42,7 +42,7 @@ pub async fn sweep(cfg: &Config, db: &PgPool, supervisor: &Arc<Supervisor>, ui: 
             eprintln!("escalating {repo}#{number} failed: {e}");
         }
     }
-    let now = now() + skew;
+    let now = crate::memory::now() as i64 + skew;
     // The evaluator orders (oldest first) and applies each Agent's cap over the live counts; the global cap is the pool's, met below by starting in that order until it is full.
     let Startable { items, capped } = runnable::runnable(&issues, &pulls, |a| cfg.has_agent(a), |a| cfg.has_reviewer(a), &runs, &marks, &claims, &unavailable, now, &supervisor.live(), |a| cfg.concurrency_cap(a));
     // An Agent at its own cap whose items the evaluator dropped may be held back by an idle Chat Run of its own (ticket 98): that Run ends, as for a full
@@ -66,12 +66,6 @@ pub async fn sweep(cfg: &Config, db: &PgPool, supervisor: &Arc<Supervisor>, ui: 
         }
     }
     Ok(skipped)
-}
-
-/// Production's clock (`skew` 0), which a sweep reads once: seconds since the epoch, as `main` asks for a pass. It is `memory`'s clock, so the two cannot
-/// drift apart on how a clock before 1970 (no real host has one) reads: 0, which holds every review back.
-pub fn now() -> i64 {
-    crate::memory::now() as i64
 }
 
 /// Escalation: hands `repo#number` (an issue or a pull request) to the Operator alone, then says why in one comment, both as the Operator's Gitea user.

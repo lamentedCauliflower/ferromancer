@@ -33,7 +33,7 @@ impl Change {
     }
 }
 
-/// The one clock (`scheduler::now` is this one): seconds since the epoch, and 0 for a clock before 1970, which no real host has.
+/// The one clock (`scheduler::sweep` reads it too): seconds since the epoch, and 0 for a clock before 1970, which no real host has.
 pub(crate) fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }

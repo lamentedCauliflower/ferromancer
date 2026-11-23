@@ -105,6 +105,27 @@ def wait_line(run, pattern, n=1, exact=False, **kw):
 
 tool_out = lambda run: [e["result"]["content"][0]["text"] for e in run_events(run) if e["type"] == "tool_execution_end"]
 
+
+# The `nix` and `nix-devenv` checks share these two (ticket 134): their fake Pi (nix/boot-test/nix-pi.sh) does in a Run what /run/nix-mode says.
+nix_runs = 0
+
+
+def nix_run(mode, hold=False):
+    """One Run of the fake Pi in `mode`; with `hold` it stays up until /run/hold goes. Returns the Run's id."""
+    global nix_runs
+    ferro.succeed(f"echo {mode} > /run/nix-mode; rm -f /run/hold" + ("; touch /run/hold" if hold else ""))
+    ferro.succeed(start("dev"))
+    nix_runs += 1
+    return nix_runs
+
+
+def nix_finished(rid):
+    """The Run's output lines, once it has succeeded."""
+    ferro.wait_until_succeeds(f"{psql} \"select state from runs where id = {rid}\" | grep -qx succeeded", timeout=900)
+    lines = tool_out(rid)[0].splitlines()
+    print(f"Run {rid}:", *lines, sep="\n  ")
+    return lines
+
 # The Operator's API, as the UI uses it (the cookie in /tmp/op2).
 get = lambda path: json.loads(ferro.succeed(f"curl -sf -b /tmp/op2 '{ui}/api/agents{path}'"))
 

@@ -105,8 +105,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             tokio::select! {
                 _ = tokio::time::sleep_until(l.due) => {},
                 _ = wake.notified() => l.woken().await,
-                // A requested pass, answered once it is over; `Some` is what turns the arm off for good when the ctl server drops its sender,
-                // rather than spinning on `None`.
+                // A requested pass, answered once it is over. `Some` is what keeps a closed channel from running a pass on every turn: `recv()` on it is
+                // ready at once with `None`, which does not match, so that one `select!` waits on its other arms instead (ticket 131).
                 Some(reply) = pass_rx.recv() => { let _ = reply.send(l.pass().await); },
             }
         }
@@ -144,7 +144,8 @@ pub struct Failed {
 }
 
 /// The main loop's turns, one at a time, and why each is what it is (ticket 131). They live here, not in `main`, so that a test can drive them
-/// without a timer (`src/testgitea.rs`): a pass starts only at the top of a turn, a wake-up only ever sweeps, and a request runs a pass.
+/// without a timer (`src/testgitea.rs`): a pass starts at the top of a turn or on a request (`/pass`), passes never overlap because one task runs
+/// them, and a wake-up only ever sweeps.
 struct Loop {
     cfg: Arc<provision::Config>,
     db: sqlx::PgPool,
@@ -153,33 +154,31 @@ struct Loop {
     every: std::time::Duration,
     /// When the next periodic pass is due. Only `turn` moves it: a wake-up and a requested pass leave the interval alone.
     due: tokio::time::Instant,
+    /// Whether provisioning has succeeded once. Until it has, nothing sweeps, wake-up or not: the Runs an earlier backend left are still interrupted
+    /// and uncommented (`announce_interrupted`), and a sweep would start their items again ahead of their comments. A later pass's protection or sweep
+    /// failing does not shut it again: those comments went out once it was open (ticket 134).
     provisioned: bool,
-    /// Whether a full pass has gone through. Before the first one nothing sweeps, wake-up or not: the Runs an earlier backend left are still
-    /// interrupted and uncommented (`announce_interrupted`), and a sweep would start their items again ahead of their comments.
-    passed: bool,
     interrupted: Vec<(i64, String, String, i64)>,
 }
 
 impl Loop {
     fn new(cfg: Arc<provision::Config>, db: sqlx::PgPool, supervisor: Arc<supervisor::Supervisor>, every: std::time::Duration, interrupted: Vec<(i64, String, String, i64)>) -> Self {
-        Loop { cfg, db, supervisor, every, due: tokio::time::Instant::now(), provisioned: false, passed: false, interrupted }
+        Loop { cfg, db, supervisor, every, due: tokio::time::Instant::now(), provisioned: false, interrupted }
     }
 
     /// The pass: provisioning, protection of every repo, the sweep, on the real clock. The periodic turn and a ctl request both run it, and only
     /// ever one at a time, so two passes cannot overlap; a request never moves `due`, so the periodic interval is the same however many it serves.
     /// A failure is logged here, as the loop always did, and also returned: `/pass` answers 500 with it, while the loop goes on (ticket 131).
-    /// `Ok` leaves `passed` set for good, so a wake-up sweeps from then on.
     async fn pass(&mut self) -> Result<Vec<String>, Failed> {
         let outcome = full_pass(&self.cfg, &self.db, &self.supervisor, &mut self.provisioned, &mut self.interrupted, 0).await;
         if let Err(failed) = &outcome {
             eprintln!("{}", failed.why);
         }
-        self.passed |= outcome.is_ok();
         outcome
     }
 
-    /// The top of a turn: a pass when one is due, and nothing at all otherwise. This is the only place a pass starts and the only place `due`
-    /// moves, so no two passes overlap, and neither a wake-up's turn nor a requested pass costs a second pass on the way round.
+    /// The top of a turn: a pass when one is due, and nothing at all otherwise. It is the only place a periodic pass starts and the only place `due`
+    /// moves, so a wake-up's turn and a requested pass each cost no second pass on the way round.
     async fn turn(&mut self) -> Option<Result<Vec<String>, Failed>> {
         if tokio::time::Instant::now() < self.due {
             return None;
@@ -194,10 +193,11 @@ impl Loop {
         Some(outcome)
     }
 
-    /// A wake-up: the sweep, and nothing else, so a delivery never provisions or protects. It runs nothing before a pass has gone through.
+    /// A wake-up: the sweep, and nothing else, so a delivery never provisions or protects. Nothing sweeps before a pass has provisioned: the
+    /// interrupted Runs' comments (`announce_interrupted`) have not gone out yet, and a sweep would start their items again ahead of them.
     async fn woken(&mut self) {
-        if !self.passed {
-            eprintln!("sweep: woken early before a pass has gone through: nothing swept");
+        if !self.provisioned {
+            eprintln!("sweep: woken early before provisioning has gone through: nothing swept");
             return;
         }
         eprintln!("sweep: woken early");
