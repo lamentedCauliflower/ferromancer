@@ -12,7 +12,7 @@
 - [x] **An unhealthy Agent in the review ports too.** The review and Rework-cap ports have an unhealthy Agent from the start, as `review.py:4` and `rework-cap.py:4` had with `unhealthy_ghoul()`, so provisioning's per-pass retry runs beside those flows.
 - [x] **One way to make a repo.** `queue()` (around 1458) and the repo at around 474 use `repo()` instead of creating it inline.
 - [x] **Two waits as strict as before.** `chat-questions.py:46` waits for exactly 2 again, not at least 2. `runs.py:111` matches `issues=\[{` again, with the `{`.
-- [x] **No partial line counted.** `chat-questions.py:23` parses SSE from `curl -m 3`, and the timeout can cut the last `data:` line, so it parses only whole lines. In `src/testgitea.rs`, `settled` (around 1489) and `tool_out` (around 1396) read whole lines only, by the same rule as `prelude.py`'s `run_events`.
+- [ ] **No partial line counted.** *(Review 2026-11-23: `chat-questions.py:23` was not changed; ticket 134 does it.)* `chat-questions.py:23` parses SSE from `curl -m 3`, and the timeout can cut the last `data:` line, so it parses only whole lines. In `src/testgitea.rs`, `settled` (around 1489) and `tool_out` (around 1396) read whole lines only, by the same rule as `prelude.py`'s `run_events`.
 - [x] **The spec matches.** `.scratch/ferromancer-v1/spec.md:104` (story 36) says the Config Mirror is regenerated on every pass, as `GLOSSARY.md` now does.
 - [x] `devenv shell -- cargo test` (twice) and `nix build .#checks.x86_64-linux.cargo-test` pass. So do the `chat-questions` and `runs` VM checks.
 
