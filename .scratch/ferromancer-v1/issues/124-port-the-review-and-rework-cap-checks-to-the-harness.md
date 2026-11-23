@@ -19,7 +19,7 @@ In the VM these are the longest chains of Runs. In the full suite `review` took 
 - [x] The pull request branch named to hurt (`review.py`, line 16: a leading `-`, `%` and `$`) stays tested end to end. The seed part runs with the harness. The systemd part (`%` and `$` in `systemd-run`'s command line) only exists in the VM: keep that assertion in a VM check that already starts Runs (e.g. `runs` or `boot`), and say where in the notes.
 - [x] The `review` and `rework-cap` checks are gone: their `mk` lines and scripts. Fix comments that point at them.
 - [x] `devenv shell -- cargo test` and `nix build .#checks.x86_64-linux.cargo-test` pass. Report the new tests' total time.
-- [ ] `nix flake check` passes
+- [x] `nix flake check` passes
 
 ## Notes
 

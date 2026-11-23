@@ -21,7 +21,7 @@ Each "N sweeps go by" sleep becomes N calls of the pass, so nothing waits on the
 - [x] `sweep` is the one check that runs Gitea's real JWT key generation (`realJwtKey = true` in its `mk` line, and the key assertion in `sweep.py`, ticket 121), so ticket 109's fix stays tested. Both move to a VM check that stays (e.g. `boot` or `recovery`) before `sweep` goes.
 - [x] The `sweep` check is gone: its `mk` line in `nix/boot-test.nix` and `nix/boot-test/sweep.py`. Fix any comment that points at it, e.g. `review.py`'s and `rework-cap.py`'s headers.
 - [x] `devenv shell -- cargo test` and `nix build .#checks.x86_64-linux.cargo-test` pass. Report the new tests' total time (the VM check took about 350 s of test script in the full suite).
-- [ ] `nix flake check` passes
+- [x] `nix flake check` passes
 
 ## Notes
 

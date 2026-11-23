@@ -2,7 +2,7 @@
 
 **What to build:** Tickets 110–119 and 121–125 make each loop faster, and move the logic checks out of VMs; this one measures the result the same way the baseline was measured and writes down which loop to use when, so the next person (or Agent) working on this repo runs the cheap loop first and the full suite last. Add a short "Testing" section to the README: the tiers, the command for each, what each catches, and what each costs on a 16-core machine, before and after.
 
-**Blocked by:** 110 (Throwaway Postgres skips disk sync), 111 (Rust dependencies cached between Nix builds), 112 (Cheap VM and store disk settings), 113 (Checks read only whole lines of a live Run's file), 114 (Sweep on request for the checks), 117 (Configurable abort grace), 118 (Split the nix check), 119 (Fewer NixOS evaluations in the flake checks), 121 (Gitea starts fast in the VM checks), 125 (Port the caps and flow checks to the harness)
+**Blocked by:** 130 (Harness tests skip the review settle wait), 110 (Throwaway Postgres skips disk sync), 111 (Rust dependencies cached between Nix builds), 112 (Cheap VM and store disk settings), 113 (Checks read only whole lines of a live Run's file), 114 (Sweep on request for the checks), 117 (Configurable abort grace), 118 (Split the nix check), 119 (Fewer NixOS evaluations in the flake checks), 121 (Gitea starts fast in the VM checks), 125 (Port the caps and flow checks to the harness)
 
 **Status:** ready-for-agent
 
@@ -28,3 +28,4 @@ The full suite's critical path at baseline: 52 s of evaluation, the 53 s package
 Per-check durations can be read back from Nix's build logs: a log file under `/nix/var/log/nix/drvs/` is created when its build starts and last written when it ends (`stat -c '%W %Y'`), and each VM check's log (`bzcat`) has the driver's `(finished: ..., in N seconds)` lines for every step.
 
 - Re-planned 2026-11-22: tickets 115 (remaining sweep sleeps) and 116 (lean fake Pi) were dropped. Most of their checks moved to the harness (122–125). If the VM checks that are left still spend long on fake Pi Runs, file that from this benchmark.
+- The unit tests alone (without the harness's scenario tests) need their own command in the README, e.g. `cargo test -- --skip testgitea::`: after ticket 125, warm `cargo test` was about 55 s, nearly all of it scenario tests (ticket 130 cuts that).

@@ -11,7 +11,7 @@
 - [x] A new flake check, `cargo-test`, runs the whole test suite (`cargo test`, with Postgres on the path for `src/testdb.rs`) against the same cached dependencies, and passes
 - [x] The package's source no longer includes `tests/` unless something outside the tests needs it: editing only a file under `tests/` leaves the package's out path unchanged (show the two `nix eval --raw .#packages.x86_64-linux.default.outPath` results)
 - [x] After a one-line change to a `.rs` file under `src/`, `nix build .#default` takes at most 20 s (baseline 66 s); report the time, and that the dependencies derivation was not rebuilt
-- [ ] `nix flake check` passes (every VM check runs the new package)
+- [x] `nix flake check` passes (every VM check runs the new package)
 
 ## Notes
 
