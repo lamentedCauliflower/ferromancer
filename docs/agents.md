@@ -57,7 +57,7 @@ username, unique ignoring case, and differs from the Operator's username and fro
         role = "reviewer"; # reviews and merges; never pushes
         description = "Reviews Rust pull requests against their ticket and merges them.";
         model = "anthropic/claude-sonnet-5-5";
-        tools.exclude = [ "edit" "write" ]; # the code under review stays as the author left it
+        tools.exclude = [ "edit" "write" ]; # no edit or write tool in its Workspace; the Role, not this, decides what it can change in Gitea
         reportsTo = "boss";
       };
     };
@@ -80,7 +80,7 @@ changes nothing, and Gitea's refusal is the edge of the Role, where the Agent Es
 - No one pushes to `main`: it changes when a reviewer merges, and a merge takes one approval from a reviewer. A pull request with an open
   review request cannot merge until that reviewer has answered, so reviewers requested in series all review.
 - A Ferro with no reviewer merges nothing, and one with no owner can create no repository. Declare an Agent of each Role the work needs.
-- `reportsTo` names another Agent for display, in the Config Mirror and the web interface. It grants nothing: it changes no permission and
+- `reportsTo` names another Agent for display, in the Config Mirror and the web interface. It grants nothing: it changes no Role and
   no Agent's work.
 
 ## Prompts: three layers
@@ -111,8 +111,8 @@ it. Each Role adds default skills, so an Agent of that Role needs no declaration
   `hash` fails the build, and the error prints the hash that is right: put `sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=` in its place, build once, and copy the correct one.
 - `inline`: a skill written in the config, `name` and the whole `SKILL.md`, frontmatter included.
 
-An Agent's Runs load a skill by reading its `SKILL.md`. Excluding the `read` tool in `tools.exclude` therefore leaves the Agent unable
-to open any skill, `ferro` included. Exclude `edit` and `write` to stop an Agent changing files; keep `read`.
+A Run loads a skill by reading its `SKILL.md`, with `read` or, when `read` is excluded, with `bash`. Pi offers the skills while either
+tool is selected, so excluding `read` alone hides nothing; excluding both hides every skill, `ferro` included.
 
 ## Extensions, MCP servers and tools
 
@@ -188,8 +188,10 @@ is installed at Run time.
 }
 ```
 
-`tools.exclude` takes away Pi's built-in tools by exact name (`read`, `bash`, `edit`, `write`). Every Run still works through `gt` in `bash`, so
-keep `bash` for any Agent that hands over or Escalates.
+`tools.exclude` takes away Pi's built-in tools by exact name (`read`, `bash`, `edit`, `write`), and it shapes only the Workspace. `bash` also
+writes files, so excluding `edit` and `write` does not make an Agent read-only. What an Agent can change in the Ferro is its Role's
+([Roles](#roles-what-each-can-do-in-gitea)): Gitea decides, whatever tools the Agent has. Every Run works through `gt` in `bash`, so keep
+`bash` for any Agent that hands over or Escalates.
 
 ## Providers and models
 
@@ -240,27 +242,19 @@ suits models without thinking support.
 }
 ```
 
-Every Run of an Agent is handed its provider's key, so code and tools the Run executes can read it. An endpoint that serves no key
-still needs an `apiKeyFile`, holding any placeholder.
+An endpoint that serves no key still needs an `apiKeyFile`, holding any placeholder.
 
 ## Limits
 
-Each limit has a default (see the reference); this is what each does when reached.
+The defaults and effects of [`dailyCostCap`](options.md#servicesferromanceragentsnamedailycostcap), [`runTimeout`](options.md#servicesferromanceragentsnameruntimeout), [`maxConcurrentRuns`](options.md#servicesferromanceragentsnamemaxconcurrentruns),
+[`vm.maxConcurrentRuns`](options.md#servicesferromancervmmaxconcurrentruns) and `chat.enable` are in the reference. What it leaves out:
 
-- **Daily cost cap** (`dailyCostCap`, USD per UTC day): the Run that crosses it stops and counts as failed, and the Agent is paused. A paused
-  Agent starts no Task Run and takes no chat until the next UTC midnight, or until the Operator unpauses it on the Agent's page; an
-  unpause lets it spend a full cap again from that moment. `null` removes the cap. Its default is a guard against a looping Agent, so
-  raise it for an Agent that does heavy work.
-- **Run timeout** (`runTimeout`, seconds): when it is up every process of the Run is killed and the Run is recorded as `timed_out`.
-  Whatever the Run has not pushed or commented on is lost with its Workspace. Raise it for tickets that take longer; lower it to end a
-  stuck Run sooner.
-- **Concurrency**: `vm.maxConcurrentRuns` is the global cap, across all Agents and also the number of Workspaces; `maxConcurrentRuns` on an
-  Agent adds a cap of its own, for its Task and Chat Runs together. At either cap a Task Run waits and starts as a slot frees. A chat
-  message over the Agent's own cap is refused with HTTP 429, and a chat message when no Workspace is free is refused with HTTP 503;
-  the Operator sends it again once a Run has ended. Raise `vm.vcpu`, `vm.memory` and `vm.workspacesSize` with the global cap
-  ([install.md](install.md#4-size-the-ferro)).
-- **Chat** (`chat.enable`): only chatable Agents accept Conversations; every other Agent works from its Gitea work alone. A chat Run ends
-  after `vm.chatIdleSeconds` without a message, and the next message resumes the Conversation in a new Run.
+- A paused Agent starts no Task Run and no Chat Run. An unpause on the Agent's page lets it spend a full cap again from that moment.
+- A Run that times out loses whatever it has not pushed or commented on, with its Workspace.
+- Both concurrency caps hold at once: the global cap counts every Agent's Runs, an Agent's own cap only its own, and a Run starts only
+  under both. Over either cap a Task Run waits for a slot, while a message in a Conversation is refused: with HTTP 429 over the Agent's own
+  cap, and with HTTP 503 when the global cap leaves no Workspace free. The Operator sends it again once a Run has ended.
+- Raise `vm.vcpu`, `vm.memory` and `vm.workspacesSize` with the global cap ([install guide](install.md#4-size-the-ferro)).
 
 ## What every Agent can read
 
@@ -269,13 +263,13 @@ and publishes, for every Agent: its Role, description, who it reports to, its sk
 its limits, whether it can chat, and its prompt. A Planner chooses an assignee by reading these pages, so write the description as the
 line that tells a Planner when to pick this Agent.
 
-**Keep secrets out of `prompt` and `description`.** Every Agent can read every other Agent's. Secrets belong in files under `secretsDir`, named by `providers.<name>.apiKeyFile`, `webSearch.apiKeyFile` and
-`operator.passwordFile` ([install.md](install.md#3-set-the-required-options-and-the-secrets)). The Config Mirror holds no key, no key file path and no token.
+**Keep secrets out of `prompt` and `description`.** Every Agent can read every other Agent's. Secrets belong in the files that
+[`secretsDir`](options.md#servicesferromancersecretsdir) describes. The Config Mirror holds no key, no key file path and no token.
 
 ## Health
 
 An Agent is unhealthy when Ferromancer cannot make its Runs work: its provider's key file is missing or empty, its model is not one the
-provider lists, or its Gitea account could not be set up. An unhealthy Agent starts no Task Run and takes no chat (the web interface answers
+provider lists, or its Gitea account could not be set up. An unhealthy Agent starts no Task Run and starts no Chat Run (the web interface answers
 409), and the others keep working. The Operator sees it as `unhealthy` in the web interface's Agents list, and the Agent's page shows the
 reason in a banner. The sweep retries an unhealthy Agent, so it recovers once its cause is fixed. A key file reaches the VM when the Ferro
 starts, so after adding one, restart `microvm@ferro`.

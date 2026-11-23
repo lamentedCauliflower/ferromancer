@@ -250,7 +250,10 @@ ${failures ./nix/dev-vm-example.nix}";
             agentFailures = lib.concatMap (f: map (a: "${f}: ${a.message}") (lib.filter (a: !a.assertion) agentHosts.${f}.config.assertions)) agentFiles;
             agentCfgs = map (f: agentHosts.${f}.config.services.ferromancer) agentFiles;
             agentRoles = lib.sort (a: b: a < b) (lib.unique (lib.concatMap (c: lib.mapAttrsToList (_: a: a.role) c.agents) agentCfgs));
-            agentMirrors = map (f: builtins.deepSeq agentHosts.${f}.config.microvm.vms.ferro.config.config.ferromancer.mirror true) agentFiles;
+            # Each example Agent's bundle, instantiated: a .drv path forces every skill source and extension attribute (a malformed one fails
+            # the evaluation) and fetches and builds nothing. The Config Mirror alone would force only the skill names.
+            agentBundles = map (c: lib.mapAttrs (_: b: b.drvPath)
+              (import ./nix/bundle.nix { inherit pkgs lib; inherit (c) agents providers; operator = c.operator.username; inherit (c) org; webSearch = c.webSearch.apiKeyFile != null; })) agentCfgs;
             agentsGuide = builtins.readFile ./docs/agents.md;
             agentsUnquoted = lib.filter (f: !lib.hasInfix (builtins.readFile (agentsDir + "/${f}")) agentsGuide) agentFiles;
             installDir = ./nix/examples/install;
@@ -272,7 +275,7 @@ ${failures ./nix/dev-vm-example.nix}";
           assert lib.assertMsg (agentFailures == [ ]) "the Agents guide's examples have failing assertions: ${lib.concatStringsSep "; " agentFailures}";
           assert lib.assertMsg (agentRoles == [ "implementer" "owner" "planner" "reviewer" ]) "the Agents guide's examples must declare an Agent of every Role (got ${toString agentRoles})";
           assert lib.assertMsg (lib.any (c: lib.any (p: p.api != null) (lib.attrValues c.providers)) agentCfgs) "the Agents guide's examples must include a provider with an endpoint of its own";
-          assert lib.assertMsg (lib.all lib.id agentMirrors) "the Agents guide's examples must build their Agents' bundles";
+          assert lib.assertMsg (builtins.deepSeq agentBundles true) "the Agents guide's examples must instantiate their Agents' bundles";
           assert lib.assertMsg (agentsUnquoted == [ ]) "docs/agents.md must quote these files of nix/examples/agents verbatim: ${toString agentsUnquoted}";
           assert lib.assertMsg (example == "") "the dev host of the example config has a failing assertion: ${example}";
           assert mirrorChecks;

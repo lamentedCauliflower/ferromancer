@@ -5,8 +5,8 @@ flake from "no Ferro" to "the Operator signs in". Each step ends on a state you 
 
 [docs/options.md](options.md) lists every option with its type, default and effect. This guide names an option only for the reason it
 matters; look the value up there. The vocabulary (Ferro, Operator, Agent) is in [GLOSSARY.md](../GLOSSARY.md). Writing Agents is the
-[Agents guide](agents.md)'s job; a Ferro with zero Agents is valid and runs Gitea and the web interface alone, which is the right first install. To try a Ferro without a NixOS host or root, use the [dev VM](dev-vm.md); it runs the same
-module.
+[Agents guide](agents.md)'s job; a Ferro with zero Agents is valid and runs Gitea and the web interface alone, which is the right first
+install. To try a Ferro without a NixOS host or root, use the [dev VM](dev-vm.md); it runs the same module.
 
 ## 1. Check the host
 
@@ -27,7 +27,7 @@ Podman versions in it, and whether Ferromancer's patches to Gitea and Podman sti
 [src/pi.rs](../src/pi.rs)) still holds. Ferromancer's own checks run against the nixpkgs in its `flake.lock`. To run exactly that, make the
 host follow it: in the flake below, replace the host's `nixpkgs.url` line with `nixpkgs.follows = "ferromancer/nixpkgs";` and delete
 `inputs.nixpkgs.follows = "nixpkgs";` from the `ferromancer` input. The whole host then runs that nixpkgs revision, which is
-`nixos-unstable` as of the lock, not only the Ferro; evaluating the example that way gives a `.drv` of the locked revision. Keep your own
+the one `flake.lock` pins, not only the Ferro; evaluating the example that way gives a `.drv` of the locked revision. Keep your own
 nixpkgs when the host must stay on its release, and expect a rebuild to fail on a patch that no longer applies. Deleting only the
 `ferromancer` input's `follows` line does not pin the VM: it pins Ferromancer's backend package, and the VM still takes the host's nixpkgs.
 
@@ -84,10 +84,8 @@ Secrets live in files that never enter the Nix store:
   outside it, including a store path such as `./key` or `"${./key}"`, fails the evaluation.
 - Only the files the options name are copied, root-only, into the VM on each start of the Ferro. Rotate a secret by changing the file and
   restarting `microvm@ferro`.
-- A named file that is missing is skipped, and the Ferro still starts. The host's `journalctl -u ferromancer-secrets` names the file. What
-  breaks depends on the file: a missing provider key leaves the Agents on that provider unhealthy; a missing web-search key leaves
-  `web_search` failing; a missing `operator.passwordFile` fails the guest's `ferromancer-bootstrap` unit, so no Operator account exists and
-  nobody can sign in. In the guest, `systemctl status ferromancer-bootstrap` shows it.
+- What a missing file does to the Ferro is under [`secretsDir`](options.md#servicesferromancersecretsdir) in the reference. The one to get right is `operator.passwordFile`:
+  without it no Operator account exists and nobody can sign in. In the guest, `systemctl status ferromancer-bootstrap` shows it.
 - sops-nix's `sops.secrets.<name>.path` is that string (default `/run/secrets/<name>`). Its defaults, owner root and mode 0400, suit the
   Ferro. sops-nix asserts that the host has a key source (`sops.age.keyFile`, as here, or the host's SSH key via `services.openssh`); see its README.
 
@@ -154,11 +152,8 @@ The VM is as big as `vm.*` says; its three volumes are sparse images in `/var/li
   with what Runs build.
 - A volume's size applies only when its image is created. Choose the three sizes before the first start; a later change leaves the image as it is.
 
-Done when this prints the sizes you chose, all three volumes included:
-
-```sh
-nix eval --json .#nixosConfigurations.myhost.config.services.ferromancer.vm
-```
+Done when the evaluation of step 3 prints a `.drv` path again with the sizes set. It fails on `vm.memory = 2048` and on a value of the
+wrong type, and the message names the option.
 
 ## 5. Rebuild
 
@@ -175,20 +170,20 @@ Done when `nixos-rebuild` exits 0 and `systemctl is-active microvm@ferro` prints
 ## 6. Reach Gitea and sign in
 
 Done when this prints `303` within a few minutes of the first boot: the backend answers and sends a browser to its sign-in. A `502`,
-"connection refused" or a timeout means the VM is still booting, or the firewall is closed:
+"connection refused" or a timeout means the VM is still booting, or the firewall is closed. Leave off `:<port>` only when `port` is 80:
 
 ```sh
-curl -s -o /dev/null -w '%{http_code}\n' http://ferro.example.com/
+curl -s -o /dev/null -w '%{http_code}\n' http://ferro.example.com:<port>/
 ```
 
 Done when the Operator signs in. The API accepts the Operator's username and password, and answers with Gitea's version as JSON
 (`{"version":...}`):
 
 ```sh
-curl -u alice http://ferro.example.com/gitea/api/v1/version   # curl asks for the password
+curl -u alice http://ferro.example.com:<port>/gitea/api/v1/version   # curl asks for the password
 ```
 
-The web interface is at `http://ferro.example.com/`: it redirects to `/auth/login`, which signs in through Gitea. Only Gitea
+The web interface is at `http://ferro.example.com:<port>/`: it redirects to `/auth/login`, which signs in through Gitea. Only Gitea
 administrators may sign in, and the Operator is one. Gitea itself is at `/gitea/`, with the same account.
 
 The Ferro is installed. Declare Agents with the [Agents guide](agents.md).

@@ -1,0 +1,22 @@
+# 07a: Fixes from the final review
+
+**What to build:** Five findings from the final review of the docs tickets, fixed. The Agents guide states what tool exclusion does and does not do, as Pi's source shows; the dev VM page agrees with the install guide on secrets; the Agents guide keeps only what the options do not say, and the secrets guidance has one home; the example check forces each example Agent's bundle; the install guide's small slips are corrected.
+
+**Blocked by:** 06a, 07
+
+**Status:** done
+
+- [x] 1. Tool exclusion overclaims. Pi offers skills while `read` or `bash` is selected, so excluding `read` alone hides nothing, and `bash` writes files, so excluding `edit` and `write` does not make an Agent read-only. Correct `docs/agents.md` and the comment in `nix/examples/agents/roles.nix`; say that the Role in Gitea decides what an Agent can change in the Ferro and that tools shape only the Workspace.
+- [x] 2. `docs/dev-vm.md` says "either file may be missing", against the install guide: a missing Operator password file fails `ferromancer-bootstrap`, so no Operator exists; only a missing provider key is harmless.
+- [x] 3. The Agents guide's Limits section restates option descriptions, and the secrets guidance is repeated across `agents.md`, `install.md` and the option descriptions. Keep only what the options do not say, and give the secrets guidance one home.
+- [x] 4. The example check's "must build their Agents' bundles" forces only `skillNames`, so a malformed extension passes. Force each bundle deeply enough to catch it at evaluation, with no fetch and no build; red first.
+- [x] 5. Nits: `:<port>` in step 6's `curl` URLs; no branch name in `docs/install.md` for the lock; a step 4 criterion that can fail; "permission" and bare "chat" in `docs/agents.md`; the run-on line 8 of `docs/install.md`.
+
+## Notes
+
+- Item 1, from Pi 1.6.0's `dist/core/system-prompt.js` (lines 100 to 108): `skillFileReadTool` is the first of `read`, `bash` found among the declared tools, else `"indirect"` when either is merely selected; skills reach the prompt whenever it is defined, and `formatSkillsForPrompt` (`dist/core/skills.js`) says "Use bash to load a skill's file" when `bash` is the reader. So skills vanish only with both excluded. The guide's tool paragraph and the example's comment now say that tools shape only the Workspace and the Role decides what an Agent can change in the Ferro. Not run: a real Pi with `read` excluded (the claim is from the source).
+- Item 2: `docs/dev-vm.md` now says the Operator password is required and a missing provider key leaves only its Agents unhealthy, and links the `secretsDir` entry of the reference.
+- Item 3: the Limits section keeps the pause and unpause consequences, the lost work on a timeout, the two caps holding at once with the 429 and 503 refusals, and raising `vm.*` with the cap; the option defaults and effects are links. The secrets home is the `secretsDir` option: `docs/install.md` keeps how to name and rotate the files and the one that locks the Operator out, and links the rest; `docs/agents.md` is one line and a link; the provider-key exposure sentence is left to the `apiKeyFile` description. The option anchors (`options.md#servicesferromanceragentsnamedailycostcap`, `#servicesferromancersecretsdir`, ...) are GitHub's slugs of the generated headings, not checked in a renderer. No option description changed, so `docs/options.md` is unchanged.
+- Item 4: red first. With `version` renamed to `vers` in `skills-and-tools.nix`, the old check passed (the evaluation reached the next assertion, the verbatim quote of the guide). The new check imports `nix/bundle.nix` for each example host's config and forces each bundle's `drvPath`, which forces every skill source and extension attribute; it failed with "The option `...extensions."[definition 1-entry 1]".npm.vers' does not exist". Instantiating writes `.drv` files and fetches and builds nothing. Reverted the rename, green. The message now says "instantiate".
+- Item 5: step 6 URLs carry `:<port>` with a note to leave it off at 80; the lock is named by `flake.lock`; step 4's criterion is the step 3 evaluation printing a `.drv` again, which fails on `vm.memory = 2048` (the replaced `nix eval --json ...vm` could not fail); "permission" is "Role" and bare "chat" is "Chat Run" or "Conversation" in `docs/agents.md`; the run-on line of `docs/install.md` is wrapped.
+- Checks: `assertions`, `agent-assertions`, `options-doc`, `pi-bundle` pass. No VM check run (the module is unchanged).

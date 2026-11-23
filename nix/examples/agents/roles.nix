@@ -38,7 +38,7 @@
         role = "reviewer"; # reviews and merges; never pushes
         description = "Reviews Rust pull requests against their ticket and merges them.";
         model = "anthropic/claude-sonnet-5-5";
-        tools.exclude = [ "edit" "write" ]; # the code under review stays as the author left it
+        tools.exclude = [ "edit" "write" ]; # no edit or write tool in its Workspace; the Role, not this, decides what it can change in Gitea
         reportsTo = "boss";
       };
     };

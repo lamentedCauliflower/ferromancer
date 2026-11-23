@@ -8,7 +8,7 @@ Run the commands from a checkout of this repo.
 
 ```sh
 mkdir -p ~/ferro-dev/secrets
-echo 'a long Operator password' > ~/ferro-dev/secrets/op
+echo 'a long Operator password' > ~/ferro-dev/secrets/op   # required: without it no Operator exists
 echo 'sk-ant-...' > ~/ferro-dev/secrets/anthropic   # optional: the provider key for `anthropic` Agents
 chmod 600 ~/ferro-dev/secrets/*
 nix run .#dev-vm -- --dir ~/ferro-dev/state --secrets ~/ferro-dev/secrets
@@ -17,7 +17,9 @@ nix run .#dev-vm -- --dir ~/ferro-dev/state --secrets ~/ferro-dev/secrets
 - Port: only `127.0.0.1:8080`. The UI is at <http://localhost:8080/>, Gitea at <http://localhost:8080/gitea/> (sign in as `op`
   with the password from `secrets/op`).
 - Secrets: `secrets/op` is the Operator's Gitea password and `secrets/anthropic` a provider key. That whole directory is shared
-  read-only into the VM (the guest reads only those two); it never enters the Nix store, and either file may be missing.
+  read-only into the VM (the guest reads only those two) and never enters the Nix store. Without `op` no Operator account exists and
+  nobody can sign in; without `anthropic` only the `anthropic` Agents are unhealthy. What a missing file does is under
+  [`secretsDir`](options.md#servicesferromancersecretsdir).
 - State: `--dir` holds the three volume images (`state.img`, `workspaces.img`, `nix-store-*.img`), the VM's sockets and nothing
   else secret. Deleting it starts from scratch. One VM per directory.
 - The terminal is the guest's serial console, already logged in as root, for `findmnt /state/workspaces` or `journalctl -b`.
@@ -69,5 +71,5 @@ From your own flake, the same as one package (`nix run . -- --dir ... --secrets 
 }
 ```
 
-A secret file name must be under `/secrets` (the `secretsDir` placeholder) and may be missing: a store path or any other path fails
-the eval with an assertion, so neither a secret nor its real path ever reaches the Nix store.
+A secret file name must be under `/secrets` (the `secretsDir` placeholder): a store path or any other path fails the eval with an
+assertion, so neither a secret nor its real path ever reaches the Nix store.
