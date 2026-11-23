@@ -203,7 +203,7 @@ in
       ferromancer.package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
       ferromancer = {
         inherit (cfg) org agents;
-        inherit (cfg.vm) maxConcurrentRuns chatIdleSeconds;
+        inherit (cfg.vm) maxConcurrentRuns chatIdleSeconds stateSize workspacesSize nixStoreSize;
         inherit (cfg) runRetentionDays;
         operator = cfg.operator // { passwordFile = toGuest cfg.operator.passwordFile; };
         providers = lib.mapAttrs (_: p: p // { apiKeyFile = toGuest p.apiKeyFile; }) cfg.providers;

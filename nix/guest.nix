@@ -7,19 +7,33 @@ let
   # Non-secret config the backend reads at start.
   configFile = pkgs.writeText "ferromancer.json" (builtins.toJSON {
     operator = cfg.operator.username;
-    inherit (cfg) org agents maxConcurrentRuns chatIdleSeconds runRetentionDays;
-    mirror = mirrorFiles;
+    inherit (cfg) org agents maxConcurrentRuns chatIdleSeconds runRetentionDays mirror;
     piCommand = cfg.pi.command;
     modelsFile = "${cfg.pi.models}";
   });
-  # The Config Mirror's files (path to text): what Agents may know of each Agent, never a key, a key file or a token.
+  # The Config Mirror's files (path to text): what Agents may know of their Ferro and of each Agent, never a key, a key file or a token.
   mirrorFiles = let
     list = xs: if xs == [ ] then "none" else lib.concatStringsSep ", " xs;
+    usd = n: lib.head (builtins.match "([0-9]+(\\.[0-9]*[1-9])?)\\.?0*" (toString n)); # 2.5 and not 2.500000
   in {
     "AGENTS.md" = ''
       # Agents
 
+      The Ferro's own values are in [ENVIRONMENT.md](ENVIRONMENT.md).
+
       ${lib.concatStringsSep "\n" (lib.mapAttrsToList (n: a: "- [${n}](agents/${n}.md), ${a.role}: ${a.description}") cfg.agents)}
+    '';
+    "ENVIRONMENT.md" = ''
+      # Environment
+
+      - Gitea root URL: ${cfg.rootUrl}. Start every link you write in an issue or comment with it, so the Operator can follow it.
+      - Org: ${cfg.org}. Every repository you work in is `${cfg.org}/<repo>`.
+      - Concurrent Runs: ${toString cfg.maxConcurrentRuns}. Across all Agents; with that many Runs going, your next item waits for one to end.
+      - Chat idle time: ${toString cfg.chatIdleSeconds} seconds. A chat Run ends after that long without a message and its Workspace is wiped, so push what must survive before you wait.
+      - Transcript retention: ${toString cfg.runRetentionDays} days. Your transcript is deleted that long after your Run ends: comments and commits are what lasts.
+      - State volume: ${toString cfg.stateSize} GiB. Every repository, comment and transcript lives in it, so keep large binaries out of git.
+      - Workspaces volume: ${toString cfg.workspacesSize} GiB. The Workspaces of all running Runs share it (clones, build output, container images); when it is full, Runs fail on writes.
+      - Nix store volume: ${toString cfg.nixStoreSize} GiB. What every Run builds or downloads with nix lands here, and a weekly garbage collection trims it; when it is full, builds fail.
     '';
   } // lib.mapAttrs' (n: a: lib.nameValuePair "agents/${n}.md" ''
     # ${n}
@@ -27,6 +41,12 @@ let
     - Role: ${a.role}
     - Description: ${a.description}
     - Reports to: ${if a.reportsTo == null then "none" else a.reportsTo}
+    - Model: ${a.model}
+    - Thinking: ${if a.thinking == null then "Pi's default" else a.thinking}
+    - Daily cost cap: ${if a.dailyCostCap == null then "none" else "${usd a.dailyCostCap} USD per UTC day. Past it your Run stops and you wait for the next UTC midnight."}
+    - Run timeout: ${toString a.runTimeout} seconds. Then every process of your Run is killed, so push and comment before.
+    - Concurrency: ${if a.maxConcurrentRuns == null then "none of its own, only the global cap of ${toString cfg.maxConcurrentRuns} Runs" else "${toString a.maxConcurrentRuns} Runs of this Agent at once, chat included. The rest wait."}
+    - Chat: ${if a.chat.enable then "yes, the Operator can talk with this Agent" else "no, this Agent works from Gitea only"}
     - Skills: ${list bundles.${n}.skillNames}
     - Tools excluded: ${list a.tools.exclude}
 
@@ -339,6 +359,28 @@ in
     type = lib.types.ints.positive;
     default = 15 * 60;
     description = "How long a Chat Run waits for the next message before it ends (see the host option of the same name).";
+  };
+  options.ferromancer.stateSize = lib.mkOption {
+    type = lib.types.ints.positive;
+    default = 10;
+    description = "GiB of the state volume, for the Config Mirror only: the host module creates the volume (see the host option `vm.stateSize`).";
+  };
+  options.ferromancer.workspacesSize = lib.mkOption {
+    type = lib.types.ints.positive;
+    default = 40;
+    description = "GiB of the Workspaces volume, for the Config Mirror only (see the host option `vm.workspacesSize`).";
+  };
+  options.ferromancer.nixStoreSize = lib.mkOption {
+    type = lib.types.ints.positive;
+    default = 20;
+    description = "GiB of the Nix store volume, for the Config Mirror only (see the host option `vm.nixStoreSize`).";
+  };
+  options.ferromancer.mirror = lib.mkOption {
+    type = lib.types.attrsOf lib.types.str;
+    internal = true;
+    readOnly = true;
+    default = mirrorFiles;
+    description = "The Config Mirror's files, path to text; the flake's checks read it.";
   };
   options.ferromancer.runRetentionDays = lib.mkOption {
     type = lib.types.ints.positive;

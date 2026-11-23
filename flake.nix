@@ -195,9 +195,39 @@ ${failures ./nix/dev-vm-example.nix}";
             fails = list: lib.concatStringsSep "; " (map (a: a.message) (lib.filter (a: !a.assertion) list));
             default = fails host.config.assertions;
             example = fails (devHost ./nix/dev-vm-example.nix).config.assertions;
+            # The Config Mirror of a host that sets every value away from its default (ticket docs/03: what a Run reads of its Ferro).
+            sample = hostWith { services.ferromancer = {
+              webSearch.apiKeyFile = "/run/secrets/brave";
+              org = "acme"; port = 8080; runRetentionDays = 7;
+              vm = { maxConcurrentRuns = 3; chatIdleSeconds = 600; stateSize = 11; workspacesSize = 41; nixStoreSize = 21; };
+              agents.capped = agent // { thinking = "high"; dailyCostCap = 2.5; runTimeout = 600; maxConcurrentRuns = 2; chat.enable = true; };
+              agents.loose = agent // { dailyCostCap = null; };
+            }; };
+            inherit (sample.config.microvm.vms.ferro.config.config.ferromancer) mirror;
+            # Every secret path, as the host names it and as the guest does (/run/host-secrets), and the directory itself.
+            secretPaths = let c = sample.config.services.ferromancer; in
+              [ c.secretsDir "/run/host-secrets" ] ++ lib.concatMap (p: [ p (lib.replaceStrings [ c.secretsDir ] [ "/run/host-secrets" ] p) ])
+                ([ c.operator.passwordFile c.webSearch.apiKeyFile ] ++ lib.mapAttrsToList (_: p: p.apiKeyFile) c.providers);
+            has = file: lib.all (needle: lib.assertMsg (lib.hasInfix needle mirror.${file}) "${file} lacks '${needle}':\n${mirror.${file}}");
+            mirrorChecks =
+              has "AGENTS.md" [ "[ENVIRONMENT.md](ENVIRONMENT.md)" ]
+              && has "ENVIRONMENT.md" [
+                "- Gitea root URL: http://localhost:8080/gitea/" "- Org: acme" "- Concurrent Runs: 3" "- Chat idle time: 600 seconds"
+                "- Transcript retention: 7 days" "- State volume: 11 GiB" "- Workspaces volume: 41 GiB" "- Nix store volume: 21 GiB"
+              ]
+              && has "agents/capped.md" [
+                "- Model: anthropic/m" "- Thinking: high" "- Daily cost cap: 2.5 USD" "- Run timeout: 600 seconds"
+                "- Concurrency: 2 Runs of this Agent" "- Chat: yes"
+              ]
+              && has "agents/loose.md" [
+                "- Thinking: Pi's default" "- Daily cost cap: none" "- Run timeout: 7200 seconds"
+                "- Concurrency: none of its own, only the global cap of 3 Runs" "- Chat: no"
+              ]
+              && lib.all (f: lib.all (p: lib.assertMsg (!lib.hasInfix p mirror.${f}) "${f} holds the secret path ${p}") secretPaths) (lib.attrNames mirror);
           in
           assert lib.assertMsg (default == "") "the default host has a failing assertion: ${default}";
           assert lib.assertMsg (example == "") "the dev host of the example config has a failing assertion: ${example}";
+          assert mirrorChecks;
           pkgs.runCommand "assertions" { } "touch $out";
         # Bad Agent config fails the build with a message that names the problem; zero Agents is fine (`runner`).
         agent-assertions =

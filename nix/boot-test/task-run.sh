@@ -77,6 +77,7 @@ if [ "$repo" = ferro/gtr ]; then  # `gt` as the Agent on the Run's loopback, the
   echo "issues=$(gt issue list --repo $repo --json number)"
   echo "html-url=$(gt api repos/$repo --jq .html_url)"  # the root URL, as Gitea hands it out
   echo "clone-url=$(gt repo view $repo --json clone_url --jq .clone_url)"
+  echo "environment=$(gt api 'repos/ferro/config/raw/ENVIRONMENT.md?ref=main' | grep -cE '^- (Org: ferro|Concurrent Runs: 2)\.')"  # the Config Mirror's ENVIRONMENT.md
   git clone -q "$(gt repo view $repo --json clone_url --jq .clone_url)" $tmp/c && echo "cloned=$(git -C $tmp/c rev-parse --abbrev-ref HEAD)"  # git reaches the root URL on the loopback (insteadOf)
   echo "gt-clone=$(gt repo clone $repo $tmp/g 2>&1 | grep -c 'does not match the selected instance')"  # documented: gt itself cannot
   echo "token-files=$(printf %s "$GITEA_TOKEN" | grep -rlaF -f - $HOME | wc -l) control-files=$(printf %s "$(git config user.name)" | grep -rlaF -f - $HOME | wc -l)"
