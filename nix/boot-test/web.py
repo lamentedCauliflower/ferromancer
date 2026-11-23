@@ -119,7 +119,6 @@ for t in ["unused", "build it"]:
 ferro.succeed(boss("/repos/ferro/r2/issues/2", '{"assignees":["dev"]}', "PATCH") + " | grep -q 201")
 ferro.wait_until_succeeds(f"test $({psql} \"select count(*) from runs where repo = 'ferro/r2' and issue = 2 and state = 'succeeded'\") = 1")
 rid = sql("select id from runs where repo = 'ferro/r2'")
-session = ferro.succeed(f"cat /state/ferromancer/runs/{rid}.jsonl")
 ferro.succeed(boss("/orgs/ferro/repos", '{"name":"r3","auto_init":true,"default_branch":"main"}') + " | grep -q 201")
 ferro.succeed(boss("/repos/ferro/r3/issues", '{"title":"another"}') + " | grep -q 201")
 ferro.succeed(boss("/repos/ferro/r3/issues/1", '{"assignees":["dev"]}', "PATCH") + " | grep -q 201")
@@ -183,7 +182,7 @@ run_json = lambda i: json.loads(ferro.succeed(f"curl -sf -b /tmp/op2 '{ui}/api/r
 d = run_json(rid)
 assert (d["id"], d["agent"], d["state"], d["trigger"], d["repo"], d["issue"], d["exit_reason"]) == (int(rid), "dev", "succeeded", "issue", "ferro/r2", 2, "settled"), d
 assert d["item_url"] == f"{ui}/gitea/ferro/r2/issues/2" and d["started_at"] <= d["ended_at"], d
-events = [json.loads(l) for l in session.splitlines()]
+events = run_events(rid)
 assistant = [e for e in events if e["type"] == "message_end" and e["message"]["role"] == "assistant"]
 assert d["tokens"] == 15 * len(assistant) and abs(d["cost"] - 0.001 * len(assistant)) < 1e-9, d  # the fake Pi's fixed usage, summed
 # The Run row recorded the same at its end, from the usage events.
@@ -347,7 +346,7 @@ ferro.succeed("touch /run/hold")
 # A Run started by hand (no item), cancelled twice at once: both are answered, one of them 200, and nothing of the Run is left.
 mid = int(ferro.succeed(start("dev")))
 ferro.wait_until_succeeds(f"{psql} \"select state from runs where id = {mid}\" | grep -qx running")
-ferro.wait_until_succeeds(f"grep -q 'run/hold' /state/ferromancer/runs/{mid}.jsonl")
+wait_line(mid, "run/hold")
 muser = sql(f"select workspace_user from runs where id = {mid}")
 ferro.succeed(f"pgrep -u {muser} fake-pi")
 both = f"curl -s -b /tmp/op2 -H 'Origin: {ui}' -X POST -o /dev/null -w '%{{http_code}}\\n' {ui}/api/runs/{mid}/cancel"
@@ -364,7 +363,7 @@ ferro.succeed(boss("/repos/ferro/cx/issues", '{"title":"stop me","assignees":["d
 cx = f"{psql} \"select count(*) from runs where repo = 'ferro/cx'\""
 ferro.wait_until_succeeds(f"{psql} \"select state from runs where repo = 'ferro/cx'\" | grep -qx running")
 cid = int(sql("select id from runs where repo = 'ferro/cx'"))
-ferro.wait_until_succeeds(f"grep -q 'run/hold' /state/ferromancer/runs/{cid}.jsonl")
+wait_line(cid, "run/hold")
 cuser = sql(f"select workspace_user from runs where id = {cid}")
 assert sql("select repo || issue from claims") == "ferro/cx1"
 assert cancel(cid, f"-H 'Origin: {ui}'")[0] == "401"  # no session
@@ -398,7 +397,7 @@ assert said("cx", 1, "dev") == [started(cid, "stop me"), cancelled(cid)]
 ferro.succeed(op + "/repos/ferro/cx/issues/1/comments -d '{\"body\":\"go on, then\"}' -o /dev/null")
 ferro.wait_until_succeeds(f"test $({cx}) = 2")
 cid2 = int(sql("select max(id) from runs where repo = 'ferro/cx'"))
-ferro.wait_until_succeeds(f"grep -q 'run/hold' /state/ferromancer/runs/{cid2}.jsonl")  # the unit is up, and the fake Pi in its sleep
+wait_line(cid2, "run/hold")  # the unit is up, and the fake Pi in its sleep
 assert cancel(cid2)[0] == "200"
 ferro.wait_until_succeeds("test $(" + psql + " 'select count(*) from claims') = 0")
 ferro.sleep(8)

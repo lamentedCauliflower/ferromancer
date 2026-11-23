@@ -16,7 +16,7 @@ users = set()
 for row in ferro.succeed(f"{psql} 'select id, workspace_user, exit_reason, ended_at >= started_at, agent from runs order by id'").splitlines():
     rid, user, reason, ordered, agent = row.split("|")
     assert (reason, ordered) == ("settled", "t"), row
-    events = [json.loads(l) for l in ferro.succeed(f"cat /state/ferromancer/runs/{rid}.jsonl").splitlines()]
+    events = run_events(rid)
     out = [e["result"]["content"][0]["text"] for e in events if e["type"] == "tool_execution_end"]
     assert out[0].strip() == "root", out  # uid 0 in its own user namespace, which is the pool user outside (pgrep -u below)
     assert out[1].strip() == "0", out  # home empty at start
@@ -108,7 +108,7 @@ ferro.succeed(boss("/orgs/ferro/repos", '{"name":"gtr","auto_init":true,"default
 ferro.succeed(boss("/repos/ferro/gtr/issues", '{"title":"gt","assignees":["dev"]}') + " | grep -q 201")
 ferro.wait_until_succeeds(f"{psql} \"select count(*) from runs where repo = 'ferro/gtr' and state = 'running'\" | grep -qx 1")
 grun, guser = sql("select id || ' ' || workspace_user from runs where repo = 'ferro/gtr'").split()
-ferro.wait_until_succeeds(f"grep -q 'issues=\\[{{' /state/ferromancer/runs/{grun}.jsonl")
+wait_line(grun, r"issues=\[")
 gt = dict(l.split("=", 1) for l in next(o for o in tool_out(grun) if "gt-done" in o).splitlines() if "=" in l)
 assert "-gitea-cli-2.0.0/bin/gt" in ferro.succeed(f"readlink -f {gt['path']}"), gt  # Gitea's gt, not nixpkgs' USB one
 assert gt["login"] == "dev" and json.loads(gt["issues"]) == [{"number": 1}], gt

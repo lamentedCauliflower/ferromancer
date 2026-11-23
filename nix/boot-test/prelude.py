@@ -80,7 +80,20 @@ sock = "--unix-socket /run/ferromancer/ctl.sock -H 'Content-Type: application/js
 start = lambda agent: f"sudo -u ferromancer curl -sf {sock} -d '{{\"agent\":\"{agent}\",\"prompt\":\"go\"}}'"
 # Only a Chat Run's Pi is started with the ask_operator extension (`-e`); Task Runs have no such tool.
 argv = lambda user: ferro.succeed(f"tr '\\0' ' ' < /proc/$(pgrep -u {user} fake-pi)/cmdline")
-tool_out = lambda run: [e["result"]["content"][0]["text"] for e in map(json.loads, ferro.succeed(f"cat /state/ferromancer/runs/{run}.jsonl").splitlines()) if e["type"] == "tool_execution_end"]
+
+
+def run_events(run):
+    """The Run's events so far: whole lines only, since the backend appends to the file while a check reads it, so a last line whose newline is not there yet is not an event yet."""
+    return [json.loads(l) for l in ferro.succeed(f"cat /state/ferromancer/runs/{run}.jsonl").split("\n")[:-1]]
+
+
+def wait_line(run, pattern, n=1, **kw):
+    """Wait until the Run's file has `n` whole lines matching `pattern`, by the same rule as run_events."""
+    f = f"/state/ferromancer/runs/{run}.jsonl"
+    ferro.wait_until_succeeds(f'test $(grep -c -- {shlex.quote(pattern)} {f}) -ge {n} && [ -z "$(tail -c1 {f})" ]', **kw)
+
+
+tool_out = lambda run: [e["result"]["content"][0]["text"] for e in run_events(run) if e["type"] == "tool_execution_end"]
 
 # The Operator's API, as the UI uses it (the cookie in /tmp/op2).
 get = lambda path: json.loads(ferro.succeed(f"curl -sf -b /tmp/op2 '{ui}/api/agents{path}'"))
@@ -103,6 +116,6 @@ def ask(c, text):
     run = m["run"]
     assert list(m) == ["run"], m
     settled[run] = settled.get(run, 0) + 1
-    ferro.wait_until_succeeds(f"test $(grep -c agent_settled /state/ferromancer/runs/{run}.jsonl) -ge {settled[run]}")
-    said = [b["text"] for e in map(json.loads, ferro.succeed(f"cat /state/ferromancer/runs/{run}.jsonl").splitlines()) if e["type"] == "message_end" and e["message"]["role"] == "assistant" for b in e["message"]["content"] if b["type"] == "text"]
+    wait_line(run, "agent_settled", settled[run])
+    said = [b["text"] for e in run_events(run) if e["type"] == "message_end" and e["message"]["role"] == "assistant" for b in e["message"]["content"] if b["type"] == "text"]
     return status, {"run": run, "reply": said[-1]}

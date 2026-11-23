@@ -41,7 +41,7 @@ assert ferro.succeed("findmnt -no SOURCE /state").strip() != ferro.succeed("find
 ferro.succeed("rm /run/light; touch /run/hold /run/fill")
 ferro.succeed(start("dev"))
 user = sql("select workspace_user from runs where id = 3")
-ferro.wait_until_succeeds("grep -q 'No space left on device' /state/ferromancer/runs/3.jsonl", timeout=300)
+wait_line(3, "No space left on device", timeout=300)
 assert int(ferro.succeed("df -m --output=avail /state/workspaces | tail -1")) < 5  # full (what is left is the root-reserved few)
 assert int(ferro.succeed("df -m --output=avail /state | tail -1")) > 500
 ferro.succeed(boss("/orgs/ferro/repos", '{"name":"full","auto_init":true,"default_branch":"main"}') + " | grep -q 201")  # Gitea writes (git objects and its database)

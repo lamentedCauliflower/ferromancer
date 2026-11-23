@@ -18,7 +18,7 @@ pending(1)
 assert q == {"run": r5, "id": q["id"], "kind": "choice", "title": "Which colour?", "options": ["red", "blue"]}, q
 u5 = ferro.succeed(f"{psql} \"select workspace_user from runs where id = {r5}\"").strip()
 assert re.search(r" -e /nix/store/[a-z0-9]+-ask-operator -e /nix/store/[a-z0-9]+-memory$", argv(u5).strip()) and "--session /conversation/session.jsonl" in argv(u5), argv(u5)
-ferro.fail(f"grep -q agent_settled /state/ferromancer/runs/{r5}.jsonl")  # Pi is blocked on the question
+assert not [e for e in run_events(r5) if e["type"] == "agent_settled"]  # Pi is blocked on the question
 ferro.succeed(f"{psql} \"select state from runs where id = {r5}\" | grep -qx running")
 events = lambda: [json.loads(l[5:]) for l in ferro.succeed(f"curl -sN -m 3 -b /tmp/op2 {ui}/api/runs/{r5}/events || true").splitlines() if l.startswith("data: {")]
 assert [e["item"] for e in events() if e["item"]["type"] == "question"] == [{"type": "question", "id": q["id"], "kind": "choice", "title": "Which colour?", "options": ["red", "blue"], "answer": None}]
@@ -29,9 +29,9 @@ assert [ans(b)[0] for b in [{"value": "green"}, {"confirmed": True}, {}, {"value
 assert questions() == [q]  # none of them took it
 assert ans({"value": "blue"}) == (204, "")
 assert ans({"value": "red"})[0] == 409  # answered already
-ferro.wait_until_succeeds(f"grep -q agent_settled /state/ferromancer/runs/{r5}.jsonl")
+wait_line(r5, "agent_settled")
 assert tool_out(r5) == ["blue"], tool_out(r5)  # what Pi's tool returned to the Agent
-assert [json.loads(l) for l in ferro.succeed(f"grep extension_ui_response /state/ferromancer/runs/{r5}.jsonl").splitlines()] == [{"type": "extension_ui_response", "id": q["id"], "value": "blue"}]
+assert [e for e in run_events(r5) if e["type"] == "extension_ui_response"] == [{"type": "extension_ui_response", "id": q["id"], "value": "blue"}]
 assert questions() == []
 assert [e["item"]["answer"] for e in events() if e["item"]["type"] == "question"][-1] == {"value": "blue"}
 assert "got: blue" in ferro.succeed(f"cat /state/ferromancer/runs/{r5}.jsonl")
@@ -43,7 +43,7 @@ pending(1)
 [q2] = questions()
 assert (q2["kind"], q2["title"], q2["options"]) == ("confirm", "Delete everything?", []), q2
 assert ans({"value": "yes"}, q2["id"])[0] == 422 and ans({"confirmed": False}, q2["id"]) == (204, "")
-ferro.wait_until_succeeds(f"grep -c agent_settled /state/ferromancer/runs/{r5}.jsonl | grep -qx 2")
+wait_line(r5, "agent_settled", 2)
 assert tool_out(r5)[-1] == "no", tool_out(r5)
 assert chat_post(f"/api/conversations/{cid5}/messages", {"text": "ask text What is your name?"}) == (202, {"run": r5})
 pending(1)
@@ -91,7 +91,7 @@ ferro.wait_until_succeeds(ended(idle_run))
 ferro.succeed(early(idle_run, 30))
 ferro.wait_until_succeeds(f"test $({psql} \"select count(*) from runs where repo = 'ferro/r7'\") = 1")
 ferro.succeed(f"{psql} \"select state from runs where id = {busy_run}\" | grep -qx running")  # mid-turn, through at least one sweep that wanted its Workspace
-ferro.wait_until_succeeds(f"grep -q agent_settled /state/ferromancer/runs/{busy_run}.jsonl")
+wait_line(busy_run, "agent_settled")
 assert tool_out(busy_run)[-1] == "busy\n", tool_out(busy_run)
 ferro.wait_until_succeeds(ended(busy_run))
 ferro.succeed(early(busy_run, 37))  # its turn, then 30 s idle, would take longer than that
