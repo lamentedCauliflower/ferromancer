@@ -11,13 +11,13 @@ Fix them. Found reviewing tickets 119, 120 and 134.
 
 **Blocked by:** 119 (Fewer NixOS evaluations in the flake checks), 120 (Testing tiers and the final benchmark), 134 (Fixes from the fourth review)
 
-**Status:** ready-for-agent
+**Status:** done
 
 - [x] **The loop test covers the bug.** The protection failure in the loop test (`src/testgitea.rs`, about :1212–1223) comes after `l` has already passed (`Ok` at :1191 and :1198). So the block passes on the code before 134, where `passed` was already true by then.
   - Use a fresh `Loop` whose first pass fails protection, then show a wake-up still sweeps.
   - Show it fails on `ba07ca0`'s gate: put `passed` back in a scratch worktree, see the test fail, then remove the worktree.
   - Fix the test's name, its doc ("before any pass has gone through") and the comment "which that pass's provisioning set".
-- [ ] **The GC proves something again.** Since ticket 118, the line `ferro.fail(f"nix-store --check-validity {out}")` in `nix/boot-test/nix.py` repeats the `rooted` check above it: the sample is deterministic, so `out == rooted`. Root's `nix build` also finds the Run's path already valid and builds nothing, so ticket 103's "root writes the database" is never exercised. And the GC now runs after the restart, where a GC root left on tmpfs is already gone.
+- [x] **The GC proves something again.** Since ticket 118, the line `ferro.fail(f"nix-store --check-validity {out}")` in `nix/boot-test/nix.py` repeats the `rooted` check above it: the sample is deterministic, so `out == rooted`. Root's `nix build` also finds the Run's path already valid and builds nothing, so ticket 103's "root writes the database" is never exercised. And the GC now runs after the restart, where a GC root left on tmpfs is already gone.
   - The Run's build and root's build are different derivations, e.g. a different name or argument, so they are different store paths and root really builds.
   - The GC and the `out` check run where they did at `094619d` (`git show 094619d:nix/boot-test/nix.py`): with the guest still up, before the restart.
 - [x] **The probe cannot hide a regression.** `pushes_handled` pushes `probe.txt` to the mirror's `main`. In `a_half_committed_config_mirror_is_repaired`, the repair pass then deletes it, and that commit alone clears `is_empty`. So a `mirror` that skipped the unreadable `AGENTS.md` instead of updating it would still pass.
@@ -39,7 +39,7 @@ Fix them. Found reviewing tickets 119, 120 and 134.
 - [x] **Notes that are wrong.**
   - Ticket 120's Notes say "No row is worse". The eval-only row (25.5–25.8 s) is over ticket 119's 25 s target: say by how much.
   - `chat-questions.py`'s comment says stop and wipe get "the 10 s of room". The bounds are 35–55 s, so it is 20 s.
-- [ ] `devenv shell -- cargo test` and `nix build .#checks.x86_64-linux.cargo-test` pass, and so do the `nix`, `boot` and `chat-questions` VM checks, plus `agent-assertions`, `vm-options` and `dev-vm-secret-paths`
+- [x] `devenv shell -- cargo test` and `nix build .#checks.x86_64-linux.cargo-test` pass, and so do the `nix`, `boot` and `chat-questions` VM checks, plus `agent-assertions`, `vm-options` and `dev-vm-secret-paths`
 
 ## Notes
 
@@ -94,3 +94,4 @@ Fix them. Found reviewing tickets 119, 120 and 134.
 - `nix flake check --no-build`: **28.38 s**, then **27.87 s** (the second, counted). Ticket 120 left it at 25.46 s, so the added evaluation costs about
   **2.4 s**: the two hosts' whole assertion lists (the new check's own `nix eval --raw .drvPath` is 4.4 s, nixpkgs included). Checks 31 → 32.
 - Free space on `/`: 47 GB at the start, **20 GB** at the end.
+- Pi stopped at the 25 GB disk floor before the checks. Once the Operator had freed space, the reviewer ran them as one full `nix flake check -L --keep-going` on `main` at `265815c` (135 plus the `pi_rpc` temp-file fix). It passed: every check green, including `cargo-test` and the new `assertions`; 12 VM checks; no `error:` line; 596 s wall, with the machine at a load of 7–15 from other work (`nix-devenv` 347 s, `runs` 326 s, `nix` 161 s). In `nix`, root built `ferro-sample-root`, a path of its own (`rooted != out` held), and the GC with the guest up collected the Run's `out`. Free space went from 133 GB to 125 GB.
