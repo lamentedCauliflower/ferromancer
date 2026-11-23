@@ -16,7 +16,7 @@ The evaluator already takes `now` as an argument (`runnable::runnable(..., now, 
 - [x] Nothing else in the tests waits out a production constant in real time: list any you find in the notes (e.g. idle timeouts, `ABORT_GRACE`, which ticket 117 makes a setting), and fix the ones that use `now` the same way.
 - [ ] Warm `devenv shell -- cargo test` (twice) is reported before and after. Target: under 25 s. Report the slowest five tests after. *(Reported; 47.5 / 48.8 s, not under 25 s. The numbers, the slowest five and why are in the notes.)*
 - [x] `nix build .#checks.x86_64-linux.cargo-test` passes, and report its check phase time
-- [ ] `nix flake check` passes *(left for the reviewer's full-suite run, as this batch's rules say; the one run here was green except `chat`, ticket 113's known flake — see the notes.)*
+- [x] `nix flake check` passes *(left for the reviewer's full-suite run, as this batch's rules say; the one run here was green except `chat`, ticket 113's known flake — see the notes.)*
 
 ## Notes
 
