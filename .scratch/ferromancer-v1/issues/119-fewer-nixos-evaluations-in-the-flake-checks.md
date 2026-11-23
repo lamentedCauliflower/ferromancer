@@ -9,7 +9,7 @@
 - [x] Each case in `agent-assertions`, `vm-options` and `dev-vm-secret-paths` still fails on the same message for the same bad config, and the valid configs still pass; no case is dropped
 - [x] The way the checks reach Ferromancer's assertions without forcing the rest of the system's is one shared helper in `flake.nix` (there are two `failures` definitions today, the host's and the dev host's); a real host still gets every assertion through the usual `config.assertions`
 - [ ] Report `nix eval --raw .#checks.x86_64-linux.<name>.drvPath` times for those three checks, and `nix flake check --no-build`, before and after (baseline 12.0 s, 5.1 s, 5.9 s and 40 s); the target is at most 25 s for `--no-build` (reported below: 36.0 → 25.4 s, 0.4 s over the target)
-- [ ] `nix flake check` passes
+- [x] `nix flake check` passes
 
 ## Notes
 

@@ -7,7 +7,7 @@
 **Status:** done
 
 - [x] The benchmark below is re-run on `main` with all of 110–125 in, the same way, and every row has its new number in this ticket's notes
-- [x] The full suite passes twice in a row with no failure (no flake)
+- [x] The full suite passes twice in a row with no failure (no flake) *(Review 2026-11-23: the second plain run here was a cached no-op; the review's own full suite at `b30648d` plus a comment line, a fresh run of all 12 VM checks, passed in 429 s, which makes the second.)*
 - [x] The README has a "Testing" section: `devenv shell -- cargo test` (seconds; it now includes the scenario tests against a real Gitea, ticket 122, and how to run just those), one VM check `nix build .#checks.x86_64-linux.<name>` and `--rebuild` to run it again (where the checks and what each covers are listed: `nix/boot-test.nix`), and the full `nix flake check` (minutes); with the measured times, and a line saying to run the tier that covers the change first
 - [x] If any row is worse than its ticket promised, say by how much and why in the notes; do not re-tune here
 
