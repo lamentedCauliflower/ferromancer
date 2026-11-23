@@ -33,10 +33,18 @@ assert fod[f"http://{outside_ip}:8000/"] == "fetched", fod
 assert fod["http://127.0.0.1:8080/"].startswith("failed with exit code"), fod  # not "hash mismatch": nothing was fetched
 assert fod["http://127.0.0.1:3000/api/healthz"].startswith("failed with exit code"), fod
 
+# A GC with the guest still up takes what no Run holds: the finished Run's build (`out`), and not the guest's own system. Ticket 103 had this, with the
+# guest up; ticket 118's split left the `out` check after the restart, where a root on tmpfs is already gone, on a path root's own build had made (135).
+ferro.succeed("systemctl start nix-gc")
+ferro.fail(f"nix-store --check-validity {out}")  # collected: no Run holds it
+ferro.succeed("nix-store --check-validity /run/current-system")
+
 # Root using Nix directly, with no daemon: it writes the store and the database the guest runs on. The node's store overlay and database are on a
-# disk, as the microVM's are, so both outlive a restart; and the GC started by hand then takes what nothing roots.
+# disk, as the microVM's are, so both outlive a restart; and the GC started by hand then takes what nothing roots. Root's build is the Run's sample
+# under a name of its own, so it is a path of its own: the Run's is valid already, and root has to build.
 assert ferro.succeed('echo "x${NIX_REMOTE:-}"').strip() == "x"  # the local store, not the daemon
-rooted = ferro.succeed(f"nix build -f {nix_sample}/default.nix --no-link --print-out-paths").strip()
+rooted = ferro.succeed(f"nix build -f {nix_sample}/default.nix --argstr name ferro-sample-root --no-link --print-out-paths").strip()
+assert rooted != out, (rooted, out)  # a build of root's own, not the Run's path found valid
 ferro.succeed(f"nix-store --check-validity {rooted}")
 ferro.shutdown()
 ferro.start()
@@ -44,5 +52,4 @@ ferro.succeed(f"nix-store --check-validity {rooted}")  # still in the store, sti
 ferro.succeed(f"test -s {rooted}")
 ferro.succeed("systemctl start nix-gc")
 ferro.fail(f"nix-store --check-validity {rooted}")
-ferro.fail(f"nix-store --check-validity {out}")  # collected: no Run holds it (a finished Run's build leaves no GC root)
 ferro.succeed("nix-store --check-validity /run/current-system")

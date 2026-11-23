@@ -114,15 +114,9 @@ impl TempGitea {
         let root = format!("http://127.0.0.1:{port}");
         let token_file = dir.join("admin-token");
         let gitea = TempGitea { child, dir, root: root.clone(), api: format!("{root}/api/v1"), token_file, org: org.into() };
-        let gitea_cli = |args: &[&str]| {
-            let mut c = Command::new("gitea");
-            c.arg("-c").arg(conf.to_str().unwrap()).args(args);
-            env(&mut c);
-            c.output().expect("gitea not on PATH")
-        };
-        let out = gitea_cli(&["admin", "user", "create", "--admin", "--must-change-password=false", "--username", "op", "--password", "hunter2hunter2", "--email", "op@example.com"]);
+        let out = gitea.cli(&["admin", "user", "create", "--admin", "--must-change-password=false", "--username", "op", "--password", "hunter2hunter2", "--email", "op@example.com"]);
         assert!(out.status.success(), "gitea admin user create: {} {}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        let out = gitea_cli(&["admin", "user", "generate-access-token", "--raw", "--username", "op", "--token-name", "ferromancer", "--scopes", "all"]);
+        let out = gitea.cli(&["admin", "user", "generate-access-token", "--raw", "--username", "op", "--token-name", "ferromancer", "--scopes", "all"]);
         assert!(out.status.success(), "gitea admin user generate-access-token: {}", String::from_utf8_lossy(&out.stderr));
         let token = String::from_utf8(out.stdout).expect("utf8 token").trim().to_string();
         let mut file = std::fs::File::create(&gitea.token_file).unwrap();
@@ -130,6 +124,17 @@ impl TempGitea {
         let made = reqwest::Client::new().post(format!("{}/orgs", gitea.api)).basic_auth("op", Some(&token)).json(&json!({ "username": org })).send().await.unwrap();
         assert!(made.status().is_success(), "creating the org {}: {} {}", gitea.org, made.status(), made.text().await.unwrap_or_default());
         gitea
+    }
+
+    /// Gitea's CLI with `args`, in this Gitea's own app.ini, work dir, custom dir and HOME: `start`'s Operator and its first token, and
+    /// `op_token`'s scoped ones (ticket 135).
+    fn cli(&self, args: &[&str]) -> std::process::Output {
+        let mut c = Command::new("gitea");
+        c.arg("-c").arg(self.dir.join("custom/conf/app.ini")).args(args);
+        for (k, v) in [("HOME", "home"), ("GITEA_WORK_DIR", "work"), ("GITEA_CUSTOM", "custom")] {
+            c.env(k, self.dir.join(v));
+        }
+        c.output().expect("gitea not on PATH")
     }
 }
 
@@ -1173,18 +1178,18 @@ mod tests {
         eprintln!("the delivery flow took {:?}", started.elapsed());
     }
 
-    /// Tickets 114 and 131: the main loop's turns, driven here one at a time and with no timer (`crate::Loop`), which is what a VM check cannot
-    /// show and `/pass` only reaches through the whole process. A wake-up before any pass has gone through sweeps nothing, since the Runs an
-    /// earlier backend left are still interrupted and uncommented; and the turn after a requested pass runs no second sweep, which before ticket 131
-    /// it did, as a wake-up of its own.
+    /// Tickets 114, 131 and 135: the main loop's turns, driven here one at a time and with no timer (`crate::Loop`), which is what a VM check
+    /// cannot show and `/pass` only reaches through the whole process. A wake-up before provisioning has gone through sweeps nothing, since the Runs
+    /// an earlier backend left are still interrupted and uncommented; the turn after a requested pass runs no second sweep, which before ticket 131 it
+    /// did, as a wake-up of its own.
     #[tokio::test]
-    async fn the_loop_sweeps_on_a_wake_up_only_after_a_pass_and_never_on_the_way_round() {
+    async fn the_loop_sweeps_on_a_wake_up_only_once_provisioned_and_never_on_the_way_round() {
         let ferro = Ferro::start(agents(), task_script()).await;
         repo(&ferro, "turn").await;
         issue_assigned(&ferro, "turn", "after the first pass", &["dev"]).await;
         let runs = "select count(*) from runs where repo = 'ferro/turn' and issue = 1";
-        // A loop that has not run a pass yet (a backend just started): its wake-up is the delivery a webhook makes at any moment, so it is the pass
-        // that has to come first. The issue is startable, so a sweep here would start its Run.
+        // A loop that has not run a pass yet (a backend just started): its wake-up is the delivery a webhook makes at any moment, so provisioning
+        // has to come first. The issue is startable, so a sweep here would start its Run.
         let mut l = crate::Loop::new(ferro.cfg.clone(), ferro.db.clone(), ferro.supervisor.clone(), std::time::Duration::from_secs(600), vec![]);
         l.woken().await;
         assert_eq!(ferro.count(runs).await, 0, "a wake-up before the first pass swept, and started a Run whose item's comments had not gone out");
@@ -1209,17 +1214,19 @@ mod tests {
         assert!(failed.why.contains("provisioning failed, retrying:"), "{}", failed.why);
         std::fs::write(&ferro.gitea.token_file, token).unwrap();
 
-        // A wake-up sweeps after a pass whose protection failed (ticket 134): the gate is `provisioned`, which that pass's provisioning set, not whether the
-        // pass went through (`passed` before). The Operator's token drops its organization write scope for one pass, so provisioning's team check and the
-        // mirror still go through while the org's one hook cannot be deleted, the first thing protection does.
+        // A wake-up sweeps after a pass whose protection failed (ticket 134): the gate is `provisioned`, which provisioning sets, not whether the pass
+        // went through (`passed` before). A fresh loop, so this is its first pass: on the old gate, which such a pass never sets, the wake-up below
+        // would have swept nothing (ticket 135). The Operator's token keeps every scope provisioning's first pass and the sweep need (its admin writes
+        // included) but the organization write one: the org's one hook cannot be deleted, the first thing protection does.
         ferro.api(Method::POST, "/orgs/ferro/hooks", Some(json!({ "type": "gitea", "active": false, "config": { "url": "http://example.com/hook", "content_type": "json" } }))).await;
         let full = std::fs::read_to_string(&ferro.gitea.token_file).unwrap();
-        std::fs::write(&ferro.gitea.token_file, op_token(&ferro, "no-organisation-write", "read:organization,read:repository,write:repository")).unwrap();
-        let failed = l.pass().await.expect_err("a pass whose protection failed is not `Ok`");
+        std::fs::write(&ferro.gitea.token_file, op_token(&ferro, "no-organisation-write", "read:admin,write:admin,read:issue,write:issue,read:organization,read:repository,write:repository,read:user")).unwrap();
+        let mut fresh = crate::Loop::new(ferro.cfg.clone(), ferro.db.clone(), ferro.supervisor.clone(), std::time::Duration::from_secs(600), vec![]);
+        let failed = fresh.pass().await.expect_err("a pass whose protection failed is not `Ok`");
         assert!(!failed.provisioning && failed.why.contains("protecting repositories failed"), "{}", failed.why);
         std::fs::write(&ferro.gitea.token_file, full).unwrap();
         issue_assigned(&ferro, "turn", "after the failed protection", &["dev"]).await;
-        l.woken().await;
+        fresh.woken().await;
         ferro.wait("select count(*) from runs where repo = 'ferro/turn' and issue = 3 and state = 'succeeded'", 1, 30).await;
     }
 
@@ -1326,35 +1333,49 @@ mod tests {
         ferro.api(Method::PATCH, &format!("/repos/ferro/{repo}/pulls/{number}"), Some(json!({ "state": "closed" }))).await;
     }
 
-    /// Gitea has finished with every push to the Config Mirror (tickets 133, 134): its push update is a queued handler (`services/repository/push.go`) that
-    /// runs after the commit returned, and writes the repo's size, then the branch row and `is_empty`, then the repo's own updated time. Nothing in the
-    /// database shows which of those is last, so wait for the handler: its size write is in (nothing else sets a repo's size) and it is gone from Gitea's
-    /// process list, which it is in for its whole run. A generous bound, because a cold sandbox stretches all of it.
+    /// Gitea has finished with every push to the Config Mirror (tickets 133, 134, 135): its push update is a queued handler (`services/repository/push.go`) that
+    /// runs after the commit returned, and writes the branch rows, `is_empty`, the repo's size and, last, the repo's updated time, in no order the database
+    /// shows. Nothing in the database shows which of those is last, and a handler queued but not yet started is in no process list, so the wait ends on the
+    /// queues themselves, and the list alone is not enough (ticket 135).
     ///
-    /// The list must be seen to name the handler, which takes a push of its own: a handler that came and went between two looks would otherwise read the same
-    /// as a list worded differently, and pass silently. So the mirror's row is held while a file is pushed through Gitea's contents API (the Operator is the
-    /// one pusher the mirror's `**` rule allows): the handler its push queues waits on that lock, in the list, until it goes back.
+    /// The list must be seen to name the handler too, which takes a push of its own: a handler that came and went between two looks would otherwise read the
+    /// same as a list worded differently, and pass silently. So the mirror's row is held while a file is pushed through Gitea's contents API (the Operator is
+    /// the one pusher the mirror's `**` rule allows): the handler its push queues waits on that lock, in the list, until it goes back. No other handler may be
+    /// running when the lock is taken, or the list would name that earlier push's instead (ticket 135). And the probe goes on a branch of its own, since the
+    /// mirror reads only `main`: the mirror leaves it alone, and it cannot be what clears `is_empty` (ticket 135).
     async fn pushes_handled(ferro: &Ferro) {
         let gitea = ferro.gitea_db().await;
         let repo = "(select id from repository where name = 'config')";
+        until!(60, 20, async {
+            if push_handler_running(ferro).await { Err("a `PushUpdates: ferro/config` the probe did not make is still running".to_string()) } else { Ok(()) }
+        });
         let mut held = gitea.begin().await.unwrap();
         sqlx::query(&format!("select 1 from repository where id = {repo} for update")).execute(&mut *held).await.unwrap();
-        ferro.api(Method::POST, "/repos/ferro/config/contents/probe.txt", Some(json!({ "content": "eA==", "message": "probe", "branch": "main" }))).await;
+        // `probe` is a new branch off `main` (`new_branch`): the file lands on it, and `main` is untouched.
+        ferro.api(Method::POST, "/repos/ferro/config/contents/probe.txt", Some(json!({ "content": "eA==", "message": "probe", "branch": "main", "new_branch": "probe" }))).await;
         until!(60, 20, async {
-            if push_handler(ferro).await { Ok(()) } else { Err("Gitea's process list has not named `PushUpdates: ferro/config`: its wording may have changed".to_string()) }
+            if push_handler_running(ferro).await { Ok(()) } else { Err("Gitea's process list has not named `PushUpdates: ferro/config`: its wording may have changed".to_string()) }
         });
         held.rollback().await.unwrap();
-        let written = format!("select count(*) from branch b join repository r on r.id = b.repo_id where b.repo_id = {repo} and not r.is_empty and r.size > 0");
-        until!(60, 20, async {
-            let running = push_handler(ferro).await;
-            let wrote = sqlx::query_scalar::<_, i64>(&written).fetch_one(&gitea).await.unwrap_or_else(|e| panic!("{written}: {e}")) == 1;
-            if wrote && !running { Ok(()) } else { Err(format!("Gitea has not finished the push to the mirror: its write in: {wrote}, the handler listed: {running}")) }
-        });
+        flush_queues(ferro).await;
+        assert!(!push_handler_running(ferro).await, "Gitea flushed its queues but still lists a `PushUpdates: ferro/config`");
+    }
+
+    /// Waits for every queue of `ferro`'s Gitea to drain: Gitea's internal API answers once every item queued before the call has run, and a queue that does
+    /// not drain in the minute it is given answers 408, which fails the test.
+    async fn flush_queues(ferro: &Ferro) {
+        let call = reqwest::Client::builder().timeout(std::time::Duration::from_secs(90)).build().unwrap()
+            .post(format!("{}/api/internal/manager/flush-queues", ferro.gitea.root))
+            .header("X-Gitea-Internal-Auth", format!("Bearer {INTERNAL_TOKEN}"))
+            // `Timeout` is a Go `time.Duration`: nanoseconds, so 60 s.
+            .json(&json!({ "Timeout": 60_000_000_000i64, "NonBlocking": false }));
+        let (status, body) = send(call, "flush-queues", None).await;
+        assert!(status.is_success(), "Gitea did not finish its queues: {status} {body}");
     }
 
     /// Whether Gitea lists a running `PushUpdates` handler for the mirror. Its manager's internal API answers JSON (`Processes`, each with a `Description`):
     /// a list that cannot be read that way fails the test, rather than reading as no handler running (tickets 133, 134).
-    async fn push_handler(ferro: &Ferro) -> bool {
+    async fn push_handler_running(ferro: &Ferro) -> bool {
         let list = internal(ferro, "/api/internal/manager/processes?flat=true&json=true").await;
         let list: Value = serde_json::from_str(&list).unwrap_or_else(|e| panic!("Gitea's process list did not read as JSON ({e}):\n{list}"));
         let processes = list["Processes"].as_array().unwrap_or_else(|| panic!("Gitea's process list has no `Processes`:\n{list}"));
@@ -1551,15 +1572,10 @@ mod tests {
         comments.as_array().unwrap().iter().filter(|c| c["user"]["login"] == who).filter_map(|c| Some(c["body"].as_str()?.to_string())).collect()
     }
 
-    /// A token of the Operator's with only `scopes`, minted by Gitea's CLI as the harness's own is (`TempGitea::start`): what a pass run with it may do is
-    /// decided by the scopes alone (ticket 134).
+    /// A token of the Operator's with only `scopes`, minted by Gitea's CLI as the harness's own is (`TempGitea::cli`): what a pass run with it may do
+    /// is decided by the scopes alone (tickets 134, 135).
     fn op_token(ferro: &Ferro, name: &str, scopes: &str) -> String {
-        let dir = &ferro.gitea.dir;
-        let out = Command::new("gitea")
-            .arg("-c").arg(dir.join("custom/conf/app.ini"))
-            .args(["admin", "user", "generate-access-token", "--raw", "--username", "op", "--token-name", name, "--scopes", scopes])
-            .env("HOME", dir.join("home")).env("GITEA_WORK_DIR", dir.join("work")).env("GITEA_CUSTOM", dir.join("custom"))
-            .output().expect("gitea not on PATH");
+        let out = ferro.gitea.cli(&["admin", "user", "generate-access-token", "--raw", "--username", "op", "--token-name", name, "--scopes", scopes]);
         assert!(out.status.success(), "gitea generate-access-token: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8(out.stdout).expect("utf8 token").trim().to_string()
     }

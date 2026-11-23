@@ -67,13 +67,14 @@ let
     };
     environment.systemPackages = [ pkgs.curl ];
   };
-  # The `nix` and `nix-devenv` checks' sample repository (a Run's copy of it is its home's `repo`): a derivation that records when it was built, a fixed-output
-  # derivation fetching a URL (hashed as the outside node's page), and a devenv whose inputs are the store's, not GitHub's.
+  # The `nix` and `nix-devenv` checks' sample repository (a Run's copy of it is its home's `repo`): a derivation that records when it was built (named by
+  # an argument, so that a second build of it, root's in `nix`, is a store path of its own), a fixed-output derivation fetching a URL (hashed as the
+  # outside node's page), and a devenv whose inputs are the store's, not GitHub's.
   nixSample = pkgs.linkFarm "ferro-nix-sample" {
     # The tools are imported with `storePath`, so the derivations have them as inputs (a path read from a file has no context).
     "default.nix" = pkgs.writeText "default.nix" ''
-      let sp = builtins.storePath; in
-      derivation { name = "ferro-sample"; system = builtins.currentSystem; builder = "''${sp "${pkgs.bash}"}/bin/bash"; args = [ "-c" "''${sp "${pkgs.coreutils}"}/bin/date +%s%N > $out" ]; }
+      { name ? "ferro-sample" }: let sp = builtins.storePath; in
+      derivation { inherit name; system = builtins.currentSystem; builder = "''${sp "${pkgs.bash}"}/bin/bash"; args = [ "-c" "''${sp "${pkgs.coreutils}"}/bin/date +%s%N > $out" ]; }
     '';
     "fod.nix" = pkgs.writeText "fod.nix" ''
       { url }: let sp = builtins.storePath; in derivation {

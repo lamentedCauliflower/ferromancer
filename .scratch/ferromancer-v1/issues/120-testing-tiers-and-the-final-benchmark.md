@@ -58,6 +58,7 @@ all 13 at once) and `cargo-test`'s tests passed (70 + 2 + 6). That command exits
 output … differs": `--rebuild` refuses the check's own output tarball, which is not bit-reproducible, after its tests ran green — the
 derivation it cannot check, not a failed test.
 
-No row is worse than its ticket promised; the two that moved least are `cargo-test` (1 m 07 s, ticket 134's 1 m 06 s: the scenario tests
+No row is worse than its ticket promised, with one exception: the eval-only row (25.5–25.8 s) is 0.5–0.8 s over ticket 119's 25 s target, as that
+ticket's own notes say of its 25.42 s. The two that moved least are `cargo-test` (1 m 07 s, ticket 134's 1 m 06 s: the scenario tests
 are the wall, and they are the tier's point) and `runs` (315 s in the suite, ticket 125's 304 s: it is the longest check left, and this
 ticket moves nothing).

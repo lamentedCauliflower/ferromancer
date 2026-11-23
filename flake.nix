@@ -48,7 +48,15 @@
         # The share the app serves itself: its socket is the name the runner's qemu connects to.
         share = lib.findFirst (s: s.tag == "secrets") (throw "the dev Ferro has no secrets share") guest.microvm.shares;
       };
-      devVmFor = extra: devVmOn (devHost extra).config.microvm.vms.ferro.config.config;
+      devVmFor = extra:
+        let
+          host = devHost extra;
+          failed = lib.concatStringsSep "; " (map (a: a.message) (lib.filter (a: !a.assertion) host.config.assertions));
+        in
+        # The app boots only the guest, so nothing else would evaluate the host's `config.assertions`: a secret path outside `secretsDir` (README) would
+        # never be refused (ticket 135). The `assertions` check forces them for this repo's own two hosts; this one for the caller's config.
+        assert lib.assertMsg (failed == "") "the dev VM's host config has a failing assertion: ${failed}";
+        devVmOn host.config.microvm.vms.ferro.config.config;
       devVm = devVmOn devGuest;
       # The host-to-Ferro end-to-end test (ticket 64): boots that dev VM and checks it from the host, by a script.
       e2eHost = pkgs.writeShellApplication {
@@ -159,6 +167,18 @@ ${failures ./nix/dev-vm-example.nix}";
           assert lib.assertMsg (refused { services.ferromancer.webSearch.apiKeyFile = "brave"; })
             "a secret file name outside the placeholder must be refused";
           pkgs.runCommand "dev-vm-secret-paths" { } "touch $out";
+        # A valid host's whole `config.assertions`, every module's: microvm.nix's, NixOS's and Ferromancer's (ticket 135 restores what ticket 119's
+        # narrower `services.ferromancer.assertions` gave up for the checks above). The default host, and the dev host the example config makes, which
+        # is what the dev VM boots: a false assertion in either fails the eval here.
+        assertions =
+          let
+            fails = list: lib.concatStringsSep "; " (map (a: a.message) (lib.filter (a: !a.assertion) list));
+            default = fails host.config.assertions;
+            example = fails (devHost ./nix/dev-vm-example.nix).config.assertions;
+          in
+          assert lib.assertMsg (default == "") "the default host has a failing assertion: ${default}";
+          assert lib.assertMsg (example == "") "the dev host of the example config has a failing assertion: ${example}";
+          pkgs.runCommand "assertions" { } "touch $out";
         # Bad Agent config fails the build with a message that names the problem; zero Agents is fine (`runner`).
         agent-assertions =
           let

@@ -71,7 +71,7 @@ ferro.wait_until_succeeds(f"test $(curl -sf -b /tmp/op2 {ui}/api/conversations/{
 u6 = ferro.succeed(f"{psql} \"select workspace_user from runs where id = {r6}\"").strip()
 ferro.wait_until_succeeds(f"{psql} \"select state || ':' || exit_reason from runs where id = {r6}\" | grep -qx 'failed:abort timed out'")
 # All three parts of that wait are spent before the failure: the question's idle timeout (30 s, chatIdleSeconds), the abort grace (5 s,
-# FERRO_ABORT_GRACE_SECS), then the unit's stop and the Workspace's wipe (the 10 s of room in the bound, under a full suite's load). A 30 s grace
+# FERRO_ABORT_GRACE_SECS), then the unit's stop and the Workspace's wipe (the 20 s of room in the bound, under a full suite's load). A 30 s grace
 # would end it at 60 s plus that stop and wipe, so the 55 s upper bound still catches a grace this setting did not shorten.
 ferro.succeed(f"{psql} \"select r.ended_at - q.asked_at >= interval '35 seconds' and r.ended_at - q.asked_at < interval '55 seconds' from runs r join questions q on q.run = r.id where r.id = {r6}\" | grep -qx t")
 ferro.succeed(f"test \"$(systemctl show -p LoadState --value ferro-run-{r6}.service)\" = not-found")
