@@ -229,8 +229,38 @@ ${failures ./nix/dev-vm-example.nix}";
                 "- Concurrency: none of its own, only the global cap of 3 Runs" "- Chat: no"
               ]
               && lib.all (f: lib.all (p: lib.assertMsg (!lib.hasInfix p mirror.${f}) "${f} holds the secret path ${p}") secretPaths) (lib.attrNames mirror);
+            # The install guide's snippets (docs/install.md, ticket docs/06): its flake and Ferro module, evaluated as a host.
+            # sops-nix is an input of the Operator's flake, never of this one, so a minimal stand-in declares the options the
+            # snippet sets (names and defaults as in sops-nix's modules/sops/default.nix) and the `sops-nix` input offers it.
+            sopsStub = { lib, ... }: {
+              options.sops.age.keyFile = lib.mkOption { type = lib.types.nullOr lib.types.str; default = null; };
+              options.sops.defaultSopsFile = lib.mkOption { type = lib.types.path; };
+              options.sops.secrets = lib.mkOption {
+                default = { };
+                type = lib.types.attrsOf (lib.types.submodule ({ name, ... }: {
+                  options.sopsFile = lib.mkOption { type = lib.types.nullOr lib.types.path; default = null; };
+                  options.path = lib.mkOption { type = lib.types.str; default = "/run/secrets/${name}"; };
+                  options.mode = lib.mkOption { type = lib.types.str; default = "0400"; };
+                  options.owner = lib.mkOption { type = lib.types.nullOr lib.types.str; default = null; };
+                }));
+              };
+            };
+            installDir = ./nix/examples/install;
+            installFlake = import (installDir + "/flake.nix");
+            installHost = (installFlake.outputs {
+              nixpkgs = nixpkgs;
+              ferromancer = self;
+              sops-nix.nixosModules.sops = sopsStub;
+            }).nixosConfigurations.myhost;
+            install = fails installHost.config.assertions;
+            guide = builtins.readFile ./docs/install.md;
+            unquoted = lib.filter (f: !lib.hasInfix (builtins.readFile (installDir + "/${f}")) guide) [ "flake.nix" "ferro.nix" ];
           in
           assert lib.assertMsg (default == "") "the default host has a failing assertion: ${default}";
+          assert lib.assertMsg (install == "") "the install guide's host has a failing assertion: ${install}";
+          assert lib.assertMsg (installHost.config.services.ferromancer.enable
+            && installHost.config.microvm.vms ? ferro) "the install guide's host does not enable the Ferro";
+          assert lib.assertMsg (unquoted == [ ]) "docs/install.md must quote these files of nix/examples/install verbatim: ${toString unquoted}";
           assert lib.assertMsg (example == "") "the dev host of the example config has a failing assertion: ${example}";
           assert mirrorChecks;
           pkgs.runCommand "assertions" { } "touch $out";
