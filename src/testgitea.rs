@@ -260,9 +260,16 @@ impl Ferro {
     }
 
     /// The main loop's full pass once (`main::full_pass`): provisioning, the interrupted Runs' comments, protection, the sweep. Returns the repos the
-    /// sweep could not read.
+    /// sweep could not read. Real time, as `main` runs it.
     pub async fn pass(&mut self) -> Vec<String> {
-        crate::full_pass(&self.cfg, &self.db, &self.supervisor, &mut self.provisioned, &mut self.interrupted).await.expect("the full pass")
+        self.pass_at(0).await
+    }
+
+    /// The same pass with the sweep's clock `skew` seconds late, as if that time had gone by: a test that only needs a review to start passes `SETTLE`,
+    /// so the sweep finds the request's quiet over without waiting for it (ticket 130). Everything else is real time.
+    pub async fn pass_at(&mut self, skew: i64) -> Vec<String> {
+        let now = crate::scheduler::now() + skew;
+        crate::full_pass(&self.cfg, &self.db, &self.supervisor, &mut self.provisioned, &mut self.interrupted, now).await.expect("the full pass")
     }
 
     /// A restart's first pass: every Agent provisioned again, and the Config Mirror regenerated, as a new process does.
@@ -753,7 +760,7 @@ mod tests {
         let pr = pull_request(&ferro, "multi", "feat", "main", "too many too", "").await;
         assign(&ferro, "multi", pr, &["dev", "boss"]).await;
         for n in [1, pr] {
-            passes_until_listed(&mut ferro, &format!("/repos/ferro/multi/issues/{n}/comments"), "multiple assignees not allowed", 3, 20).await;
+            passes_until_listed(&mut ferro, 0, &format!("/repos/ferro/multi/issues/{n}/comments"), "multiple assignees not allowed", 3, 20).await;
         }
         for n in [1, pr] {
             let item = ferro.api(Method::GET, &format!("/repos/ferro/multi/issues/{n}"), None).await;
@@ -799,7 +806,7 @@ mod tests {
         }
         assert_eq!(ferro.count(reviews).await, 0, "no reviewer is requested yet");
         request_review(&ferro, "r5", 2, &["rev"]).await;
-        passes_until(&mut ferro, &format!("{reviews} and state = 'succeeded'"), 1, 60).await;
+        passes_until(&mut ferro, SETTLE, &format!("{reviews} and state = 'succeeded'"), 1, 60).await;
         ferro.wait("select count(*) from claims", 0, 20).await;
         merged(&ferro, "r5", 2).await;
         let branches = ferro.api(Method::GET, "/repos/ferro/r5/branches?limit=50", None).await;
@@ -829,6 +836,7 @@ mod tests {
 
     /// The `review` check's second scenario (ticket 124): reviewers run in series, in request order. rev2 is asked first and approves without merging (Gitea
     /// refuses it: rev still has to review), then rev's Run starts, approves and merges; the approval that completes the requirement. Each prompt says which it is.
+    /// Its passes keep the real clock: series in request order is the quiet rule doing its work (ticket 130).
     #[tokio::test]
     async fn reviewers_run_in_series_in_request_order() {
         let started = std::time::Instant::now();
@@ -842,7 +850,7 @@ mod tests {
         let order: Vec<&str> = timeline.as_array().unwrap().iter().filter(|c| c["type"] == "review_request").filter_map(|c| c["assignee"]["login"].as_str()).collect();
         assert_eq!(order, ["rev2", "rev"]);
         let succeeded = "select count(*) from runs where repo = 'ferro/r6' and issue = 2 and state = 'succeeded'";
-        passes_until(&mut ferro, succeeded, 2, 120).await;
+        passes_until(&mut ferro, 0, succeeded, 2, 120).await;
         ferro.wait("select count(*) from claims", 0, 20).await;
         assert_eq!(series(&ferro, "r6", 2).await, ["rev2:review", "rev:review"]);
         assert_eq!(ferro.count("select count(*) from runs a, runs b where a.repo = 'ferro/r6' and a.agent = 'rev2' and b.repo = 'ferro/r6' and b.agent = 'rev' and b.started_at >= a.ended_at").await, 1, "rev started after rev2 was done");
@@ -872,7 +880,7 @@ mod tests {
         assert_eq!(number, 2);
         request_review(&ferro, "rw", 2, &["rev"]).await;
         let succeeded = "select count(*) from runs where repo = 'ferro/rw' and issue = 2 and state = 'succeeded'";
-        passes_until(&mut ferro, succeeded, 3, 180).await;
+        passes_until(&mut ferro, SETTLE, succeeded, 3, 180).await;
         ferro.wait("select count(*) from claims", 0, 20).await;
         assert_eq!(series(&ferro, "rw", 2).await, ["rev:review", "dev:rework", "rev:review"]);
         merged(&ferro, "rw", 2).await;
@@ -900,6 +908,8 @@ mod tests {
     /// (ticket 50). The ticket names rev2 then rev. rev2 asks for changes, so the implementer's Rework asks again with rev2 first and rev, still pending,
     /// withdrawn and asked after it. rev2 reviews again, tries to push a fix of its own (refused: a reviewer reads code only, ticket 92), approves and tries to
     /// merge (Gitea refuses: rev is still to review), then rev asks for changes, the Rework asks rev alone, and rev, the last, approves and merges.
+    /// Its passes keep the real clock too: a Rework re-requests two reviewers in the one call whose requests Gitea adds one at a time, so only the quiet rule
+    /// keeps a sweep from finding rev2 alone mid-call and letting it merge early (ticket 130).
     #[tokio::test]
     async fn two_reviewers_meet_again_through_a_rework_by_the_skills_own_commands() {
         let started = std::time::Instant::now();
@@ -910,7 +920,7 @@ mod tests {
         opened(&ferro, "rw2", "dev", "feat", "main", "two in series", "Closes #1", &["dev"]).await;
         request_review(&ferro, "rw2", 2, &["rev2", "rev"]).await;
         let succeeded = "select count(*) from runs where repo = 'ferro/rw2' and issue = 2 and state = 'succeeded'";
-        passes_until(&mut ferro, succeeded, 6, 300).await;
+        passes_until(&mut ferro, 0, succeeded, 6, 300).await;
         ferro.wait("select count(*) from claims", 0, 20).await;
         assert_eq!(series(&ferro, "rw2", 2).await, ["rev2:review", "dev:rework", "rev2:review", "rev:review", "dev:rework", "rev:review"]);
         merged(&ferro, "rw2", 2).await;
@@ -968,8 +978,8 @@ mod tests {
         opened(&ferro, name, who, "feat", "main", "never good enough", "", &[who]).await;
         request_review(&ferro, name, 2, &["rev"]).await;
         let succeeded = format!("select count(*) from runs where repo = 'ferro/{name}' and issue = 2 and state = 'succeeded'");
-        passes_until(&mut ferro, &succeeded, 7, 300).await;
-        passes_until_listed(&mut ferro, &format!("/repos/ferro/{name}/issues/2/comments"), "Rework cap reached (3 cycles)", 3, 60).await;
+        passes_until(&mut ferro, SETTLE, &succeeded, 7, 300).await;
+        passes_until_listed(&mut ferro, SETTLE, &format!("/repos/ferro/{name}/issues/2/comments"), "Rework cap reached (3 cycles)", 3, 60).await;
         ferro.wait("select count(*) from claims", 0, 20).await;
         let mut want: Vec<String> = (0..3).flat_map(|_| ["rev:review".to_string(), format!("{who}:rework")]).collect();
         want.push("rev:review".into());
@@ -985,7 +995,7 @@ mod tests {
         // Handed back to its author by the Operator: a Rework Run starts as usual.
         assign(&ferro, name, 2, &[who]).await;
         let reworks = format!("select count(*) from runs where repo = 'ferro/{name}' and issue = 2 and trigger = 'rework'");
-        passes_until(&mut ferro, &reworks, 4, 120).await;
+        passes_until(&mut ferro, SETTLE, &reworks, 4, 120).await;
         close_pull(&ferro, name, 2).await; // or the rounds would go on
         ferro.wait("select count(*) from runs where ended_at is null", 0, 60).await;
         ferro.wait("select count(*) from claims", 0, 20).await;
@@ -1012,7 +1022,7 @@ mod tests {
         assert_eq!(order(&ferro, "queue1").await, "dev1,dev2");
         assert_eq!(ferro.count("select count(*) from claims").await, 2, "none for the three that wait");
         std::fs::remove_file(ferro.dir.join("hold")).unwrap();
-        passes_until(&mut ferro, "select count(*) from runs where repo = 'ferro/queue1' and ended_at is not null", 5, 60).await;
+        passes_until(&mut ferro, 0, "select count(*) from runs where repo = 'ferro/queue1' and ended_at is not null", 5, 60).await;
         assert_eq!(order(&ferro, "queue1").await, "dev1,dev2,dev3,dev4,dev5", "oldest first, however the Runs overlapped");
         assert_eq!(peak(&ferro, None).await, 2, "the cap was reached, never passed");
         ferro.wait("select count(*) from claims", 0, 20).await;
@@ -1040,7 +1050,7 @@ mod tests {
             assert_eq!(order(&ferro, "queue2").await, "solo1,dev3", "solo's second item waits for its first, and the pool is full besides");
         }
         std::fs::remove_file(ferro.dir.join("hold")).unwrap();
-        passes_until(&mut ferro, "select count(*) from runs where repo = 'ferro/queue2' and ended_at is not null", 3, 60).await;
+        passes_until(&mut ferro, 0, "select count(*) from runs where repo = 'ferro/queue2' and ended_at is not null", 3, 60).await;
         assert_eq!(order(&ferro, "queue2").await, "solo1,dev3,solo2");
         assert_eq!(peak(&ferro, Some("solo")).await, 1, "solo's cap");
         assert_eq!(peak(&ferro, None).await, 2, "the pool's");
@@ -1070,10 +1080,10 @@ mod tests {
         // Pi has answered the message and waits for the next: idle, so a sweep may end it.
         settled(&ferro, run, 1).await;
         queue(&ferro, "queue3", &["solo"]).await;
-        passes_until(&mut ferro, &format!("select count(*) from runs where id = {run} and state = 'succeeded'"), 1, 60).await;
+        passes_until(&mut ferro, 0, &format!("select count(*) from runs where id = {run} and state = 'succeeded'"), 1, 60).await;
         assert_eq!(ferro.count(&format!("select count(*) from runs where id = {run} and ended_at - started_at < interval '30 seconds'")).await, 1, "given up for the waiting item, well before its idle timeout");
         assert_eq!(ferro.count(&format!("select count(*) from runs where id = {run} and state = 'succeeded' and exit_reason = 'settled'")).await, 1);
-        passes_until(&mut ferro, "select count(*) from runs where repo = 'ferro/queue3'", 1, 60).await;
+        passes_until(&mut ferro, 0, "select count(*) from runs where repo = 'ferro/queue3'", 1, 60).await;
         assert_eq!(order(&ferro, "queue3").await, "solo1");
         std::fs::remove_file(ferro.dir.join("hold")).unwrap();
         ferro.wait("select count(*) from runs where repo = 'ferro/queue3' and ended_at is not null", 1, 30).await;
@@ -1102,7 +1112,7 @@ mod tests {
         // The idea, as the Operator filed it, assigned to the owner.
         ferro.api(Method::POST, "/repos/ferro/app/issues", Some(json!({ "title": "idea", "assignees": ["boss"] }))).await;
         // A Run row says succeeded before its progress mark is recorded and its Claim released, so wait for both.
-        passes_until(&mut ferro, "select count(*) from runs where state = 'succeeded'", 7, 600).await;
+        passes_until(&mut ferro, SETTLE, "select count(*) from runs where state = 'succeeded'", 7, 600).await;
         ferro.wait("select count(*) from claims", 0, 60).await;
         for _ in 0..3 {
             ferro.pass().await; // three sweeps go by: a duplicate Run would have started by now
@@ -1197,6 +1207,10 @@ mod tests {
         let files = ["nix/boot-test/flow-pi.py", "nix/skills/to-spec/SKILL.md", "nix/skills/to-tickets/SKILL.md", "nix/skills/implement/SKILL.md", "nix/skills/code-review/SKILL.md"];
         json!([[{ "bash": format!("python3 {}", files.iter().map(|f| repo_file(f)).collect::<Vec<_>>().join(" ")) }]])
     }
+
+    /// A pass run `REQUESTS_SETTLE` seconds late: past a review request's quiet period (`runnable::REQUESTS_SETTLE`), so that a review starts without the
+    /// test waiting out the production value (ticket 130). The tests that assert the rule itself pass 0 instead.
+    const SETTLE: i64 = crate::runnable::REQUESTS_SETTLE;
 
     /// The fake Pi waits while the test's `hold` file exists, as the VM checks wait on `/run/hold`: this is how a Run is held live while passes go by.
     /// `$HOME/../hold` is the test's own hold, beside the Run's home (tests/fake-ferro-run.sh makes that).
@@ -1307,10 +1321,11 @@ mod tests {
     }
 
     /// The passes go by, as the VM's every-2-s sweep, until `sql` (one number) counts at least `want`; panics with what it counted after `secs`.
-    /// The runs are driven in the background, so the wait is here, between passes, and not in them.
-    async fn passes_until(ferro: &mut Ferro, sql: &str, want: i64, secs: u64) {
+    /// The runs are driven in the background, so the wait is here, between passes, and not in them. Each pass runs `skew` seconds late (`pass_at`):
+    /// `SETTLE` where a review is to start, 0 where the real clock is the assertion (the quiet rule).
+    async fn passes_until(ferro: &mut Ferro, skew: i64, sql: &str, want: i64, secs: u64) {
         until!(secs, 200, async {
-            ferro.pass().await;
+            ferro.pass_at(skew).await;
             let got = ferro.count(sql).await;
             if got >= want { Ok(()) } else { Err(format!("{sql} was {got}, wanted {want}")) }
         });
@@ -1327,16 +1342,16 @@ mod tests {
     /// The passes go by until `path` (a Gitea listing) holds an entry whose body has `needle` in it, then `more` more: the sweep's comment is a Gitea
     /// write and not a row, so this cannot be `passes_until`. What the VM's `wait_until_succeeds` and its `sleep(N sweeps)` were, after which a repeat
     /// would be a second entry.
-    async fn passes_until_listed(ferro: &mut Ferro, path: &str, needle: &str, more: usize, secs: u64) {
+    async fn passes_until_listed(ferro: &mut Ferro, skew: i64, path: &str, needle: &str, more: usize, secs: u64) {
         until!(secs, 200, async {
-            ferro.pass().await;
+            ferro.pass_at(skew).await;
             let listed = ferro.api(Method::GET, path, None).await;
             let said = listed.as_array().is_some_and(|a| a.iter().any(|e| e["body"].as_str().is_some_and(|b| b.contains(needle))));
             if !said {
                 return Err(format!("no `{needle}` on {path}: {listed}"));
             }
             for _ in 0..more {
-                ferro.pass().await;
+                ferro.pass_at(skew).await;
             }
             Ok(())
         });
@@ -1487,11 +1502,13 @@ mod tests {
         ferro.pass().await;
         ferro.wait("select count(*) from runs where repo = 'ferro/r2' and state = 'running'", 1, 20).await;
         let id: i64 = sqlx::query_scalar("select id from runs where repo = 'ferro/r2'").fetch_one(&ferro.db).await.unwrap();
+        let pgid = std::fs::read_to_string(ferro.dir.join(format!("pid-{id}"))).expect("the helper wrote the Run's process group down");
+        // The hold's own shell, not the seed script's `FAKE_PI_SCRIPT=<the test's dir>`: a seed that is still cloning matches the directory too, and the
+        // caller's assertion is about the group (ticket 126).
         until!(10, 100, async {
-            let out = running(&ferro.dir);
-            if out.contains("fake-pi") { Ok(()) } else { Err(format!("the fake Pi runs in the Run's own directory: {out}")) }
+            let out = in_group(&pgid);
+            if out.contains("../hold") { Ok(()) } else { Err(format!("the hold's shell runs in the Run's process group: {out}")) }
         });
-        assert!(ferro.dir.join(format!("pid-{id}")).exists(), "the helper wrote the Run's process group down");
         id
     }
 }

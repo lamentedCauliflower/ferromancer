@@ -89,13 +89,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         loop {
             if tokio::time::Instant::now() >= due {
                 // A failed provisioning is retried in 5 s.
-                if let Err(e) = full_pass(&cfg, &pool, &supervisor, &mut provisioned, &mut interrupted).await {
+                if let Err(e) = full_pass(&cfg, &pool, &supervisor, &mut provisioned, &mut interrupted, scheduler::now()).await {
                     eprintln!("provisioning failed, retrying: {e}");
                     tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                     continue;
                 }
                 due = tokio::time::Instant::now() + every;
-            } else if let Err(e) = scheduler::sweep(&cfg, &pool, &supervisor, &auth::ferro_url()).await {
+            } else if let Err(e) = scheduler::sweep(&cfg, &pool, &supervisor, &auth::ferro_url(), scheduler::now()).await {
                 eprintln!("sweeping for runnable items failed: {e}");
             }
             tokio::select! { _ = tokio::time::sleep_until(due) => {}, _ = wake.notified() => eprintln!("sweep: woken early") }
@@ -130,13 +130,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 /// Only the shared setup failing (Gitea down, the teams) is an error, which the loop retries in 5 s; the rest, the Config Mirror's
 /// regeneration included, are logged, as they always were. `provisioned` makes
 /// every pass after the first retry just the unhealthy Agents; `interrupted` is emptied as its comments go out.
-/// Returns the repos the sweep could not read (the tests assert on them; `main` has no use for them).
+/// Returns the repos the sweep could not read (the tests assert on them; `main` has no use for them). `now` is the sweep's clock, in seconds since the
+/// epoch: `main` passes the real one (`scheduler::now`) and a test a skewed one (ticket 130).
 pub async fn full_pass(
     cfg: &provision::Config,
     db: &sqlx::PgPool,
     supervisor: &Arc<supervisor::Supervisor>,
     provisioned: &mut bool,
     interrupted: &mut Vec<(i64, String, String, i64)>,
+    now: i64,
 ) -> Result<Vec<String>, Box<dyn std::error::Error + Send + Sync>> {
     // Only the shared setup (Gitea down, teams) fails here; a failing Agent is recorded as unhealthy instead,
     // and each sweep retries just the unhealthy ones, which is how they recover without a restart.
@@ -149,7 +151,7 @@ pub async fn full_pass(
     if let Err(e) = provision::protect(cfg).await {
         eprintln!("protecting repositories failed: {e}");
     }
-    Ok(match scheduler::sweep(cfg, db, supervisor, &auth::ferro_url()).await {
+    Ok(match scheduler::sweep(cfg, db, supervisor, &auth::ferro_url(), now).await {
         Ok(skipped) => skipped,
         Err(e) => {
             eprintln!("sweeping for runnable items failed: {e}");

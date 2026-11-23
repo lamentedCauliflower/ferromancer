@@ -17,7 +17,9 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 /// ponytail: sequential, one item at a time.
 /// `ui` is where the Operator reaches the UI (`FERRO_URL`): Gitea comments link to it.
 /// Returns the repos it could not read this sweep (logged, and left out whole): the tests assert on them rather than on the log.
-pub async fn sweep(cfg: &Config, db: &PgPool, supervisor: &Arc<Supervisor>, ui: &str) -> Result<Vec<String>> {
+/// `now` is seconds since the epoch, from the caller (`now` below in production): the only clock the sweep reads, so that a test can run a sweep past the
+/// review settle (`REQUESTS_SETTLE`) instead of waiting it out (ticket 130).
+pub async fn sweep(cfg: &Config, db: &PgPool, supervisor: &Arc<Supervisor>, ui: &str, now: i64) -> Result<Vec<String>> {
     let g = gitea(cfg)?;
     // Everything from the database first, Claims before the rest, and only then Gitea. A Run ends in this order: its Gitea changes (all made before Pi settled),
     // its progress mark, then its Claim goes. So a Claim missing from the snapshot belongs to a Run that ended before the Gitea read began, whose changes that
@@ -39,7 +41,6 @@ pub async fn sweep(cfg: &Config, db: &PgPool, supervisor: &Arc<Supervisor>, ui: 
             eprintln!("escalating {repo}#{number} failed: {e}");
         }
     }
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs() as i64;
     // The evaluator orders (oldest first) and applies each Agent's cap over the live counts; the global cap is the pool's, met below by starting in that order until it is full.
     let Startable { items, capped } = runnable::runnable(&issues, &pulls, |a| cfg.has_agent(a), |a| cfg.has_reviewer(a), &runs, &marks, &claims, &unavailable, now, &supervisor.live(), |a| cfg.concurrency_cap(a));
     // An Agent at its own cap whose items the evaluator dropped may be held back by an idle Chat Run of its own (ticket 98): that Run ends, as for a full
@@ -63,6 +64,12 @@ pub async fn sweep(cfg: &Config, db: &PgPool, supervisor: &Arc<Supervisor>, ui: 
         }
     }
     Ok(skipped)
+}
+
+/// Production's clock, which `main` hands every sweep: seconds since the epoch. A clock before 1970 (no real host has one) reads 0, which holds every
+/// review back; `memory`'s clock unwraps the same way.
+pub fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
 /// Escalation: hands `repo#number` (an issue or a pull request) to the Operator alone, then says why in one comment, both as the Operator's Gitea user.
