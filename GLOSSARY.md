@@ -15,7 +15,7 @@ The human who owns a Ferro: Gitea admin, chats with Agents, and receives escalat
 _Avoid_: user, admin, human
 
 **Config Mirror**:
-A read-only Gitea repository, regenerated from Nix on every Ferro start, through which Agents read the Ferro's Agent configuration and file change requests to the Operator.
+A read-only Gitea repository, regenerated from Nix on every pass of the main loop, through which Agents read the Ferro's Agent configuration and file change requests to the Operator.
 _Avoid_: config repo, settings repo
 
 ### Agents

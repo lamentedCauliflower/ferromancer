@@ -1,7 +1,7 @@
 //! Converges Gitea to the Agents declared in Nix: the four Role teams (which is what enforces each
 //! Role, ADR 0002), then one restricted Bot account per Agent in its Role's team, with a token
 //! kept in our database. An Agent the config dropped is disabled, its tokens revoked. Safe to run
-//! on every start: it reads before it writes.
+//! on every pass: it reads before it writes.
 use reqwest::{Client, Method, RequestBuilder, StatusCode};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -107,17 +107,20 @@ impl Config {
     }
 
     /// The root helper's command with `args` after it: `sudo -n ferro-run` in production (nix/guest.nix), a test's own script beside `src/testgitea.rs`.
-    pub fn root_helper(&self, args: &[&str]) -> tokio::process::Command {
-        let mut c = tokio::process::Command::new(&self.root_helper[0]);
+    fn root_helper_command(&self, args: &[&str]) -> std::process::Command {
+        let mut c = std::process::Command::new(&self.root_helper[0]);
         c.args(&self.root_helper[1..]).args(args);
         c
     }
 
-    /// The same, to run where there is no runtime to await in (`Drop for Ferro` in `src/testgitea.rs`).
+    pub fn root_helper(&self, args: &[&str]) -> tokio::process::Command {
+        self.root_helper_command(args).into()
+    }
+
+    /// The same, where there is no runtime to await in (`Drop for Ferro`, which stops the Runs a test leaves behind).
+    #[cfg(test)]
     pub fn root_helper_blocking(&self, args: &[&str]) -> std::process::Command {
-        let mut c = std::process::Command::new(&self.root_helper[0]);
-        c.args(&self.root_helper[1..]).args(args);
-        c
+        self.root_helper_command(args)
     }
 }
 
@@ -354,13 +357,15 @@ fn mirror_repo(cfg: &Config) -> String {
     format!("{}/config", cfg.org)
 }
 
-/// Regenerates the Config Mirror, the org's `config` repository, from `cfg.mirror`, as the Operator: one commit, and only when a
-/// file differs. Read-only to Agents: the Operator alone may push (the rule `protect` keeps), and pull requests are off.
+/// Regenerates the Config Mirror, the org's `config` repository, from `cfg.mirror`, as the Operator, on every pass: it reads the branch's
+/// tree and each file's text, and makes one commit with what differs, none when nothing does. So a hand edit to the mirror (an Operator's,
+/// or a stray commit) is reverted within one interval. Read-only to Agents: the Operator alone may push (the rule `protect` keeps), and pull
+/// requests are off.
 async fn mirror(g: &Gitea, cfg: &Config) -> Result<()> {
     let (repo, branch) = (mirror_repo(cfg), "main");
     if g.as_operator(Method::GET, &format!("/repos/{repo}")).send().await?.status() == StatusCode::NOT_FOUND {
         g.as_operator(Method::POST, &format!("/orgs/{}/repos", cfg.org))
-            .json(&json!({ "name": "config", "private": true, "default_branch": branch, "description": "Read-only: Agent configuration, regenerated from Nix on every start" }))
+            .json(&json!({ "name": "config", "private": true, "default_branch": branch, "description": "Read-only: Agent configuration, regenerated from Nix on every pass" }))
             .send().await?.error_for_status()?;
     }
     let want = json!({ "has_pull_requests": false, "has_issues": true });
@@ -416,7 +421,6 @@ async fn runtime_check(cfg: &Config, name: &str, agent: &Agent) -> Result<()> {
     if !knows(&serde_json::from_slice(&std::fs::read(&cfg.models_file)?)?, provider, model) {
         return Err(format!("model {model} is unknown to provider {provider}").into());
     }
-    // ponytail: the helper's `check-key` always succeeds here (tests/fake-ferro-run.sh); the real one looks for the key share.
     if !cfg.root_helper(&["check-key", name]).status().await?.success() {
         return Err(format!("the API key file of provider {provider} is missing or empty").into());
     }

@@ -37,12 +37,12 @@ impl Drop for TempGitea {
     }
 }
 
-/// `gitea generate secret <kind>`: the whole app.ini's worth, as the service's own preStart makes them.
-fn secret(kind: &str) -> String {
-    let out = Command::new("gitea").args(["generate", "secret", kind]).output().expect("gitea not on PATH");
-    assert!(out.status.success(), "gitea generate secret {kind}: {}", String::from_utf8_lossy(&out.stderr));
-    String::from_utf8(out.stdout).expect("utf8 secret").trim().to_string()
-}
+/// The app.ini's secrets: fixed for every test Gitea, as `nix/boot-test.nix`'s `testJwtKey` is for the VM checks, rather than three
+/// `gitea generate secret` spawns in every test. A throwaway Gitea on a loopback port needs no more (the `INTERNAL_TOKEN` is one
+/// `gitea generate secret` made, so that it is a well formed one).
+const SECRET_KEY: &str = "ferromancer-test-secret-key-0123456789abcdef";
+const INTERNAL_TOKEN: &str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJuYmYiOjE3OTUzOTQ0MzN9.4dJVJAV-sX6S96z5rGR9TzE7yCZ6Od_JaJnQhdbKIUsSyjxRuksTUyvhDRxijWZoaqaqBkETnjmA2LygNuyApp5XmuNtsqReJHcHhKInLnN";
+const JWT_SECRET: &str = "ferromancer-test-jwt-secret-0123456789abcdef";
 
 impl TempGitea {
     /// Starts Gitea with `org` made, and the Operator `op` an admin whose token is in `token_file`. Its database `gitea` must already exist on
@@ -86,9 +86,9 @@ impl TempGitea {
                  [repository]\nALLOW_FORK_WITHOUT_MAXIMUM_LIMIT = false\nSCRIPT_TYPE = {}\n\
                  [git.config]\nreceive.hideRefs = refs/for/\n\
                  [log]\nMODE = file\nLEVEL = warn\nROOT_PATH = {work}/log\n",
-                secret("SECRET_KEY"),
-                secret("INTERNAL_TOKEN"),
-                secret("JWT_SECRET"),
+                SECRET_KEY,
+                INTERNAL_TOKEN,
+                JWT_SECRET,
                 bash.trim(),
                 socket = pg.dir().display(),
                 work = work.display(),
@@ -131,6 +131,22 @@ impl TempGitea {
         assert!(made.status().is_success(), "creating the org {}: {} {}", gitea.org, made.status(), made.text().await.unwrap_or_default());
         gitea
     }
+}
+
+/// Polls `$check` (an async block, whose `Ok` ends the wait) every `$every` milliseconds until it answers `Ok`, and gives up after `$secs`
+/// with what it said last: every wait in the harness is this, and the last `Err` (the count it saw, the processes still there) is what a failed
+/// wait prints. A macro and not a function, because the waits' async blocks borrow the harness, which an `FnMut`'s returned future cannot hold.
+macro_rules! until {
+    ($secs:expr, $every:expr, $check:expr) => {{
+        let end = std::time::Instant::now() + std::time::Duration::from_secs($secs);
+        loop {
+            match ($check).await {
+                Ok(answer) => break answer,
+                Err(why) => assert!(std::time::Instant::now() < end, "{why}, after {} s", $secs),
+            }
+            tokio::time::sleep(std::time::Duration::from_millis($every)).await;
+        }
+    }};
 }
 
 /// Waits until the Gitea on `root` is this one: `/api/healthz` (up, its migrations done) and a landing page that names `app`. A Gitea that could not
@@ -257,14 +273,7 @@ impl Ferro {
 
     /// A Gitea API call as the Operator, the way a test sets Gitea's state up; returns the body.
     pub async fn api(&self, method: Method, path: &str, body: Option<Value>) -> Value {
-        let g = provision::gitea(&self.cfg).unwrap();
-        let mut call = g.as_operator(method, path);
-        if let Some(body) = &body {
-            call = call.json(body);
-        }
-        let response = call.send().await.unwrap_or_else(|e| panic!("{path}: {e}"));
-        let status = response.status();
-        let text = response.text().await.unwrap_or_default();
+        let (status, text) = send(operator(&self.cfg, method, path), path, body).await;
         assert!(status.is_success(), "{path}: {status} {text}");
         serde_json::from_str(&text).unwrap_or(Value::Null)
     }
@@ -286,17 +295,28 @@ impl Ferro {
     }
 }
 
+/// A Gitea call as the Operator, through the backend's own client (`provision::gitea`).
+fn operator(cfg: &Config, method: Method, path: &str) -> reqwest::RequestBuilder {
+    provision::gitea(cfg).unwrap().as_operator(method, path)
+}
+
+/// `call` sent with `body` (as a JSON body when there is one): its status and its text, whether or not it succeeded. The one place the
+/// tests build a request with an optional body.
+async fn send(call: reqwest::RequestBuilder, path: &str, body: Option<Value>) -> (reqwest::StatusCode, String) {
+    let sent = match &body {
+        Some(body) => call.json(body).send().await,
+        None => call.send().await,
+    };
+    let response = sent.unwrap_or_else(|e| panic!("{path}: {e}"));
+    (response.status(), response.text().await.unwrap_or_default())
+}
+
 /// Polls `sql` (one number) on `pool` (the backend's, or Gitea's own) every 20 ms until it is `want`; panics with both after `secs`.
 async fn wait_on(pool: &PgPool, sql: &str, want: i64, secs: u64) -> i64 {
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(secs);
-    loop {
+    until!(secs, 20, async {
         let got: i64 = sqlx::query_scalar(sql).fetch_one(pool).await.unwrap_or_else(|e| panic!("{sql}: {e}"));
-        if got == want {
-            return got;
-        }
-        assert!(std::time::Instant::now() < end, "{sql} was {got}, wanted {want}, after {secs} s");
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
+        if got == want { Ok(got) } else { Err(format!("{sql} was {got}, wanted {want}")) }
+    })
 }
 
 #[cfg(test)]
@@ -312,12 +332,12 @@ mod tests {
     async fn a_blocked_issue_starts_nothing_then_one_run_that_holds_its_claim() {
         let started = std::time::Instant::now();
         // The Agent the Run is for; a fake Pi's models are made up, so the models file knows `anthropic/m`.
-        let mut ferro = Ferro::start(json!({ "dev": { "role": "implementer", "description": "builds", "model": "anthropic/m", "runTimeout": 60 } }), task_script()).await;
-        ferro.api(Method::POST, "/orgs/ferro/repos", Some(json!({ "name": "r2", "auto_init": true, "default_branch": "main" }))).await;
-        ferro.api(Method::POST, "/repos/ferro/r2/issues", Some(json!({ "title": "blocker" }))).await;
-        ferro.api(Method::POST, "/repos/ferro/r2/issues", Some(json!({ "title": "build it" }))).await;
+        let mut ferro = Ferro::start(dev(), task_script()).await;
+        repo(&ferro, "r2").await;
+        issue(&ferro, "r2", "blocker").await;
+        issue(&ferro, "r2", "build it").await;
         ferro.api(Method::POST, "/repos/ferro/r2/issues/2/dependencies", Some(json!({ "owner": "ferro", "repo": "r2", "index": 1 }))).await;
-        ferro.api(Method::PATCH, "/repos/ferro/r2/issues/2", Some(json!({ "assignees": ["dev"] }))).await;
+        assign(&ferro, "r2", 2, &["dev"]).await;
 
         let runs = "select count(*) from runs where repo = 'ferro/r2' and issue = 2";
         for _ in 0..3 {
@@ -345,7 +365,6 @@ mod tests {
         let said = tool_out(&ferro, id).join("\n");
         assert!(said.contains(&format!("remote={}/ferro/r2.git", ferro.gitea.root)), "cloned, and no token in the URL: {said}");
         assert!(said.contains("branch=main"), "{said}");
-        ferro.api(Method::GET, "/repos/ferro/r2/branches/fake-work", None).await; // pushed as the Agent
         // ...as the Agent: the branch's commit is the fake Pi's git identity (`dev`, from `SEED`), not Ferromancer's or the test's.
         let branch = ferro.api(Method::GET, "/repos/ferro/r2/branches/fake-work", None).await;
         for who in ["author", "committer"] {
@@ -384,15 +403,14 @@ mod tests {
         ferro.api(Method::GET, "/repos/ferro/config/git/trees/main?recursive=true", None).await;
         let empty = ferro.api(Method::GET, "/repos/ferro/config", None).await;
         assert_eq!(empty["empty"], true);
-        let raw = provision::gitea(&ferro.cfg).unwrap().as_operator(Method::GET, "/repos/ferro/config/raw/AGENTS.md?ref=main").send().await.unwrap();
-        assert_eq!(raw.status(), 404, "an empty repo's raw read");
+        assert_eq!(raw(&ferro, Method::GET, "/repos/ferro/config/raw/AGENTS.md?ref=main", None).await.0, 404, "an empty repo's raw read");
 
         // Before ticket 127's fix the provisioning failed here, forever: every pass read the mirror as empty and returned an error. Now a later pass
         // converges, because the push repairs Gitea's record as it commits.
         ferro.pass().await;
-        let served = provision::gitea(&ferro.cfg).unwrap().as_operator(Method::GET, "/repos/ferro/config/raw/AGENTS.md?ref=main").send().await.unwrap();
-        assert_eq!(served.status(), 200, "the mirror converges");
-        assert_eq!(served.text().await.unwrap(), text);
+        let (status, served) = raw(&ferro, Method::GET, "/repos/ferro/config/raw/AGENTS.md?ref=main", None).await;
+        assert_eq!(status, 200, "the mirror converges");
+        assert_eq!(served, text);
         let empty = ferro.api(Method::GET, "/repos/ferro/config", None).await;
         assert_eq!(empty["empty"], false, "Gitea's record of the repo is repaired");
         // The protection still holds: the `**` rule, the Operator alone pushing.
@@ -408,26 +426,23 @@ mod tests {
     /// loop's full pass goes on and an assigned issue still gets its Run, and the mirror is tried again at a later pass (ticket 127).
     #[tokio::test]
     async fn a_failing_config_mirror_never_stops_the_sweep() {
-        let mut ferro = Ferro::start_mirror(json!({ "dev": { "role": "implementer", "description": "builds", "model": "anthropic/m", "runTimeout": 60 } }), task_script(), json!({ "AGENTS.md": "regenerated from Nix\n" })).await;
+        let mut ferro = Ferro::start_mirror(dev(), task_script(), json!({ "AGENTS.md": "regenerated from Nix\n" })).await;
         // Tampered behind Ferromancer's back, and then closed to commits: every mirror pass has a file to write and is refused.
         let sha = ferro.api(Method::GET, "/repos/ferro/config/contents/AGENTS.md?ref=main", None).await["sha"].clone();
         ferro.api(Method::DELETE, "/repos/ferro/config/contents/AGENTS.md", Some(json!({ "branch": "main", "message": "gone", "sha": sha }))).await;
         ferro.api(Method::PATCH, "/repos/ferro/config", Some(json!({ "archived": true }))).await;
-        ferro.api(Method::POST, "/orgs/ferro/repos", Some(json!({ "name": "r2", "auto_init": true, "default_branch": "main" }))).await;
-        ferro.api(Method::POST, "/repos/ferro/r2/issues", Some(json!({ "title": "build it" }))).await;
-        ferro.api(Method::PATCH, "/repos/ferro/r2/issues/1", Some(json!({ "assignees": ["dev"] }))).await;
+        repo(&ferro, "r2").await;
+        issue_assigned(&ferro, "r2", "build it", &["dev"]).await;
         std::fs::write(ferro.dir.join("hold"), "").unwrap();
 
         let runs = "select count(*) from runs where repo = 'ferro/r2' and issue = 1";
         ferro.restart().await; // a restart, as an Operator's `systemctl restart`: must be logged, not returned, so the sweep below is reached
         ferro.wait(&format!("{runs} and state = 'running'"), 1, 20).await;
-        let gone = provision::gitea(&ferro.cfg).unwrap().as_operator(Method::GET, "/repos/ferro/config/raw/AGENTS.md?ref=main").send().await.unwrap();
-        assert_eq!(gone.status(), 404, "the mirror is still broken: it failed, it was not skipped");
+        assert_eq!(raw(&ferro, Method::GET, "/repos/ferro/config/raw/AGENTS.md?ref=main", None).await.0, 404, "the mirror is still broken: it failed, it was not skipped");
         // Opened to commits again, the next pass's mirror recreates the file: the failure was retried at a later pass, not just logged once.
         ferro.api(Method::PATCH, "/repos/ferro/config", Some(json!({ "archived": false }))).await;
         ferro.pass().await;
-        let served = provision::gitea(&ferro.cfg).unwrap().as_operator(Method::GET, "/repos/ferro/config/raw/AGENTS.md?ref=main").send().await.unwrap();
-        assert_eq!(served.status(), 200, "a later pass retried the mirror");
+        assert_eq!(raw(&ferro, Method::GET, "/repos/ferro/config/raw/AGENTS.md?ref=main", None).await.0, 200, "a later pass retried the mirror");
         assert_eq!(ferro.count(runs).await, 1, "and the Run got no second one");
         std::fs::remove_file(ferro.dir.join("hold")).unwrap();
         ferro.wait(&format!("{runs} and state = 'succeeded'"), 1, 30).await;
@@ -473,8 +488,8 @@ mod tests {
         assert!(ferro.supervisor.cancel(id), "the Run's driver took the cancel");
         ferro.wait("select count(*) from runs where repo = 'ferro/r2' and state = 'cancelled'", 1, 30).await;
         assert!(!pid_file.exists(), "the helper removed its pid file when the Run exited");
-        assert_eq!(gone(|| in_group(&pgid)).await, "", "nothing of the Run's process group is left behind");
-        assert_eq!(gone(|| running(&ferro.dir)).await, "", "nothing of the Run is left behind");
+        assert_gone("nothing of the Run's process group is left behind", || in_group(&pgid)).await;
+        assert_gone("nothing of the Run is left behind", || running(&ferro.dir)).await;
     }
 
     /// What a failing or panicking test leaves (ticket 126): `Drop for Ferro` runs the helper's `stop-all`, so the Run it held leaves nothing behind
@@ -487,7 +502,7 @@ mod tests {
         let dir = ferro.dir.clone();
         drop(ferro);
         assert!(!dir.exists(), "the test's directory went with the Ferro");
-        assert_eq!(gone(|| in_group(&pgid)).await, "", "the held Run's process group went with the Ferro");
+        assert_gone("the held Run's process group went with the Ferro", || in_group(&pgid)).await;
     }
 
     /// A test that *panics* with a Run held (ticket 126), as one does when an assertion fails: the unwind still runs `Drop for Ferro`, so the helper's
@@ -506,8 +521,8 @@ mod tests {
         let (dir, pgid) = rx.await.expect("the failing test got as far as its held Run");
         assert!(failing.await.expect_err("the task panicked").is_panic());
         assert!(!dir.exists(), "the test's directory went with the panic");
-        assert_eq!(gone(|| in_group(&pgid)).await, "", "the held Run's process group went with the panic");
-        assert_eq!(gone(|| running(&dir)).await, "", "nothing of the Run is left behind");
+        assert_gone("the held Run's process group went with the panic", || in_group(&pgid)).await;
+        assert_gone("nothing of the Run is left behind", || running(&dir)).await;
     }
 
     /// The `sweep` check's second scenario (ticket 123): with both Workspaces held by Runs the loop still protects and provisions, and the sweep takes no
@@ -796,7 +811,7 @@ mod tests {
         let said_session = session_file(&ferro, id);
         assert!(said_session.contains("started by the review trigger on pull request ferro/r5#2: ship"), "the item and the trigger: {said_session}");
         assert!(said_session.contains("/ferro/r5/pulls/2"), "and the link: {said_session}");
-        let out = steps(&ferro, id);
+        let out = step(&ferro, id);
         let tail: Vec<String> = out.lines().skip(1).map(String::from).collect();
         assert_eq!(tail, ["branch=HEAD".to_string(), format!("head={head}"), "file=from-the-pr".into(), "pwned=no".into(), "merge=200".into()], "{out}");
         // The name never reached `git fetch`: had it, the option would have left its file in the Run's clone.
@@ -829,7 +844,7 @@ mod tests {
         let succeeded = "select count(*) from runs where repo = 'ferro/r6' and issue = 2 and state = 'succeeded'";
         passes_until(&mut ferro, succeeded, 2, 120).await;
         ferro.wait("select count(*) from claims", 0, 20).await;
-        assert_eq!(series(&ferro, "r6").await, ["rev2:review", "rev:review"]);
+        assert_eq!(series(&ferro, "r6", 2).await, ["rev2:review", "rev:review"]);
         assert_eq!(ferro.count("select count(*) from runs a, runs b where a.repo = 'ferro/r6' and a.agent = 'rev2' and b.repo = 'ferro/r6' and b.agent = 'rev' and b.started_at >= a.ended_at").await, 1, "rev started after rev2 was done");
         merged(&ferro, "r6", 2).await;
         for (who, merge, prompt) in [
@@ -838,7 +853,7 @@ mod tests {
         ] {
             let id: i64 = sqlx::query_scalar(&format!("select id from runs where repo = 'ferro/r6' and agent = '{who}'")).fetch_one(&ferro.db).await.unwrap();
             assert!(session_file(&ferro, id).contains(prompt), "{who} is told which it is");
-            let out = steps(&ferro, id);
+            let out = step(&ferro, id);
             assert_eq!(out.lines().last(), Some(merge), "{who}: {out}");
         }
         eprintln!("reviewers in series took {:?}", started.elapsed());
@@ -859,7 +874,7 @@ mod tests {
         let succeeded = "select count(*) from runs where repo = 'ferro/rw' and issue = 2 and state = 'succeeded'";
         passes_until(&mut ferro, succeeded, 3, 180).await;
         ferro.wait("select count(*) from claims", 0, 20).await;
-        assert_eq!(series(&ferro, "rw").await, ["rev:review", "dev:rework", "rev:review"]);
+        assert_eq!(series(&ferro, "rw", 2).await, ["rev:review", "dev:rework", "rev:review"]);
         merged(&ferro, "rw", 2).await;
         for _ in 0..2 {
             ferro.pass().await;
@@ -869,7 +884,7 @@ mod tests {
         let text = session_file(&ferro, id);
         assert!(text.contains("started by the rework trigger on pull request ferro/rw#2: rework me"), "{text}");
         assert!(text.contains("git push origin HEAD:'feat'"), "told the branch to push to: {text}");
-        let out = steps(&ferro, id);
+        let out = step(&ferro, id);
         let lines: Vec<&str> = out.lines().collect();
         assert_eq!(lines.get(1), Some(&"branch=HEAD"), "detached at the pull request's head, not on a branch of its own: {out}");
         // The implement skill's re-request found who asked for changes, and rev is pending again.
@@ -897,7 +912,7 @@ mod tests {
         let succeeded = "select count(*) from runs where repo = 'ferro/rw2' and issue = 2 and state = 'succeeded'";
         passes_until(&mut ferro, succeeded, 6, 300).await;
         ferro.wait("select count(*) from claims", 0, 20).await;
-        assert_eq!(series(&ferro, "rw2").await, ["rev2:review", "dev:rework", "rev2:review", "rev:review", "dev:rework", "rev:review"]);
+        assert_eq!(series(&ferro, "rw2", 2).await, ["rev2:review", "dev:rework", "rev2:review", "rev:review", "dev:rework", "rev:review"]);
         merged(&ferro, "rw2", 2).await;
         let ticket = ferro.api(Method::GET, "/repos/ferro/rw2/issues/1", None).await;
         assert_eq!(ticket["state"], "closed", "the ticket, closed by the merge");
@@ -911,14 +926,14 @@ mod tests {
         let want = [("rev2", "REQUEST_CHANGES"), ("rev2", "APPROVED"), ("rev", "REQUEST_CHANGES"), ("rev", "APPROVED")];
         assert_eq!(got, want.map(|(a, b)| (a.to_string(), b.to_string())), "{reviews}");
         // rev2's first review: the ticket found, the skill's request-changes, nobody else yet.
-        contains(&lines(&ferro, "rev2", "review", 0).await, &["ticket #1", "not last: rev", "requested-changes"]);
+        assert_contains(&lines(&ferro, "rw2", 2, "rev2", "review", 0).await, &["ticket #1", "not last: rev", "requested-changes"]);
         // The first Rework asked again in the ticket's order: rev2, who asked for changes, and rev, withdrawn and asked after it.
-        contains(&lines(&ferro, "dev", "rework", 0).await, &["again=rev2", "pending=rev", "reworked"]);
+        assert_contains(&lines(&ferro, "rw2", 2, "dev", "rework", 0).await, &["again=rev2", "pending=rev", "reworked"]);
         // rev2's second review: its push to the pull request's branch is refused, it approves, and the merge it should not have tried is left to rev.
-        contains(&lines(&ferro, "rev2", "review", 1).await, &["push-refused", "others still review"]);
-        contains(&lines(&ferro, "rev", "review", 0).await, &["requested-changes"]);
-        contains(&lines(&ferro, "dev", "rework", 1).await, &["again=rev", "pending=", "reworked"]);
-        contains(&lines(&ferro, "rev", "review", 1).await, &["last", "merged"]);
+        assert_contains(&lines(&ferro, "rw2", 2, "rev2", "review", 1).await, &["push-refused", "others still review"]);
+        assert_contains(&lines(&ferro, "rw2", 2, "rev", "review", 0).await, &["requested-changes"]);
+        assert_contains(&lines(&ferro, "rw2", 2, "dev", "rework", 1).await, &["again=rev", "pending=", "reworked"]);
+        assert_contains(&lines(&ferro, "rw2", 2, "rev", "review", 1).await, &["last", "merged"]);
         for f in ["fix1.txt", "fix2.txt"] {
             assert_eq!(raw(&ferro, Method::GET, &format!("/repos/ferro/rw2/contents/{f}?ref=main"), None).await.0, reqwest::StatusCode::OK, "the authors' {f} is on main");
         }
@@ -958,7 +973,7 @@ mod tests {
         ferro.wait("select count(*) from claims", 0, 20).await;
         let mut want: Vec<String> = (0..3).flat_map(|_| ["rev:review".to_string(), format!("{who}:rework")]).collect();
         want.push("rev:review".into());
-        assert_eq!(series(&ferro, name).await, want, "three rounds, then the review the cap holds");
+        assert_eq!(series(&ferro, name, 2).await, want, "three rounds, then the review the cap holds");
         let item = ferro.api(Method::GET, &format!("/repos/ferro/{name}/issues/2"), None).await;
         let assignees: Vec<&str> = item["assignees"].as_array().unwrap().iter().filter_map(|a| a["login"].as_str()).collect();
         assert_eq!(assignees, ["op"], "{item}");
@@ -1130,7 +1145,7 @@ mod tests {
         eprintln!("the delivery flow took {:?}", started.elapsed());
     }
 
-    /// The Agents these two use: `dev` alone, which is enough for one assigned issue.
+    /// The Agent the scenarios that need one implementer use: `dev` alone, which is enough for one assigned issue.
     fn dev() -> Value {
         json!({ "dev": { "role": "implementer", "description": "builds", "model": "anthropic/m", "runTimeout": 60 } })
     }
@@ -1239,15 +1254,12 @@ mod tests {
 
     /// Merges pull request `number` of `repo` as the Operator, retrying while Gitea is still working out that it can be merged (ticket 71's 405).
     async fn merge(ferro: &Ferro, repo: &str, number: i64) {
-        for _ in 0..100 {
-            let (status, body) = raw(ferro, Method::POST, &format!("/repos/ferro/{repo}/pulls/{number}/merge"), Some(json!({ "Do": "merge" }))).await;
-            if status.is_success() {
-                return;
-            }
-            assert!(body.contains("Please try again later"), "merging {repo}#{number}: {status} {body}");
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        }
-        panic!("merging {repo}#{number}: not mergeable in 10 s");
+        until!(10, 100, async {
+            let path = format!("/repos/ferro/{repo}/pulls/{number}/merge");
+            let (status, body) = raw(ferro, Method::POST, &path, Some(json!({ "Do": "merge" }))).await;
+            assert!(status.is_success() || body.contains("Please try again later"), "merging {repo}#{number}: {status} {body}");
+            if status.is_success() { Ok(()) } else { Err(format!("merging {repo}#{number}: not mergeable")) }
+        });
     }
 
     /// A pull request of `repo` from `head` (made off `base`) into `base`, opened by `who` with its own token and assigned to `assignees`, with `pr.txt` on the
@@ -1297,16 +1309,11 @@ mod tests {
     /// The passes go by, as the VM's every-2-s sweep, until `sql` (one number) counts at least `want`; panics with what it counted after `secs`.
     /// The runs are driven in the background, so the wait is here, between passes, and not in them.
     async fn passes_until(ferro: &mut Ferro, sql: &str, want: i64, secs: u64) {
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(secs);
-        loop {
+        until!(secs, 200, async {
             ferro.pass().await;
             let got = ferro.count(sql).await;
-            if got >= want {
-                return;
-            }
-            assert!(std::time::Instant::now() < end, "{sql} was {got}, wanted {want}, after {secs} s");
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        }
+            if got >= want { Ok(()) } else { Err(format!("{sql} was {got}, wanted {want}")) }
+        });
     }
 
     /// `n` passes, each asserted to have skipped exactly `want` repos: the VM's journal check covered every sweep of its scenario, so this one's do too.
@@ -1321,25 +1328,23 @@ mod tests {
     /// write and not a row, so this cannot be `passes_until`. What the VM's `wait_until_succeeds` and its `sleep(N sweeps)` were, after which a repeat
     /// would be a second entry.
     async fn passes_until_listed(ferro: &mut Ferro, path: &str, needle: &str, more: usize, secs: u64) {
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(secs);
-        loop {
+        until!(secs, 200, async {
             ferro.pass().await;
             let listed = ferro.api(Method::GET, path, None).await;
             let said = listed.as_array().is_some_and(|a| a.iter().any(|e| e["body"].as_str().is_some_and(|b| b.contains(needle))));
-            if said {
-                for _ in 0..more {
-                    ferro.pass().await;
-                }
-                return;
+            if !said {
+                return Err(format!("no `{needle}` on {path}: {listed}"));
             }
-            assert!(std::time::Instant::now() < end, "no `{needle}` on {path} after {secs} s: {listed}");
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        }
+            for _ in 0..more {
+                ferro.pass().await;
+            }
+            Ok(())
+        });
     }
 
-    /// The Runs of `repo`'s pull request that ended `succeeded`, oldest first, as `agent:trigger`: the series a scenario expects.
-    async fn series(ferro: &Ferro, repo: &str) -> Vec<String> {
-        sqlx::query_scalar(&format!("select agent || ':' || trigger from runs where repo = 'ferro/{repo}' and issue = 2 and state = 'succeeded' order by started_at"))
+    /// The Runs of `repo`'s pull request `issue` that ended `succeeded`, oldest first, as `agent:trigger`: the series a scenario expects.
+    async fn series(ferro: &Ferro, repo: &str, issue: i64) -> Vec<String> {
+        sqlx::query_scalar(&format!("select agent || ':' || trigger from runs where repo = 'ferro/{repo}' and issue = {issue} and state = 'succeeded' order by started_at"))
             .fetch_all(&ferro.db).await.unwrap()
     }
 
@@ -1354,19 +1359,19 @@ mod tests {
     }
 
     /// The output of Run `id`'s Task Run step (the shared `nix/boot-test/task-run.sh`): its bash step's text, in which empty ones (the hold) do not count.
-    fn steps(ferro: &Ferro, id: i64) -> String {
+    fn step(ferro: &Ferro, id: i64) -> String {
         tool_out(ferro, id).into_iter().find(|o| !o.trim().is_empty()).expect("the Task Run step said something")
     }
 
-    /// The lines Run `id`'s Task Run step printed, for `contains`.
-    async fn lines(ferro: &Ferro, agent: &str, trigger: &str, nth: i64) -> Vec<String> {
-        let id: i64 = sqlx::query_scalar(&format!("select id from runs where agent = '{agent}' and trigger = '{trigger}' and repo = 'ferro/rw2' order by started_at limit 1 offset {nth}"))
+    /// The lines `repo`'s issue `issue` Run (`agent`, `trigger`, the `nth` from 0) printed as its Task Run step, for `assert_contains`.
+    async fn lines(ferro: &Ferro, repo: &str, issue: i64, agent: &str, trigger: &str, nth: i64) -> Vec<String> {
+        let id: i64 = sqlx::query_scalar(&format!("select id from runs where agent = '{agent}' and trigger = '{trigger}' and repo = 'ferro/{repo}' and issue = {issue} order by started_at limit 1 offset {nth}"))
             .fetch_one(&ferro.db).await.unwrap();
-        steps(ferro, id).lines().map(String::from).collect()
+        step(ferro, id).lines().map(String::from).collect()
     }
 
     /// Each `want` is one of the lines, so a skill's own command printed it.
-    fn contains(have: &[String], want: &[&str]) {
+    fn assert_contains(have: &[String], want: &[&str]) {
         for w in want {
             assert!(have.iter().any(|l| l == w), "{w} in {have:?}");
         }
@@ -1383,24 +1388,14 @@ mod tests {
 
     /// A Gitea call as the Operator that may fail (404 for what is gone, 405 while a pull request is re-checked): its status and body.
     async fn raw(ferro: &Ferro, method: Method, path: &str, body: Option<Value>) -> (reqwest::StatusCode, String) {
-        let g = provision::gitea(&ferro.cfg).unwrap();
-        let mut call = g.as_operator(method, path);
-        if let Some(body) = &body {
-            call = call.json(body);
-        }
-        let response = call.send().await.unwrap_or_else(|e| panic!("{path}: {e}"));
-        (response.status(), response.text().await.unwrap_or_default())
+        send(operator(&ferro.cfg, method, path), path, body).await
     }
 
     /// A Gitea call as `agent`, by the token Ferromancer stored for it, as its Run's Pi would make it; the body.
     async fn as_agent(ferro: &Ferro, agent: &str, method: Method, path: &str, body: Option<Value>) -> Value {
         let token: String = sqlx::query_scalar("select token from agent_tokens where agent = $1").bind(agent).fetch_one(&ferro.db).await.unwrap();
-        let mut call = reqwest::Client::new().request(method, format!("{}{path}", ferro.gitea.api)).header("Authorization", format!("token {token}"));
-        if let Some(body) = &body {
-            call = call.json(body);
-        }
-        let response = call.send().await.unwrap_or_else(|e| panic!("{path}: {e}"));
-        let (status, text) = (response.status(), response.text().await.unwrap_or_default());
+        let call = reqwest::Client::new().request(method, format!("{}{path}", ferro.gitea.api)).header("Authorization", format!("token {token}"));
+        let (status, text) = send(call, path, body).await;
         assert!(status.is_success(), "{path}: {status} {text}");
         serde_json::from_str(&text).unwrap_or(Value::Null)
     }
@@ -1478,31 +1473,24 @@ mod tests {
     /// Waits until the Chat Run `id`'s fake Pi has settled `want` messages: it says `agent_settled` in the Run's own session file once it waits for the next.
     async fn settled(ferro: &Ferro, id: i64, want: usize) {
         let file = ferro.dir.join(format!("runs/{id}.jsonl"));
-        for _ in 0..600 {
-            if std::fs::read_to_string(&file).unwrap_or_default().matches("agent_settled").count() >= want {
-                return;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-        panic!("the Chat Run {id} never settled {want} message(s): {}", std::fs::read_to_string(&file).unwrap_or_default());
+        until!(30, 50, async {
+            let text = std::fs::read_to_string(&file).unwrap_or_default();
+            if text.matches("agent_settled").count() >= want { Ok(()) } else { Err(format!("the Chat Run {id} never settled {want} message(s): {text}")) }
+        });
     }
 
     /// `ferro`'s `ferro/r2` issue 1 assigned to `dev`, the test's `hold` file, and one full pass: its Run id, once the fake Pi holds it.
     async fn held(ferro: &mut Ferro) -> i64 {
-        ferro.api(Method::POST, "/orgs/ferro/repos", Some(json!({ "name": "r2", "auto_init": true, "default_branch": "main" }))).await;
-        ferro.api(Method::POST, "/repos/ferro/r2/issues", Some(json!({ "title": "build it" }))).await;
-        ferro.api(Method::PATCH, "/repos/ferro/r2/issues/1", Some(json!({ "assignees": ["dev"] }))).await;
+        repo(ferro, "r2").await;
+        issue_assigned(ferro, "r2", "build it", &["dev"]).await;
         std::fs::write(ferro.dir.join("hold"), "").unwrap();
         ferro.pass().await;
         ferro.wait("select count(*) from runs where repo = 'ferro/r2' and state = 'running'", 1, 20).await;
         let id: i64 = sqlx::query_scalar("select id from runs where repo = 'ferro/r2'").fetch_one(&ferro.db).await.unwrap();
-        for _ in 0..100 {
-            if running(&ferro.dir).contains("fake-pi") {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        }
-        assert!(running(&ferro.dir).contains("fake-pi"), "the fake Pi runs in the Run's own directory: {}", running(&ferro.dir));
+        until!(10, 100, async {
+            let out = running(&ferro.dir);
+            if out.contains("fake-pi") { Ok(()) } else { Err(format!("the fake Pi runs in the Run's own directory: {out}")) }
+        });
         assert!(ferro.dir.join(format!("pid-{id}")).exists(), "the helper wrote the Run's process group down");
         id
     }
@@ -1524,13 +1512,12 @@ fn pgrep(args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-/// What `look` still finds, waited for: killing a process group takes a moment.
-async fn gone(look: impl Fn() -> String) -> String {
-    for _ in 0..50 {
-        if look().is_empty() {
-            break;
+/// Nothing of `look` is left, waited for (killing a process group takes a moment): panics with what still is, if anything.
+async fn assert_gone(what: &str, look: impl Fn() -> String) {
+    until!(5, 100, async {
+        match look() {
+            left if left.is_empty() => Ok(()),
+            left => Err(format!("{what}: {left}")),
         }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    look()
+    })
 }

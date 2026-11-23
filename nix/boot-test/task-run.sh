@@ -54,7 +54,7 @@ if [ "$(git config user.name)" = rev ] || [ "$(git config user.name)" = rev2 ]; 
   echo "merge=$code${msg:+ $msg}"
   exit 0
 fi
-# The implement skill's command block that $3 has in it, as it stands in its SKILL.md.
+# The command block of the implement skill ($IMPLEMENT) that holds the needle blk looks for, run as it stands in its SKILL.md.
 if [ "$repo" = ferro/rw ] || [ "$repo" = ferro/rw2 ]; then  # a Rework: the detached head gets the fix, pushed to the pull request's branch, and the skill's own commands ask the reviewer again (rw2: the first Rework's fix1.txt, then fix2.txt)
   f=fixed.txt; [ "$repo" != ferro/rw2 ] || { f=fix1.txt; [ ! -e fix1.txt ] || f=fix2.txt; }
   echo fixed > $f && git add $f && git commit -qm fix && git push -q origin HEAD:feat \

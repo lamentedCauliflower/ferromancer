@@ -216,8 +216,8 @@ for n in ["nokey", "badmodel"]:
     assert ferro.succeed(f"{psql} \"select count(*) from runs where agent = '{n}'\"").strip() == "0"
 ferro.succeed(bot("boss", "/repos/ferro/r1/issues/4", '{"state":"closed"}') + " -X PATCH | grep -q 201")
 
-# The Config Mirror: the org's `config` repository, regenerated from Nix on every start with every Agent and no secret;
-# a start that changes nothing makes no commit. Agents read it and open issues on it, but cannot push or open pull requests.
+# The Config Mirror: the org's `config` repository, regenerated from Nix on every pass with every Agent and no secret;
+# a pass that changes nothing makes no commit. Agents read it and open issues on it, but cannot push or open pull requests.
 mirror = "/repos/ferro/config"
 raw = lambda path: ferro.succeed(op + f"{mirror}/raw/{path}?ref=main")
 commits = lambda: len(json.loads(ferro.succeed(op + f"{mirror}/commits?limit=50")))
@@ -263,7 +263,8 @@ for r, mine in [("r1", "/tmp/agit-dev"), ("config", "/tmp/cfg-dev")]:
     ferro.fail(op + f"/repos/ferro/{r}/tags | grep -qE '\"name\":\"a[12]\"'")
     ferro.succeed(op + f"/repos/ferro/{r}/tags | grep -q '\"name\":\"v1\"'")
 rules_before, tag_writes_before = [tag_rules(r) for r in ["r1", "config"]], ferro.succeed(tag_writes)
-# Edited behind Ferromancer's back (a changed file, a stray one), it is put back by one commit on the next start.
+# Edited behind Ferromancer's back (a changed file, a stray one), it is put back by one commit at the next pass, which needs no restart:
+# the restart below is only this check's clock.
 trees = "journalctl -u gitea --no-pager | grep -c 'completed GET /api/v1/repos/ferro/config/git/trees'"
 sha = json.loads(ferro.succeed(op + f"{mirror}/contents/AGENTS.md?ref=main"))["sha"]
 files = [{"operation": "update", "path": "AGENTS.md", "content": "eA==", "sha": sha}, {"operation": "create", "path": "agents/gone.md", "content": "eA=="}]
