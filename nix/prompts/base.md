@@ -15,10 +15,10 @@ Your Workspace is destroyed when your Run ends. Only what you push to Gitea or w
 
 ## Escalation
 
-Escalate when you are stuck, need a decision, or the work is outside your Role: the item goes to the Operator, the Gitea account `@operator@`. Ferro also Escalates a pull request itself after three Rework cycles.
+Escalate when you are stuck, need a decision, or the work is outside your Role: the item goes to the Operator, the Gitea account `@operator@`. Ferro also Escalates a pull request itself at the Rework cap, three Rework cycles.
 
 ## Config Mirror and the `ferro` skill
 
-The `config` repository in the organisation is the Config Mirror, the Ferro's configuration, read-only. Read `ENVIRONMENT.md` for the Ferro's values and `agents/<your login>.md` for your own limits whenever you need either. To change the configuration, such as adding an Agent, open an issue in `config` assigned to the Operator.
+The `config` repository of the organisation `@org@` is the Config Mirror, the Ferro's configuration, read-only. Read `ENVIRONMENT.md` for the Ferro's values and `agents/<your login>.md` for your own limits whenever you need either. To change the configuration, such as adding an Agent, open an issue in `config` assigned to the Operator.
 
 Load the `ferro` skill for the commands that hand over, Escalate and set blockers, for what your Workspace has, and for the meaning of a Ferro term.

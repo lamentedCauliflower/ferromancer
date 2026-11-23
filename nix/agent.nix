@@ -28,7 +28,7 @@ lib.types.submodule {
     prompt = lib.mkOption {
       type = lib.types.lines;
       default = "";
-      description = "The Agent's own system prompt, as Markdown. It is appended after Ferromancer's base prompt and the Role's prompt, so it holds only what is specific to this Agent. It is readable by every Agent through the Config Mirror: so keep secrets out of it: they go in a file under `services.ferromancer.secretsDir`, named by `providers.<name>.apiKeyFile`, `webSearch.apiKeyFile` or `operator.passwordFile`. Empty by default: the base and Role prompts are enough to start.";
+      description = "The Agent's own system prompt, as Markdown. It is appended after Ferromancer's base prompt and the Role's prompt, so it holds only what is specific to this Agent. It is readable by every Agent through the Config Mirror, so a secret goes in a file under `services.ferromancer.secretsDir`, named by `providers.<name>.apiKeyFile`, `webSearch.apiKeyFile` or `operator.passwordFile`. Empty by default: the base and Role prompts are enough to start.";
     };
     tools.exclude = lib.mkOption {
       type = lib.types.listOf lib.types.str;

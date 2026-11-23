@@ -5,7 +5,7 @@ description: "ferro: how this Ferro works. Use to hand an item over, Escalate it
 
 # Ferro
 
-`gt` is Gitea's own CLI, already signed in as you. `REPO` is the `ORG/NAME` your first message names, `N` the item's number, `OPERATOR` the account your prompt names. For a pull request, `gt pr edit` takes the place of `gt issue edit`; the flags are the same.
+`gt` is Gitea's own CLI, already signed in as you. `ORG` is the organisation and `OPERATOR` the account your prompt names. `REPO` is `ORG/NAME` of the repository your first message names, `N` the item's number. For a pull request, `gt pr edit` takes the place of `gt issue edit`; the flags are the same.
 
 ## Hand over
 
@@ -16,7 +16,7 @@ gt issue comment "$N" --repo "$REPO" --body "Done: ... Next: ..."
 gt issue edit "$N" --repo "$REPO" --set-assignees "$NEXT"
 ```
 
-`NEXT` is an Agent's login. Choose it from the Config Mirror's `AGENTS.md` (Role and description of each Agent), and from its page when its limits matter.
+`NEXT` is an Agent's login. Choose it from the Config Mirror's `AGENTS.md` (Role and description of each Agent), and from its page when its limits matter; the Config Mirror section has the commands.
 
 ## Escalate
 
@@ -35,19 +35,15 @@ gt issue edit "$N" --repo "$REPO" --remove-blocked-by "$B"
 gt issue view "$N" --repo "$REPO" --json blocked_by
 ```
 
-`--add-blocking` and `--remove-blocking` set the other direction: the item blocks `B`.
-
 ## Config Mirror
 
-The `config` repository holds the Ferro's values and your limits. Your page is named after your login.
+Read the Config Mirror before planning work that is long or expensive.
 
 ```sh
-ORG=${REPO%/*}
+gt api "repos/$ORG/config/raw/AGENTS.md?ref=main"
 gt api "repos/$ORG/config/raw/ENVIRONMENT.md?ref=main"
 gt api "repos/$ORG/config/raw/agents/$(git config user.name).md?ref=main"
 ```
-
-`ENVIRONMENT.md` has the Gitea root URL, the global caps and the volume sizes. Your page has your model, cost cap, Run timeout and concurrency: read it before planning work that is long or expensive.
 
 ## Workspace
 
@@ -59,9 +55,9 @@ You are an unprivileged user without sudo: tools come from nix, devenv and conta
 git clone "$(gt repo view "$REPO" --json clone_url --jq .clone_url)"
 ```
 
-**Internet.** You reach it, outbound only, through the Ferro's host: package registries, git hosts, container registries and documentation. Out of reach: the Operator's machine and the VM's own services other than Gitea. Ports you listen on are on your own loopback, yours alone.
+**Internet.** You reach it, outbound only: package registries, git hosts, container registries and documentation. The VM's gateway and the VM's own addresses other than loopback are blocked, so Gitea is the only service of the VM that answers you. Ports you listen on are on your own loopback, yours alone.
 
-**nix and devenv.** Both are on `PATH`, flakes enabled. One Nix store serves every Run, so what an earlier Run built or downloaded is already there, and its paths are readable by every other Run: a secret never goes into it (`nix store add`, `builtins.path`, a derivation, a devenv `env`). In a repository with a `devenv.nix`, run commands in its environment with `devenv shell -- <command>`, and `devenv test` for its checks.
+**nix and devenv.** Both are on `PATH`, flakes enabled. One Nix store serves every Run, so what an earlier Run built or downloaded is already there, and its paths are readable by every other Run: keep a secret in a file or the environment of your Workspace and hand it to commands at run time, never into the store (`nix store add`, `builtins.path`, a derivation, a devenv `env`). In a repository with a `devenv.nix`, run commands in its environment with `devenv shell -- <command>`, and `devenv test` for its checks.
 
 **Containers.** `docker` and `docker compose` work as they are, rootless, with your Run's own engine behind them. Images build and pull through the internet. A published port is on your loopback, so `127.0.0.1:8080` is yours alone. Containers and images go with your Workspace.
 

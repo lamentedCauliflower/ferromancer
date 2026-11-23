@@ -110,8 +110,8 @@
             name = "options-doc";
             runtimeInputs = [ pkgs.git ];
             text = ''
-              root=$(git rev-parse --show-toplevel 2>/dev/null) && [ -d "$root/docs" ] ||
-                { echo "options-doc: run it inside a Ferromancer checkout (no docs/ directory found)" >&2; exit 1; }
+              root=$(git rev-parse --show-toplevel 2>/dev/null) && [ -f "$root/nix/host.nix" ] && [ -d "$root/docs" ] ||
+                { echo "options-doc: run it inside a Ferromancer checkout (no nix/host.nix and docs/ at the repository root)" >&2; exit 1; }
               install -m 0644 ${optionsDoc} "$root/docs/options.md"
             '';
           });
@@ -298,7 +298,7 @@ ${failures ./nix/dev-vm-example.nix}";
             lean = lib.listToAttrs (map (role: lib.nameValuePair "lean-${role}" (agent // { inherit role; tools.exclude = [ "read" "bash" "edit" "write" ]; defaultExtensions.exclude = [ "mcp" "todo" "web-search" "web-fetch" "subagent" ]; })) [ "owner" "planner" "implementer" "reviewer" ]);
             bundles = { devAgent ? dev, local ? custom }:
               let c = (hostWith { services.ferromancer = { agents = { inherit rev boss plan; dev = devAgent; } // lean; providers.local = local; }; }).config.services.ferromancer;
-              in import ./nix/bundle.nix { inherit pkgs lib; inherit (c) agents providers; operator = c.operator.username; webSearch = true; };
+              in import ./nix/bundle.nix { inherit pkgs lib; inherit (c) agents providers; operator = c.operator.username; inherit (c) org; webSearch = true; };
             b = bundles { };
             moved = other: lib.attrNames (lib.filterAttrs (n: v: v.outPath != b.${n}.outPath) other);
           in
@@ -325,16 +325,17 @@ ${failures ./nix/dev-vm-example.nix}";
             jq -e '.extensions == ["-builtin:mcp"]' ${b.rev}/settings.json
             # Every Role's prompt is the base, its Role default, then the Agent's own, in that order.
             ${lib.concatMapStrings (x: ''
-              { sed s/@operator@/op/ ${./nix/prompts/base.md}; echo; cat ${./nix/prompts/${x.role}.md}; ${lib.optionalString (x.own != "") "echo; echo ${x.own};"} } | diff - ${b.${x.name}}/APPEND_SYSTEM.md
+              { sed 's/@operator@/op/;s/@org@/ferro/' ${./nix/prompts/base.md}; echo; cat ${./nix/prompts/${x.role}.md}; ${lib.optionalString (x.own != "") "echo; echo ${x.own};"} } | diff - ${b.${x.name}}/APPEND_SYSTEM.md
             '') [
               { name = "dev"; role = "implementer"; own = "DEV-PROMPT"; }
               { name = "rev"; role = "reviewer"; own = ""; }
               { name = "boss"; role = "owner"; own = "BOSS-PROMPT"; }
               { name = "plan"; role = "planner"; own = ""; }
             ]}
-            # The Operator's configured username is in every prompt, never the placeholder.
+            # The Operator's configured username and the org are in every prompt, never the placeholder.
             ${lib.concatMapStrings (n: "grep -qF 'Gitea account `op`' ${b.${n}}/APPEND_SYSTEM.md\n") [ "dev" "rev" "boss" "plan" ]}
-            ! grep -r '@operator@' ${b.dev} ${b.rev}
+            ${lib.concatMapStrings (n: "grep -qF 'organisation `ferro`' ${b.${n}}/APPEND_SYSTEM.md\n") [ "dev" "rev" "boss" "plan" ]}
+            ! grep -rE '@(operator|org)@' ${b.dev} ${b.rev}
             # GLOSSARY.md's "Avoid" terms (and bare "chat" and "memory") do not appear in the prompts.
             ! grep -nwiE 'instance|deployment|node|bot|worker|employee|permissions?|rank|session|job|heartbeat|thread|sandbox|container|home|lock|eligible|handoff|alert|ready|unblocked|admin|user|human|config repo|settings repo|knowledge base' ${./nix/prompts}/*.md
             ! grep -nwP 'chat|Chat(?! (Run|Memory))|(?<!Chat )[Mm]emory(?!`)' ${./nix/prompts}/*.md
@@ -377,7 +378,7 @@ ${failures ./nix/dev-vm-example.nix}";
           let
             bundle = webSearch: n: a:
               let c = (hostWith { services.ferromancer.agents.${n} = agent // a; }).config.services.ferromancer;
-              in (import ./nix/bundle.nix { inherit pkgs lib webSearch; inherit (c) agents providers; operator = c.operator.username; }).${n};
+              in (import ./nix/bundle.nix { inherit pkgs lib webSearch; inherit (c) agents providers; operator = c.operator.username; inherit (c) org; }).${n};
             def = bundle true "def" { };
             lean = bundle true "lean" { defaultExtensions.exclude = [ "mcp" "todo" "web-fetch" ]; };
             keyless = bundle false "keyless" { };
@@ -409,7 +410,7 @@ ${failures ./nix/dev-vm-example.nix}";
           in
           assert lib.assertMsg (pinned == pkgs.pi-coding-agent.version)
             "src/pi.rs targets Pi ${pinned} but the flake has ${pkgs.pi-coding-agent.version}: re-check the RPC types, then bump PI_VERSION";
-          # The guest runs that Pi, offline, keeping its own session files off the tmpfs.
+          # The guest runs that Pi, offline, keeping its own session files out of the Workspace.
           assert lib.assertMsg (host.config.microvm.vms.ferro.config.config.ferromancer.pi.command == [ "${pkgs.pi-coding-agent}/bin/pi" "--mode" "rpc" "--no-session" ])
             "the guest's default Pi command is not the pinned Pi in RPC mode with --no-session";
           pkgs.runCommand "pi-pin" { } "touch $out";

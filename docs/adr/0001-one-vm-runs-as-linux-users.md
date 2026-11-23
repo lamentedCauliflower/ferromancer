@@ -6,4 +6,4 @@ Each Ferro is a single microVM (microvm.nix, qemu) declared on a NixOS host, and
 
 - The host must be NixOS; the microVM services exist only as a NixOS module.
 - Runs share the guest kernel, Nix store overlay and Postgres. A malicious Run can affect its neighbours but not the host.
-- Workspace, `/tmp` and the root filesystem are tmpfs. Only the single state volume survives a VM reset.
+- `/tmp` and the root filesystem are tmpfs. Three disk volumes survive a VM reset: state, the Workspaces (each Run's Workspace is wiped when its Run ends) and the Nix store overlay.

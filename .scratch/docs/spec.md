@@ -11,7 +11,7 @@ Two kinds of agent need to understand a Ferro, and neither has what it needs.
 **An Agent's Run inside a Ferro** gets the base prompt, its Role prompt and the Config Mirror. The Config Mirror lists Agents, Roles, descriptions, skills and prompts. Nothing tells a Run:
 - its own limits: model, daily cost cap, Run timeout, concurrency, whether it is chatable;
 - the Ferro's values: Gitea root URL, org, the global cap, chat idle time, transcript retention, disk sizes;
-- what its Workspace offers: `gt` is the Gitea CLI, nix, devenv and containers are present, no sudo, the network's reach, a tmpfs Workspace that is wiped.
+- what its Workspace offers: `gt` is the Gitea CLI, nix, devenv and containers are present, no sudo, the network's reach, a Workspace on disk that is wiped when the Run ends.
 
 The how-to for handing over, Escalating and setting blockers is in the base prompt, so it is paid for on every turn. The built-in `ferro-placeholder` skill is an empty stub. The base prompt also steers by prohibition in places where a positive instruction would work better.
 
@@ -92,7 +92,7 @@ Agents get the rules of the game, not the machinery. Every doc follows the writi
 38. As an Agent, I want a `ferro` skill whose description names the moments to load it (handing over, Escalating, setting blockers, reading the Config Mirror, an unclear Ferro term, needing what the Workspace has), so that I load it exactly when it helps.
 39. As an Agent, I want the `ferro` skill to have `gt` recipes for handing over, Escalating, adding and removing blockers, and reading the Config Mirror, so that I do them correctly the first time.
 40. As an Agent, I want to be told that `gt` is the Gitea CLI, so that I don't mistake it for an unrelated tool.
-41. As an Agent, I want to know that my Workspace is tmpfs and is wiped when my Run ends, so that I push and comment everything that must survive.
+41. As an Agent, I want to know that my Workspace is wiped when my Run ends, and is disk shared with every running Run, so that I push and comment everything that must survive.
 42. As an Agent, I want to know that nix and devenv are present, and how to use them in a Workspace, so that I can build and test projects that use them.
 43. As an Agent, I want to know how to run containers in a Workspace (rootless, compose), so that I can run integration tests.
 44. As an Agent, I want to know I have no sudo, so that I don't spend turns trying.
@@ -143,7 +143,7 @@ Agents get the rules of the game, not the machinery. Every doc follows the writi
   - It is built into every Agent's bundle regardless of any exclusion option.
   - Its glossary is the repo's glossary file, copied whole at build time, never a hand-kept subset.
   - Description (the pointer), to refine once the body exists: *"ferro: how this Ferro works. Use when handing over, Escalating, setting blockers, or reading the Config Mirror with gt; when a Ferro term is unclear; or when you need what the Workspace has (nix, devenv, containers, network)."*
-  - The body holds: `gt` recipes (hand over, Escalate, blockers, read the mirror); Workspace facts (tmpfs, wiped at end, no sudo, network reach); tool use (nix, devenv, rootless containers); and the glossary. It lists only what an agent wouldn't find by looking. Generic tools aren't listed.
+  - The body holds: `gt` recipes (hand over, Escalate, blockers, read the mirror); Workspace facts (disk shared by all Runs, wiped at end, no sudo, network reach); tool use (nix, devenv, rootless containers); and the glossary. It lists only what an agent wouldn't find by looking. Generic tools aren't listed.
 - **Base prompt pass:**
   - Add the mirror pointer and the skill pointer.
   - Move the Gitea-conventions how-to into the skill and keep the rules: one assignee who acts next, native blockers, `Closes #n`.

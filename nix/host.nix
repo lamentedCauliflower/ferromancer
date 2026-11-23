@@ -99,7 +99,9 @@ in
         Host directory holding every secret file the other options name (`operator.passwordFile`, each provider's `apiKeyFile`,
         `webSearch.apiKeyFile`); the evaluation fails for a path outside it. Only those files are copied, root-only, to ${staged} on each
         Ferro start and shared read-only into the VM, so a rotated secret reaches the Ferro on its next start and the rest of this directory never
-        reaches the guest. A declared file that is missing is skipped, and the Agents that need it report themselves unhealthy. It is a string,
+        reaches the guest. A declared file that is missing is skipped with a line in `journalctl -u ferromancer-secrets`. A missing provider key leaves the Agents on that
+        provider unhealthy; a missing or empty `webSearch.apiKeyFile` leaves `web_search` failing for want of a key; a missing `operator.passwordFile`
+        fails the guest's `ferromancer-bootstrap` unit (systemd cannot load the credential), so no Operator account is created. It is a string,
         never a path, so that it is not copied into the Nix store. The default is sops-nix's.
       '';
     };

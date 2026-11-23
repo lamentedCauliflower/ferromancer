@@ -135,7 +135,7 @@ let
       fi
     '';
   };
-  bundles = import ./bundle.nix { inherit pkgs lib; inherit (cfg) agents providers; operator = cfg.operator.username; webSearch = cfg.webSearchKeyFile != null; };
+  bundles = import ./bundle.nix { inherit pkgs lib; inherit (cfg) agents providers; operator = cfg.operator.username; inherit (cfg) org; webSearch = cfg.webSearchKeyFile != null; };
   # What ferro-run knows of each Agent: its bundle and its provider's key file (in the share). An undeclared provider is host.nix's assertion.
   agentCases = lib.concatStringsSep "\n" (lib.mapAttrsToList (n: b:
     let key = (cfg.providers.${lib.head (lib.splitString "/" cfg.agents.${n}.model)} or { apiKeyFile = ""; }).apiKeyFile;
@@ -400,7 +400,7 @@ in
   options.ferromancer.pi.command = lib.mkOption {
     type = lib.types.listOf lib.types.str;
     default = [ "${cfg.pi.package}/bin/pi" "--mode" "rpc" "--no-session" ];
-    description = "What a Run executes: the pinned Pi (the fake Pi in tests). `--no-session` keeps Pi's own session files off the Workspace's tmpfs; the backend's runs_dir transcript is the record. Each Run is given its Agent's bundle (ticket 15) and key.";
+    description = "What a Run executes: the pinned Pi (the fake Pi in tests). `--no-session` keeps Pi's own session files out of the Workspace; the backend's runs_dir transcript is the record. Each Run is given its Agent's bundle (ticket 15) and key.";
   };
   options.ferromancer.pi.models = lib.mkOption {
     type = lib.types.path;

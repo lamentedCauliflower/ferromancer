@@ -3,10 +3,10 @@
 # as settings.json, models.json and APPEND_SYSTEM.md (ticket 15 records the Pi 1.5.2 references), plus skills/ (discovered as <agent dir>/skills/*/SKILL.md) and the
 # extensions as local Pi packages in settings.json (loaded as they are, nothing installed; ticket 17), plus the default set (ticket 18).
 # `webSearch` is whether a Brave key is configured (services.ferromancer.webSearch.apiKeyFile): without one the `web-search` default is left out.
-{ pkgs, lib, agents, providers, operator, webSearch }:
+{ pkgs, lib, agents, providers, operator, org, webSearch }:
 let
   prompt = a: lib.concatMapStringsSep "\n\n" lib.trim
-    (map (f: builtins.replaceStrings [ "@operator@" ] [ operator ] (builtins.readFile f)) [ ./prompts/base.md ./prompts/${a.role}.md ] ++ lib.optional (a.prompt != "") a.prompt);
+    (map (f: builtins.replaceStrings [ "@operator@" "@org@" ] [ operator org ] (builtins.readFile f)) [ ./prompts/base.md ./prompts/${a.role}.md ] ++ lib.optional (a.prompt != "") a.prompt);
   skill = s:
     if s ? github then
       let g = s.github; src = pkgs.fetchFromGitHub { inherit (g) owner repo rev hash; };
