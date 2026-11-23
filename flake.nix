@@ -53,7 +53,7 @@
           host = devHost extra;
           failed = lib.concatStringsSep "; " (map (a: a.message) (lib.filter (a: !a.assertion) host.config.assertions));
         in
-        # The app boots only the guest, so nothing else would evaluate the host's `config.assertions`: a secret path outside `secretsDir` (README) would
+        # The app boots only the guest, so nothing else would evaluate the host's `config.assertions`: a secret path outside `secretsDir` (docs/dev-vm.md) would
         # never be refused (ticket 135). The `assertions` check forces them for this repo's own two hosts; this one for the caller's config.
         assert lib.assertMsg (failed == "") "the dev VM's host config has a failing assertion: ${failed}";
         devVmOn host.config.microvm.vms.ferro.config.config;
