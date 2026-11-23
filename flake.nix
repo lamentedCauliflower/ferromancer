@@ -39,31 +39,33 @@
       # The unprivileged dev runner (ticket 102), and the app that boots it: `nix run .#dev-vm -- --dir DIR --secrets DIR`.
       # `extra` is the Operator's own module (ticket 105), merged over the dev host.
       devHost = extra: nixos [ ./nix/dev-vm-host.nix extra ];
-      devVmFor = extra:
-        let
-          dev = devHost extra;
-          guest = dev.config.microvm.vms.ferro.config.config;
-        in
-        pkgs.callPackage ./nix/dev-vm.nix {
-          runner = guest.microvm.declaredRunner;
-          virtiofsd = guest.microvm.virtiofsd.package;
-          # The share the app serves itself: its socket is the name the runner's qemu connects to.
-          share = lib.findFirst (s: s.tag == "secrets") (throw "the dev Ferro has no secrets share") guest.microvm.shares;
-        };
-      devVm = devVmFor { };
+      # The default dev guest, evaluated once: the app and the e2e host share it (and so its runner), which keeps a whole
+      # guest system's evaluation from happening twice (ticket 119).
+      devGuest = (devHost { }).config.microvm.vms.ferro.config.config;
+      devVmOn = guest: pkgs.callPackage ./nix/dev-vm.nix {
+        runner = guest.microvm.declaredRunner;
+        virtiofsd = guest.microvm.virtiofsd.package;
+        # The share the app serves itself: its socket is the name the runner's qemu connects to.
+        share = lib.findFirst (s: s.tag == "secrets") (throw "the dev Ferro has no secrets share") guest.microvm.shares;
+      };
+      devVmFor = extra: devVmOn (devHost extra).config.microvm.vms.ferro.config.config;
+      devVm = devVmOn devGuest;
       # The host-to-Ferro end-to-end test (ticket 64): boots that dev VM and checks it from the host, by a script.
       e2eHost = pkgs.writeShellApplication {
         name = "ferromancer-e2e-host";
         runtimeInputs = [ pkgs.curl pkgs.git pkgs.jq ];
         text = ''
           devVm=${lib.getExe devVm}
-          shutdown=${lib.getExe' (devHost { }).config.microvm.vms.ferro.config.config.microvm.declaredRunner "microvm-shutdown"}
+          shutdown=${lib.getExe' devGuest.microvm.declaredRunner "microvm-shutdown"}
           ${builtins.readFile ./nix/e2e-host.sh}
         '';
       };
-      # Messages of the failed assertions of a host with `extra` config on top (and at least the required options).
-      failures = extra: lib.concatStringsSep "\n"
-        (map (a: a.message) (lib.filter (a: !a.assertion) (hostWith extra).config.assertions));
+      # Messages of the failed assertions of a host built by `hostFor` (hostWith, or devHost) with `extra` config on top (and at
+      # least the required options). Read off the internal `services.ferromancer.assertions`, never `config.assertions`: that one
+      # forces every NixOS module's assertions to evaluate, and the checks run a case at a time (ticket 119).
+      failuresOf = hostFor: extra: lib.concatStringsSep "\n"
+        (map (a: a.message) (lib.filter (a: !a.assertion) (hostFor extra).config.services.ferromancer.assertions));
+      failures = failuresOf hostWith;
       agent = { role = "implementer"; description = "d"; model = "anthropic/m"; };
     in
     {
@@ -146,8 +148,7 @@
         # a store path or any other path is refused at eval, so no secret and no store path can be slipped in (ticket 105).
         dev-vm-secret-paths =
           let
-            failures = extra: lib.concatStringsSep "\n"
-              (map (a: a.message) (lib.filter (a: !a.assertion) (devHost extra).config.assertions));
+            failures = failuresOf devHost;
             refused = extra: lib.hasInfix "must be inside" (failures extra);
           in
           assert lib.assertMsg (failures ./nix/dev-vm-example.nix == "")

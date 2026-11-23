@@ -9,6 +9,49 @@ let
   staged = "/run/ferromancer-secrets";
   declared = [ cfg.operator.passwordFile ] ++ lib.mapAttrsToList (_: p: p.apiKeyFile) cfg.providers
     ++ lib.optional (cfg.webSearch.apiKeyFile != null) cfg.webSearch.apiKeyFile;
+  # This module's own assertions, as `config.assertions` takes them, and assigned to the internal
+  # `services.ferromancer.assertions` too: the flake's checks read them there, so each case does not force every
+  # other NixOS module's assertions (ticket 119).
+  ferroAssertions =
+    let
+      names = lib.attrNames cfg.agents;
+      lower = map lib.toLower;
+      # Gitea's rule, roughly: alphanumeric start, then letters, digits, `_`, `.` or `-`; no trailing dot.
+      validName = n: builtins.match "[a-zA-Z0-9][a-zA-Z0-9_.-]{0,39}" n != null && !(lib.hasSuffix "." n);
+      mine = "services.ferromancer.agents";
+    in
+    map (p: {
+      assertion = inSecrets p;
+      message = "services.ferromancer: secret file ${p} must be inside services.ferromancer.secretsDir (${cfg.secretsDir}).";
+    }) declared
+    ++ [{
+      # microvm.nix only warns about this (lib/runners/qemu.nix, `mem == 2048 && machine == "microvm"`): refuse it instead.
+      assertion = cfg.vm.memory != 2048;
+      message = "services.ferromancer.vm.memory: qemu hangs when the microVM has exactly 2048 MiB of RAM (microvm.nix#171); use 2047, 2049 or any other size.";
+    } {
+      # Gitea usernames ignore case, so `Dev` and `dev` would be one account.
+      assertion = lib.length (lib.unique (lower names)) == lib.length names;
+      message = "${mine}: names must be unique ignoring case (Gitea usernames are case-insensitive): ${toString names}.";
+    }]
+    ++ lib.concatMap (n: let a = cfg.agents.${n}; provider = lib.head (lib.splitString "/" a.model); in [
+      {
+        assertion = validName n;
+        message = "${mine}.${n}: `${n}` is not a valid Gitea username (1-40 characters: letters, digits, `_`, `.`, `-`; starts with a letter or digit; no trailing dot).";
+      }
+      {
+        # Users and orgs share one namespace in Gitea.
+        assertion = !(builtins.elem (lib.toLower n) (lower [ cfg.operator.username cfg.org ]));
+        message = "${mine}.${n}: the name clashes with the Operator's username or the org (${cfg.operator.username}, ${cfg.org}).";
+      }
+      {
+        assertion = lib.hasInfix "/" a.model && cfg.providers ? ${provider};
+        message = "${mine}.${n}.model: `${a.model}` must be `<provider>/<model id>` with a provider declared in services.ferromancer.providers (declared: ${toString (lib.attrNames cfg.providers)}).";
+      }
+      {
+        assertion = a.reportsTo == null || cfg.agents ? ${a.reportsTo};
+        message = "${mine}.${n}.reportsTo: there is no Agent named `${toString a.reportsTo}`.";
+      }
+    ]) names;
   copySecrets = pkgs.writeShellApplication {
     name = "ferromancer-copy-secrets";
     runtimeInputs = [ pkgs.coreutils pkgs.findutils ];
@@ -138,6 +181,17 @@ in
       default = 80;
       description = "Host port forwarded to the Ferro's HTTP port, on all host addresses.";
     };
+    assertions = lib.mkOption {
+      type = lib.types.listOf lib.types.unspecified;
+      default = [ ];
+      internal = true;
+      visible = false;
+      description = ''
+        This module's own entries of `config.assertions`, unmerged with any other NixOS module's.
+        It exists for the flake's checks (ticket 119), which would otherwise force the whole system's
+        assertion list to eval each case; a host still enforces every assertion through `config.assertions`.
+      '';
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -193,46 +247,8 @@ in
       };
     };
 
-    assertions =
-      let
-        names = lib.attrNames cfg.agents;
-        lower = map lib.toLower;
-        # Gitea's rule, roughly: alphanumeric start, then letters, digits, `_`, `.` or `-`; no trailing dot.
-        validName = n: builtins.match "[a-zA-Z0-9][a-zA-Z0-9_.-]{0,39}" n != null && !(lib.hasSuffix "." n);
-        mine = "services.ferromancer.agents";
-      in
-      map (p: {
-        assertion = inSecrets p;
-        message = "services.ferromancer: secret file ${p} must be inside services.ferromancer.secretsDir (${cfg.secretsDir}).";
-      }) declared
-      ++ [{
-        # microvm.nix only warns about this (lib/runners/qemu.nix, `mem == 2048 && machine == "microvm"`): refuse it instead.
-        assertion = cfg.vm.memory != 2048;
-        message = "services.ferromancer.vm.memory: qemu hangs when the microVM has exactly 2048 MiB of RAM (microvm.nix#171); use 2047, 2049 or any other size.";
-      } {
-        # Gitea usernames ignore case, so `Dev` and `dev` would be one account.
-        assertion = lib.length (lib.unique (lower names)) == lib.length names;
-        message = "${mine}: names must be unique ignoring case (Gitea usernames are case-insensitive): ${toString names}.";
-      }]
-      ++ lib.concatMap (n: let a = cfg.agents.${n}; provider = lib.head (lib.splitString "/" a.model); in [
-        {
-          assertion = validName n;
-          message = "${mine}.${n}: `${n}` is not a valid Gitea username (1-40 characters: letters, digits, `_`, `.`, `-`; starts with a letter or digit; no trailing dot).";
-        }
-        {
-          # Users and orgs share one namespace in Gitea.
-          assertion = !(builtins.elem (lib.toLower n) (lower [ cfg.operator.username cfg.org ]));
-          message = "${mine}.${n}: the name clashes with the Operator's username or the org (${cfg.operator.username}, ${cfg.org}).";
-        }
-        {
-          assertion = lib.hasInfix "/" a.model && cfg.providers ? ${provider};
-          message = "${mine}.${n}.model: `${a.model}` must be `<provider>/<model id>` with a provider declared in services.ferromancer.providers (declared: ${toString (lib.attrNames cfg.providers)}).";
-        }
-        {
-          assertion = a.reportsTo == null || cfg.agents ? ${a.reportsTo};
-          message = "${mine}.${n}.reportsTo: there is no Agent named `${toString a.reportsTo}`.";
-        }
-      ]) names;
+    services.ferromancer.assertions = ferroAssertions;
+    assertions = ferroAssertions;
 
     # Copied afresh whenever virtiofsd starts, so a rotated secret reaches the guest on the next Ferro start.
     systemd.services.ferromancer-secrets = {
