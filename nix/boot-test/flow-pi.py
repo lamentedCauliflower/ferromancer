@@ -6,7 +6,8 @@ sh = lambda *a: subprocess.check_output(a, text=True, stderr=subprocess.DEVNULL)
 who = sh("git", "config", "user.name")
 repo = re.sub(r".*/(ferro/.*)\.git", r"\1", sh("git", "remote", "get-url", "origin"))
 token = os.environ["GITEA_TOKEN"]
-# Gitea as this Run reaches it: `ferro-run`'s seed exports it for `gt`, and Gitea's ROOT_URL is its address too.
+# Gitea as this Run reaches it for the API: `ferro-run`'s seed exports it for `gt`. Its ROOT_URL, which the API's `clone_url` is under, is not
+# reachable from a Run; git's `insteadOf` sends those URLs to this one, as the guest's own git config does (nix/guest.nix, tests/fake-ferro-run.sh).
 root = os.environ["GITEA_CLI_HOST"]
 
 
@@ -50,9 +51,13 @@ if who == "boss":  # the idea, as the Operator filed it: do what the to-spec ski
     prd = json.loads(spec("gt issue create", NAME=repo.split("/")[1], TITLE="PRD", PLANNER="plan"))
     assert spec("gt issue view", NAME=repo.split("/")[1], N=str(prd["number"])) == "1"  # exactly one assignee
     assert [a["login"] for a in ok("GET", f"/issues/{prd['number']}")["assignees"]] == ["plan"]
-    # The skill's own clone line, as it stands: the API's `clone_url` is under Gitea's ROOT_URL, and `gt` is told that same address.
+    # The skill's own clone line, as it stands: the API's `clone_url` is the repository's `html_url` + `.git`, under Gitea's ROOT_URL, which a Run
+    # cannot reach (`root` is the address it can). The clone below works only through git's `insteadOf` (nix/guest.nix, tests/fake-ferro-run.sh).
     clone = re.search(r"`(git clone \$\(gt repo view [^`]*)`", open(sys.argv[1]).read()).group(1)
-    assert sh("gt", "repo", "view", "ferro/spec-new", "--json", "clone_url", "--jq", ".clone_url") == f"{root}/ferro/spec-new.git"
+    url = f"{root}/api/v1/repos/ferro/spec-new"
+    spec_new = json.load(urllib.request.urlopen(urllib.request.Request(url, headers={"Authorization": f"token {token}"})))
+    assert sh("gt", "repo", "view", "ferro/spec-new", "--json", "clone_url", "--jq", ".clone_url") == spec_new["clone_url"] == f"{spec_new['html_url']}.git"
+    assert not spec_new["clone_url"].startswith(root), spec_new["clone_url"]
     assert subprocess.run(["bash", "-ec", clone + " ~/c"], env={**os.environ, "ORG": "ferro", "NAME": "spec-new"}, stderr=subprocess.DEVNULL).returncode == 0
     assert os.path.isdir(os.path.expanduser("~/c/.git"))
     idea = issue("idea")["number"]

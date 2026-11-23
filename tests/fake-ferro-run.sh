@@ -6,7 +6,9 @@
 # `/run/current-system/sw/bin/sh` is ferro-run's absolute shell (systemd-run's PATH holds only systemd): here it is `sh`.
 # `bash`, and `set -m`: the command gets a process group of its own, so `stop` kills it and everything it started (`sh` does no job
 # control without a tty, so it would make no group and `stop` would signal nothing).
-dir=$1; shift
+# `$2` is where Gitea answers and `$3` its ROOT_URL, which a Run cannot reach: the Run's git config sends that URL to `$2`, as the guest's
+# system git config does (`nix/guest.nix`, `programs.git.config.url`), so a skill's own `git clone` of the API's `clone_url` works.
+dir=$1; root=$2; root_url=$3; shift 3
 case "$1" in
 start)
   shift
@@ -26,7 +28,7 @@ start)
   rm -rf "$home"
   mkdir -p "$home/tmp" "$home/conversation"
   set -m
-  (cd "$home" && HOME=$home TMPDIR=$home/tmp exec "$@") &
+  (cd "$home" && export HOME=$home TMPDIR=$home/tmp && git config --global "url.$root/".insteadOf "$root_url" && exec "$@") &
   echo $! > "$dir/pid-$id"
   wait $!
   status=$?

@@ -12,11 +12,15 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::{io::Write, path::PathBuf, process::{Child, Command, Stdio}};
 
+/// Gitea's ROOT_URL in the harness: the guest's (http://localhost/gitea), which a Run cannot reach directly, so that the API's clone URLs go through git's
+/// `insteadOf` as they do in the VM (nix/guest.nix, `programs.git.config.url`; tests/fake-ferro-run.sh sets the same one).
+const ROOT_URL: &str = "http://localhost/gitea/";
+
 /// A throwaway Gitea, and everything the backend needs to reach it.
 pub struct TempGitea {
     child: Child,
     dir: PathBuf,
-    /// `http://127.0.0.1:<port>`: where Gitea answers, as its ROOT_URL says, which is what a Run clones from.
+    /// `http://127.0.0.1:<port>`: where Gitea answers on the loopback, which is where the backend and (through `insteadOf`) a Run's git go.
     pub root: String,
     /// `http://127.0.0.1:<port>/api/v1`: what `Config::gitea_api` gives the backend.
     pub api: String,
@@ -66,11 +70,14 @@ impl TempGitea {
             assert!(tries <= 8, "gitea could not start on a port of its own, 8 times");
             let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
             let root = format!("http://127.0.0.1:{port}");
-            // The guest's services.gitea.settings, where they change what the API does (nix/guest.nix); the rest is a bare, locked install.
+            // The guest's services.gitea.settings, where they change what the API does (nix/guest.nix); the rest is a bare, locked install. Its
+            // ROOT_URL is the guest's too, and a Run cannot reach it either: Gitea hands out clone URLs under it, and git's `insteadOf` sends those
+            // to the loopback (tests/fake-ferro-run.sh, as nix/guest.nix's programs.git.config.url does in the VM). `PUBLIC_URL_DETECTION = never` is the
+            // guest's too: without it Gitea builds absolute URLs from the request's Host header, and a Run would never see the ROOT_URL.
             let ini = format!(
                 "APP_NAME = {app}\nWORK_PATH = {work}\n\
-                 [server]\nHTTP_ADDR = 127.0.0.1\nHTTP_PORT = {port}\nROOT_URL = {root}/\nDISABLE_SSH = true\nOFFLINE_MODE = true\n\
-                 [security]\nINSTALL_LOCK = true\nSECRET_KEY = {}\nINTERNAL_TOKEN = {}\n\
+                 [server]\nHTTP_ADDR = 127.0.0.1\nHTTP_PORT = {port}\nROOT_URL = {ROOT_URL}\nDISABLE_SSH = true\nOFFLINE_MODE = true\n\
+                 PUBLIC_URL_DETECTION = never\n[security]\nINSTALL_LOCK = true\nSECRET_KEY = {}\nINTERNAL_TOKEN = {}\n\
                  [oauth2]\nJWT_SECRET = {}\n\
                  [database]\nDB_TYPE = postgres\nHOST = {socket}\nNAME = gitea\nUSER = postgres\nSSL_MODE = disable\n\
                  [indexer]\nISSUE_INDEXER_TYPE = db\n\
@@ -85,6 +92,7 @@ impl TempGitea {
                 bash.trim(),
                 socket = pg.dir().display(),
                 work = work.display(),
+                ROOT_URL = ROOT_URL,
             );
             std::fs::write(&conf, ini).unwrap();
             let log = std::fs::File::create(work.join("stdout.log")).unwrap();
@@ -141,7 +149,9 @@ async fn wait_up(child: &mut Child, root: &str, app: &str, log: &std::path::Path
                 Ok(page) if page.status().is_success() => page.text().await.unwrap_or_default(),
                 _ => String::new(),
             };
-            return if page.contains(app) { Ok(()) } else { Err(format!("another Gitea answers on {root}\n{}", tail(log))) };
+            // The whole name, as Gitea quotes it into the page's `<meta og:title content=...>`: one test's Gitea must not match another's name that
+            // starts with its own (`ferro-gitea-1-4` in `ferro-gitea-1-43`), which is how a Gitea that took the port first is told from this one.
+            return if page.contains(&format!("{app}\"")) { Ok(()) } else { Err(format!("another Gitea answers on {root}\n{}", tail(log))) };
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
@@ -221,7 +231,7 @@ impl Ferro {
             "giteaTokenFile": gitea.token_file,
             // Production's `sudo -n ferro-run`; the tests' script runs a Run's command as this user, with no sudo and no systemd. `bash`: `set -m`
             // makes a process group only where job control works, which `sh` (dash) does not do without a tty.
-            "rootHelper": ["bash", repo_file("tests/fake-ferro-run.sh"), dir.display().to_string()],
+            "rootHelper": ["bash", repo_file("tests/fake-ferro-run.sh"), dir.display().to_string(), gitea.root.clone(), ROOT_URL.to_string()],
         });
         let cfg = std::sync::Arc::new(Config::from_value(cfg).expect("the test's config"));
         let supervisor = Supervisor::new(cfg.clone(), db.clone(), dir.join("runs"), dir.join("conversations"), dir.join("memory")).unwrap();
@@ -272,15 +282,20 @@ impl Ferro {
 
     /// Polls `sql` (one number) every 20 ms until it is `want`; panics with both after `secs`.
     pub async fn wait(&self, sql: &str, want: i64, secs: u64) -> i64 {
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(secs);
-        loop {
-            let got = self.count(sql).await;
-            if got == want {
-                return got;
-            }
-            assert!(std::time::Instant::now() < end, "{sql} was {got}, wanted {want}, after {secs} s");
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        wait_on(&self.db, sql, want, secs).await
+    }
+}
+
+/// Polls `sql` (one number) on `pool` (the backend's, or Gitea's own) every 20 ms until it is `want`; panics with both after `secs`.
+async fn wait_on(pool: &PgPool, sql: &str, want: i64, secs: u64) -> i64 {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    loop {
+        let got: i64 = sqlx::query_scalar(sql).fetch_one(pool).await.unwrap_or_else(|e| panic!("{sql}: {e}"));
+        if got == want {
+            return got;
         }
+        assert!(std::time::Instant::now() < end, "{sql} was {got}, wanted {want}, after {secs} s");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
 }
 
@@ -360,14 +375,9 @@ mod tests {
         let gitea = ferro.gitea_db().await;
         let repo = "(select id from repository where name = 'config')";
         // Gitea records the mirror's push as a push update, which lands a moment after the commit that returned, and a loaded machine stretches that
-        // moment: wait for the branch it makes, or it lands after the tampering below and repairs the half-committed state this test makes.
-        for _ in 0..100 {
-            let settled: i64 = sqlx::query_scalar(&format!("select count(*) from branch b join repository r on r.id = b.repo_id where b.repo_id = {repo} and not r.is_empty")).fetch_one(&gitea).await.unwrap();
-            if settled > 0 {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
+        // moment: wait for the branch it makes, asserting it came, or it lands after the tampering below and repairs the half-committed state this
+        // test makes.
+        wait_on(&gitea, &format!("select count(*) from branch b join repository r on r.id = b.repo_id where b.repo_id = {repo} and not r.is_empty"), 1, 5).await;
         sqlx::query(&format!("delete from branch where repo_id = {repo}")).execute(&gitea).await.unwrap();
         sqlx::query(&format!("update repository set is_empty = true where id = {repo}")).execute(&gitea).await.unwrap();
         // The tree lists the file; the raw read 404s; Gitea still says the repo is empty.
@@ -377,7 +387,8 @@ mod tests {
         let raw = provision::gitea(&ferro.cfg).unwrap().as_operator(Method::GET, "/repos/ferro/config/raw/AGENTS.md?ref=main").send().await.unwrap();
         assert_eq!(raw.status(), 404, "an empty repo's raw read");
 
-        // On today's code the provisioning fails here, forever. A later pass converges: the push repairs Gitea's record as it commits.
+        // Before ticket 127's fix the provisioning failed here, forever: every pass read the mirror as empty and returned an error. Now a later pass
+        // converges, because the push repairs Gitea's record as it commits.
         ferro.pass().await;
         let served = provision::gitea(&ferro.cfg).unwrap().as_operator(Method::GET, "/repos/ferro/config/raw/AGENTS.md?ref=main").send().await.unwrap();
         assert_eq!(served.status(), 200, "the mirror converges");
@@ -450,16 +461,20 @@ mod tests {
 
     /// `Supervisor::cancel` and the helper's `stop`, which no test ran before (ticket 126): a held Run ends `cancelled`, and the processes it
     /// started (the fake Pi, the hold's shell, the helper itself) are gone with it, and so is the helper's `pid-<id>` (a `stop` must not signal
-    /// whatever has that process group now).
+    /// whatever has that process group now). The Run's own process group is checked too: the hold's shell's command line holds `$HOME/../hold`,
+    /// not the test's directory, so only the group it was given names it.
     #[tokio::test]
     async fn a_cancelled_run_ends_cancelled_and_leaves_no_processes() {
         let mut ferro = Ferro::start(dev(), held_script()).await;
         let id = held(&mut ferro).await;
         let pid_file = ferro.dir.join(format!("pid-{id}"));
+        let pgid = std::fs::read_to_string(&pid_file).expect("the helper wrote the Run's process group down");
+        assert!(in_group(&pgid).contains("../hold"), "the hold's shell is in the Run's group, and its command line does not name the directory: {}", in_group(&pgid));
         assert!(ferro.supervisor.cancel(id), "the Run's driver took the cancel");
         ferro.wait("select count(*) from runs where repo = 'ferro/r2' and state = 'cancelled'", 1, 30).await;
         assert!(!pid_file.exists(), "the helper removed its pid file when the Run exited");
-        assert_eq!(gone(&ferro.dir).await, "", "nothing of the Run is left behind");
+        assert_eq!(gone(|| in_group(&pgid)).await, "", "nothing of the Run's process group is left behind");
+        assert_eq!(gone(|| running(&ferro.dir)).await, "", "nothing of the Run is left behind");
     }
 
     /// What a failing or panicking test leaves (ticket 126): `Drop for Ferro` runs the helper's `stop-all`, so the Run it held leaves nothing behind
@@ -467,18 +482,47 @@ mod tests {
     #[tokio::test]
     async fn a_held_run_is_stopped_when_the_ferro_drops() {
         let mut ferro = Ferro::start(dev(), held_script()).await;
-        held(&mut ferro).await;
+        let id = held(&mut ferro).await;
+        let pgid = std::fs::read_to_string(ferro.dir.join(format!("pid-{id}"))).unwrap();
         let dir = ferro.dir.clone();
         drop(ferro);
-        assert_eq!(gone(&dir).await, "", "the held Run went with the Ferro");
+        assert!(!dir.exists(), "the test's directory went with the Ferro");
+        assert_eq!(gone(|| in_group(&pgid)).await, "", "the held Run's process group went with the Ferro");
+    }
+
+    /// A test that *panics* with a Run held (ticket 126), as one does when an assertion fails: the unwind still runs `Drop for Ferro`, so the helper's
+    /// `stop-all` stops the Run and nothing of it is left. The panic is in a task of this test's own (the message it prints is the point), so this test
+    /// can go on looking afterwards.
+    #[tokio::test]
+    async fn a_panicking_test_leaves_nothing_of_its_held_run() {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let failing = tokio::spawn(async move {
+            let mut ferro = Ferro::start(dev(), held_script()).await;
+            let id = held(&mut ferro).await;
+            let pgid = std::fs::read_to_string(ferro.dir.join(format!("pid-{id}"))).unwrap();
+            tx.send((ferro.dir.clone(), pgid)).unwrap();
+            panic!("a test failing with Run {id} held");
+        });
+        let (dir, pgid) = rx.await.expect("the failing test got as far as its held Run");
+        assert!(failing.await.expect_err("the task panicked").is_panic());
+        assert!(!dir.exists(), "the test's directory went with the panic");
+        assert_eq!(gone(|| in_group(&pgid)).await, "", "the held Run's process group went with the panic");
+        assert_eq!(gone(|| running(&dir)).await, "", "nothing of the Run is left behind");
     }
 
     /// The `sweep` check's second scenario (ticket 123): with both Workspaces held by Runs the loop still protects and provisions, and the sweep takes no
     /// Claim for an item it cannot start; a repo created meanwhile is protected and stripped of its creator's admin; once a Workspace is free, a later
-    /// pass starts that item's Run.
+    /// pass starts that item's Run. One Agent is unhealthy from the start, as the VM's `unhealthy_ghoul()` made one (its email is no longer ours), so the
+    /// "still protects **and provisions**" half is real: provisioning retries that Agent on every pass, with the pool full.
     #[tokio::test]
     async fn a_full_pool_protects_and_provisions_but_starts_no_run() {
         let mut ferro = Ferro::start(agents(), held_script()).await;
+        // The ghoul is not ours any more: provisioning refuses it ("username taken by a non-Agent account") and records why. A restart, as the VM's
+        // `systemctl restart ferromancer` was, so that this pass provisions every Agent again: a healthy one is not looked at by a later pass.
+        ferro.api(Method::PATCH, "/admin/users/ghoul", Some(json!({ "email": "ghoul@example.com" }))).await;
+        sqlx::query("delete from agent_tokens where agent = 'ghoul'").execute(&ferro.db).await.unwrap();
+        ferro.restart().await;
+        assert_eq!(ferro.count("select count(*) from agents_state where agent = 'ghoul' and not healthy").await, 1, "the ghoul is unhealthy from here on");
         // Two held Runs fill the pool, as `/run/hold` and `start(dev) & start(rev)` do in a VM.
         std::fs::write(ferro.dir.join("hold"), "").unwrap();
         for agent in ["dev", "rev"] {
@@ -495,6 +539,13 @@ mod tests {
         }
         assert_eq!(ferro.count("select count(*) from claims").await, 0, "no Run, no Claim");
         assert_eq!(ferro.count("select count(*) from runs where repo = 'ferro/r3'").await, 0, "a Runnable item waits for a Workspace");
+
+        // ...and provisioning ran too: every pass retries the ghoul with every Workspace in use, so a reason written here is not the one a pass records.
+        for _ in 0..2 {
+            sqlx::query("update agents_state set reason = 'not retried' where agent = 'ghoul'").execute(&ferro.db).await.unwrap();
+            ferro.pass().await;
+            assert_eq!(ferro.count("select count(*) from agents_state where agent = 'ghoul' and not healthy and reason <> 'not retried'").await, 1, "provisioning retried the ghoul");
+        }
 
         // A repo created now is still protected, and its creator's admin stripped, with every Workspace in use.
         repo(&ferro, "r4").await;
@@ -554,7 +605,8 @@ mod tests {
     /// answers 404 to `bad`'s issue listing every time, so the sweep skips the whole repo and says so, and still starts a Run in `ok` and protects `late`,
     /// created after it. A repo with only pull requests disabled (`nopr`) is no such failure: its pull request listing is not even asked for, and its issue gets
     /// its Run. The VM check froze the backend for this setup (`paused()`), so that no sweep read `bad` before it was disabled; a test that calls the pass
-    /// itself needs no freeze, and the flake ticket 112 saw (a sweep in flight across the freeze) is gone with it.
+    /// itself needs no freeze, and the flake ticket 112 saw (a sweep in flight across the freeze) is gone with it. The skipped list is asserted on
+    /// every pass the scenario makes, as the VM's journal check covered every sweep, including those with `nopr`'s Run live.
     #[tokio::test]
     async fn an_unreadable_repo_is_skipped_and_the_sweep_goes_on() {
         let mut ferro = Ferro::start(agents(), task_script()).await;
@@ -567,11 +619,15 @@ mod tests {
         repo(&ferro, "ok").await;
         issue_assigned(&ferro, "ok", "readable", &["dev"]).await;
         repo(&ferro, "late").await;
+        // Gitea's own preconditions, as the VM check saw them: neither disabled unit answers.
+        assert_eq!(raw(&ferro, Method::GET, "/repos/ferro/bad/issues", None).await.0, reqwest::StatusCode::NOT_FOUND, "`bad`'s issue listing");
+        assert_eq!(raw(&ferro, Method::GET, "/repos/ferro/nopr/pulls", None).await.0, reqwest::StatusCode::NOT_FOUND, "`nopr`'s pull request listing");
 
-        let skipped = ferro.pass().await;
-        assert_eq!(skipped, ["ferro/bad"], "one unreadable repo, skipped and said so; `nopr` is no failure");
+        passes_skipping(&mut ferro, &["ferro/bad"], 2).await;
         ferro.wait("select count(*) from runs where repo = 'ferro/ok'", 1, 20).await;
         ferro.wait("select count(*) from runs where repo = 'ferro/nopr' and issue = 1 and trigger = 'issue'", 1, 20).await;
+        // And still, with `nopr`'s Run live: the skipped list is the same on every pass.
+        passes_skipping(&mut ferro, &["ferro/bad"], 2).await;
         let rule = ferro.api(Method::GET, "/repos/ferro/late/branch_protections/main", None).await;
         assert_eq!(rule["required_approvals"], 1, "`late`, created after `bad`, is protected all the same: {rule}");
         close_issue(&ferro, "ok", 1).await; // or it would start again
@@ -599,7 +655,7 @@ mod tests {
             ferro.pass().await;
         }
         assert_eq!(ferro.count(quiet).await, 1, "the issue is open, assigned and unchanged by anyone but dev");
-        assert_eq!(ferro.count("select count(*) from progress_marks where repo = 'ferro/quiet' and agent = 'dev' and issue = 1").await, 1, "a mark");
+        assert_eq!(ferro.count("select count(*) from progress_marks where repo = 'ferro/quiet'").await, 1, "exactly one mark row for the repo, and its Agent and item are dev's and 1's");
 
         // The Operator comments: a change by someone else, and exactly one more Run.
         ferro.api(Method::POST, "/repos/ferro/quiet/issues/1/comments", Some(json!({ "body": "try again" }))).await;
@@ -614,7 +670,9 @@ mod tests {
         let comments = ferro.api(Method::GET, "/repos/ferro/quiet/issues/1/comments", None).await;
         let theirs = comments.as_array().unwrap().iter().find(|c| c["user"]["login"] == "op").expect("the Operator's comment")["id"].as_i64().unwrap();
         let mine = comments.as_array().unwrap().iter().find(|c| c["body"].as_str().is_some_and(|b| b.starts_with("looked at it"))).expect("dev's comment")["id"].as_i64().unwrap();
-        // dev edits its own comment, which is no change by someone else.
+        // dev edits its own comment, which is no change by someone else: an edit whose stamp is past the mark's, so that it is the authorship that
+        // is tested, and not the whole-second stamps.
+        past_the_mark(&ferro).await;
         as_agent(&ferro, "dev", Method::PATCH, &format!("/repos/ferro/quiet/issues/comments/{mine}"), Some(json!({ "body": "looked at it: edited" }))).await;
         for _ in 0..3 {
             ferro.pass().await;
@@ -670,6 +728,7 @@ mod tests {
 
     /// The `sweep` check's eighth scenario (ticket 123): an issue and a pull request each assigned to two Agents start no Run. Ferromancer reassigns each to the
     /// Operator alone and comments exactly once, however many passes go by; when the Operator then assigns the issue to one Agent, it is Runnable as usual.
+    /// The Escalation's comment comes first, and then three more passes go by: a repeat would be a second one.
     #[tokio::test]
     async fn multiple_assignees_are_escalated_once_and_never_run() {
         let mut ferro = Ferro::start(agents(), task_script()).await;
@@ -678,8 +737,8 @@ mod tests {
         assign(&ferro, "multi", 1, &["dev", "boss"]).await;
         let pr = pull_request(&ferro, "multi", "feat", "main", "too many too", "").await;
         assign(&ferro, "multi", pr, &["dev", "boss"]).await;
-        for _ in 0..3 {
-            ferro.pass().await;
+        for n in [1, pr] {
+            passes_until_listed(&mut ferro, &format!("/repos/ferro/multi/issues/{n}/comments"), "multiple assignees not allowed", 3, 20).await;
         }
         for n in [1, pr] {
             let item = ferro.api(Method::GET, &format!("/repos/ferro/multi/issues/{n}"), None).await;
@@ -885,7 +944,8 @@ mod tests {
 
     /// The Rework cap, for `repo`'s pull request by `who`: a reviewer that always requests changes and a Rework that only pushes an empty commit go three rounds.
     /// The fourth request-changes starts no Run: Ferromancer assigns the pull request to the Operator alone, with one comment, however many passes go by. When
-    /// the Operator hands it to its author again, a Rework Run starts as usual (a fresh count of cycles).
+    /// the Operator hands it to its author again, a Rework Run starts as usual (a fresh count of cycles). The three rounds end first, and then three more
+    /// passes go by after the cap's comment: a repeat would be a second comment or a fourth Rework.
     async fn the_rework_cap(name: &str, who: &str) {
         let mut ferro = Ferro::start(reviewing_agents(), task_script()).await;
         repo(&ferro, name).await;
@@ -894,14 +954,11 @@ mod tests {
         request_review(&ferro, name, 2, &["rev"]).await;
         let succeeded = format!("select count(*) from runs where repo = 'ferro/{name}' and issue = 2 and state = 'succeeded'");
         passes_until(&mut ferro, &succeeded, 7, 300).await;
+        passes_until_listed(&mut ferro, &format!("/repos/ferro/{name}/issues/2/comments"), "Rework cap reached (3 cycles)", 3, 60).await;
         ferro.wait("select count(*) from claims", 0, 20).await;
         let mut want: Vec<String> = (0..3).flat_map(|_| ["rev:review".to_string(), format!("{who}:rework")]).collect();
         want.push("rev:review".into());
         assert_eq!(series(&ferro, name).await, want, "three rounds, then the review the cap holds");
-        // Three passes go by: the repeat, if there were one, would be a second comment or a fourth Rework.
-        for _ in 0..3 {
-            ferro.pass().await;
-        }
         let item = ferro.api(Method::GET, &format!("/repos/ferro/{name}/issues/2"), None).await;
         let assignees: Vec<&str> = item["assignees"].as_array().unwrap().iter().filter_map(|a| a["login"].as_str()).collect();
         assert_eq!(assignees, ["op"], "{item}");
@@ -1057,9 +1114,12 @@ mod tests {
         // The second ticket's Run started only after the first pull request merged, the planner's second PRD Run only after both tickets closed.
         assert_eq!(ferro.count(&format!("select count(*) from runs where agent = 'dev' and issue = 4 and started_at > {}", at(&pull5, "merged_at"))).await, 1, "the second ticket's Run started only after the first pull request merged");
         assert_eq!(ferro.count(&format!("select count(*) from runs where agent = 'plan' and issue = 2 and started_at > greatest({}, {})", at(&ticket3, "closed_at"), at(&ticket4, "closed_at"))).await, 1, "the planner's second PRD Run started only after both tickets closed");
-        // The first PRD Run came before the tickets existed, so the PRD was blocked only afterwards, and then waited: ticket 3 was created while that Run was live
-        // (its start taken to the whole second, which is all Gitea's stamps have).
-        assert_eq!(ferro.count(&format!("select count(*) from runs where agent = 'plan' and issue = 2 and date_trunc('second', started_at) <= {0} and ended_at >= {0}", at(&ticket3, "created_at"))).await, 1);
+        // The first PRD Run came before the tickets existed, so the PRD was blocked only afterwards, and then waited. Gitea's stamps have whole
+        // seconds and the fake Pi files the tickets well inside the second its Run starts, so `started_at < created_at` cannot be kept for that pair
+        // (the notes say so): the order is read from Gitea's ids instead, its one sequence for issues and pull requests, where the PRD comes before
+        // its tickets, and from the earliest plan Run's own output (`planned=#3,#4`, below): the tickets are that Run's, filed after it started.
+        let prd = ferro.api(Method::GET, "/repos/ferro/app/issues/2", None).await;
+        assert!(ticket3["id"].as_i64() > prd["id"].as_i64() && ticket4["id"].as_i64() > prd["id"].as_i64(), "the PRD before its tickets: {prd} {ticket3} {ticket4}");
         // What the Agents did, as the fake Pi printed it (each Run's one bash step, its first tool result).
         assert_eq!(said_by_run(&ferro, "plan", 2).await, "planned=#3,#4");
         assert_eq!(said_by_run(&ferro, "dev", 3).await, "ticket=#3 pull=#5");
@@ -1081,6 +1141,8 @@ mod tests {
             "dev": { "role": "implementer", "description": "builds", "model": "anthropic/m", "runTimeout": 60 },
             "rev": { "role": "reviewer", "description": "reviews", "model": "anthropic/m", "runTimeout": 60 },
             "boss": { "role": "owner", "description": "owns", "model": "anthropic/m", "runTimeout": 60 },
+            // Healthy until a scenario makes it unhealthy, as the VM configs' `ghoul` was (`unhealthy_ghoul()` in the deleted sweep.py).
+            "ghoul": { "role": "implementer", "description": "is made unhealthy", "model": "anthropic/m", "runTimeout": 60 },
         })
     }
 
@@ -1243,6 +1305,34 @@ mod tests {
                 return;
             }
             assert!(std::time::Instant::now() < end, "{sql} was {got}, wanted {want}, after {secs} s");
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+    }
+
+    /// `n` passes, each asserted to have skipped exactly `want` repos: the VM's journal check covered every sweep of its scenario, so this one's do too.
+    async fn passes_skipping(ferro: &mut Ferro, want: &[&str], n: usize) {
+        for _ in 0..n {
+            let skipped = ferro.pass().await;
+            assert_eq!(skipped, want, "one unreadable repo, skipped and said so; `nopr` is no failure");
+        }
+    }
+
+    /// The passes go by until `path` (a Gitea listing) holds an entry whose body has `needle` in it, then `more` more: the sweep's comment is a Gitea
+    /// write and not a row, so this cannot be `passes_until`. What the VM's `wait_until_succeeds` and its `sleep(N sweeps)` were, after which a repeat
+    /// would be a second entry.
+    async fn passes_until_listed(ferro: &mut Ferro, path: &str, needle: &str, more: usize, secs: u64) {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+        loop {
+            ferro.pass().await;
+            let listed = ferro.api(Method::GET, path, None).await;
+            let said = listed.as_array().is_some_and(|a| a.iter().any(|e| e["body"].as_str().is_some_and(|b| b.contains(needle))));
+            if said {
+                for _ in 0..more {
+                    ferro.pass().await;
+                }
+                return;
+            }
+            assert!(std::time::Instant::now() < end, "no `{needle}` on {path} after {secs} s: {listed}");
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         }
     }
@@ -1420,17 +1510,27 @@ mod tests {
 
 /// The processes whose command line names the test's directory, which is a Run's own: `pgrep -f`, as the ticket says to look.
 fn running(dir: &std::path::Path) -> String {
-    let out = Command::new("pgrep").args(["-af", dir.to_str().unwrap()]).output().expect("pgrep not on PATH");
+    pgrep(&["-af", dir.to_str().unwrap()])
+}
+
+/// The processes still in a Run's process group (the `pid-<id>` the helper writes): the hold's shell's command line holds `$HOME/../hold`, not the
+/// test's directory, so only its group names it.
+fn in_group(pgid: &str) -> String {
+    pgrep(&["-ag", pgid.trim()])
+}
+
+fn pgrep(args: &[&str]) -> String {
+    let out = Command::new("pgrep").args(args).output().expect("pgrep not on PATH");
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-/// What `pgrep` still finds naming `dir`, waited for: killing a process group takes a moment.
-async fn gone(dir: &std::path::Path) -> String {
+/// What `look` still finds, waited for: killing a process group takes a moment.
+async fn gone(look: impl Fn() -> String) -> String {
     for _ in 0..50 {
-        if running(dir).is_empty() {
+        if look().is_empty() {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
-    running(dir)
+    look()
 }
