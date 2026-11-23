@@ -275,7 +275,7 @@ ferro.succeed(f"{psql} \"select paused_until = (date_trunc('day', now() at time 
 ferro.succeed(boss("/orgs/ferro/repos", '{"name":"r1","auto_init":true,"default_branch":"main"}') + " | grep -q 201")
 ferro.succeed(bot("boss", "/repos/ferro/r1/issues", '{"title":"for the capped","assignees":["capped"]}') + " | grep -q 201")
 capped_runs = f"{psql} \"select count(*) from runs where agent = 'capped' and repo = 'ferro/r1'\""
-ferro.sleep(6)  # three sweeps go by: the paused Agent is to get no Run
+sweeps(3)  # the paused Agent is to get no Run
 assert ferro.succeed(capped_runs).strip() == "0"
 ferro.succeed(f"{psql} \"update agents_state set paused_until = now() - interval '1 second' where agent = 'capped'\"")
 ferro.wait_until_succeeds(f"test $({capped_runs}) -ge 1")  # Runnable again (and capped again at once)
@@ -321,7 +321,7 @@ assert unpause("nobody") == "404" and unpause("boss") == "409"  # unknown; not p
 assert sql("select count(*) from agent_actions") == "0" and get("/spender")["paused"]  # none of it did anything
 ferro.succeed(bot("boss", "/repos/ferro/r1/issues", '{"title":"for the unpaused","assignees":["spender"]}') + " | grep -q 201")
 spender_runs = "select count(*) from runs where agent = 'spender' and repo = 'ferro/r1'"
-ferro.sleep(6)  # three sweeps: paused, so no Run
+sweeps(3)  # paused, so no Run
 assert sql(spender_runs) == "0"
 assert unpause("spender") == "204"
 # The next sweep starts the Run. Every message of the fake Pi costs 0.001 USD: the old 0.031 USD does not pause the Agent again at the first one (as it would
@@ -390,7 +390,7 @@ assert said("cx", 1, "dev") == [started(cid, "stop me"), cancelled(cid)], said("
 # Cancelling again, a Run that is over, changes nothing.
 assert cancel(cid)[0] == "409" and sql(f"select state from runs where id = {cid}") == "cancelled"
 # The Operator meant stop: the item is still Runnable for dev (open, assigned, unblocked), but the cancelled Run left a mark, so over several sweeps nothing starts.
-ferro.sleep(8)
+sweeps(4)
 assert sql("select count(*) from runs where repo = 'ferro/cx'") == "1" and sql("select count(*) from claims") == "0"
 assert said("cx", 1, "dev") == [started(cid, "stop me"), cancelled(cid)]
 # Until someone else changes the item: the Operator's comment starts exactly one more Run, which can be cancelled again, and is left alone again.
@@ -400,7 +400,7 @@ cid2 = int(sql("select max(id) from runs where repo = 'ferro/cx'"))
 wait_line(cid2, "run/hold")  # the unit is up, and the fake Pi in its sleep
 assert cancel(cid2)[0] == "200"
 ferro.wait_until_succeeds("test $(" + psql + " 'select count(*) from claims') = 0")
-ferro.sleep(8)
+sweeps(4)  # over several sweeps it is left alone again
 assert sql("select count(*) from runs where repo = 'ferro/cx'") == "2"
 assert said("cx", 1, "dev") == [started(cid, "stop me"), cancelled(cid), started(cid2, "stop me"), cancelled(cid2)]
 ferro.succeed(boss("/repos/ferro/cx/issues/1", '{"state":"closed"}', "PATCH") + " | grep -q 201")

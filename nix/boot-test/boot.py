@@ -104,7 +104,7 @@ ferro.wait_until_succeeds(op + prot)
 # the PR "checking" for a moment and a merge then gets 405; so with nothing drifting, no team, membership or rule is written.
 writes = "journalctl -u gitea --no-pager | grep -cE 'completed (PATCH|PUT|DELETE) /api/v1/(teams/|repos/ferro/r1/branch_protections)'"
 before_writes = ferro.succeed(writes)
-ferro.sleep(6)  # three sweeps (2 s each) go by: nothing is to happen, so there is no state to wait for
+sweeps(3)  # nothing is to happen, so there is no state to wait for
 assert ferro.succeed(writes) == before_writes, "a sweep wrote a team, membership or protection rule that was already right"
 ferro.fail("cd /tmp/agit-dev && git push origin HEAD:main")
 merge, ok = '{"Do":"merge"}', " | grep -q '^2'"
@@ -156,7 +156,7 @@ ferro.succeed(op + f"/teams/{member} -X PUT")
 ferro.systemctl("restart ferromancer")  # idempotent: nothing new, tokens reused
 ferro.wait_for_open_port(8080)
 ferro.wait_until_succeeds(f"test $(curl -s -o /dev/null -w '%{{http_code}}' -u op:hunter2hunter2 {gitea}/teams/{member}) = 404")
-ferro.sleep(5)  # two sweeps go by: nothing is to be made or replaced
+sweeps(2)  # nothing is to be made or replaced
 assert tokens() == tokens_before
 assert held() == held_before  # no token made or replaced
 ferro.succeed(bot("dev", "/user/repos", '{"name":"nope"}') + " | grep -q 403")
@@ -197,7 +197,7 @@ mine = json.loads(ferro.succeed("curl -sf -u squat:hunter2hunter2 -H 'Content-Ty
 ferro.succeed(f"{psql} \"delete from agent_tokens where agent = 'squat'\"")
 ferro.systemctl("restart ferromancer")
 ferro.wait_until_succeeds(health("squat") + " | grep -qx 'false:username taken by a non-Agent account'")
-ferro.sleep(5)  # two sweeps of retries go by and leave it be
+sweeps(2)  # the retries leave it be
 assert ferro.succeed(tok.format("squat")).strip() == ""
 ferro.succeed("curl -sf -u squat:hunter2hunter2 " + gitea + "/user | grep -q '\"email\":\"squat@example.com\"'")  # password and email kept
 ferro.succeed(f"curl -sf -u op:hunter2hunter2 {gitea}/users/squat | grep -q '\"type\":\"User\"'")  # and not converted
@@ -212,7 +212,7 @@ ferro.succeed("systemctl is-active ferromancer")
 ferro.succeed(bot("boss", "/repos/ferro/r1/issues", '{"title":"for the unhealthy"}') + " | grep -q 201")
 for n in ["nokey", "badmodel"]:
     ferro.succeed(bot("boss", "/repos/ferro/r1/issues/4", f'{{"assignees":["{n}"]}}') + " -X PATCH | grep -q 201")
-    ferro.sleep(6)  # three sweeps go by: no Run is to start
+    sweeps(3)  # no Run is to start
     assert ferro.succeed(f"{psql} \"select count(*) from runs where agent = '{n}'\"").strip() == "0"
 ferro.succeed(bot("boss", "/repos/ferro/r1/issues/4", '{"state":"closed"}') + " -X PATCH | grep -q 201")
 
@@ -280,7 +280,7 @@ assert raw("AGENTS.md") == index and commits() == n_before + 1
 seen = int(ferro.succeed(trees))
 ferro.systemctl("restart ferromancer")
 ferro.wait_until_succeeds(f"test $({trees}) -gt {seen}")
-ferro.sleep(3)
+sweeps(1)  # the pass after the restart: nothing to change, so no commit
 assert commits() == n_before + 1
 assert [tag_rules(r) for r in ["r1", "config"]] == rules_before and ferro.succeed(tag_writes) == tag_writes_before, "a sweep or restart rewrote a tag rule that was already right"
 

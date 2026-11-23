@@ -1,5 +1,7 @@
 # The webhook wake-up (ticket 31, ADR 0004): Gitea's system webhook only wakes the sweep early. The periodic sweep is 600 s here, so whatever
 # happens within the generous bounds below was woken by a delivery. The sweep stays the truth: with the hook gone, a short periodic sweep still starts Runs.
+# Its sleeps are not sweeps going by and must not become `sweeps(n)` (ticket 114): with the periodic pass 600 s away, a delivery is the only thing that
+# explains what happens seconds after an assignment, and `sweeps(1)` would run a pass on request and explain it away.
 import hashlib
 import hmac
 import time

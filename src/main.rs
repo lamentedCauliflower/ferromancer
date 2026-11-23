@@ -51,7 +51,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let days = cfg.run_retention_days;
     // Retention (ticket 36) runs hourly; this runs it now.
     let retention = Router::new().route("/retention", post(move |State(db): State<sqlx::PgPool>| async move { runs::expire(&db, days).await.map(Json).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())) })).with_state(pool.clone());
-    let ctl_app = Router::new().route("/runs", post(start_run)).with_state((supervisor.clone(), cfg.clone())).merge(retention);
+    // A full pass on request (ticket 114), for the checks, which would otherwise sleep through sweeps: answered once a pass that started
+    // after the request is over, 204 or 500 (a pass already in flight when it arrives does not count, and no two ever overlap).
+    let (pass_tx, mut pass_rx) = tokio::sync::mpsc::channel(1);
+    let passes = Router::new().route("/pass", post(move || { let tx = pass_tx.clone(); async move {
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        if tx.send(reply).await.is_err() || !matches!(answer.await, Ok(true)) { StatusCode::INTERNAL_SERVER_ERROR } else { StatusCode::NO_CONTENT }
+    } }));
+    let ctl_app = Router::new().route("/runs", post(start_run)).with_state((supervisor.clone(), cfg.clone())).merge(retention).merge(passes);
     tokio::spawn(async move { axum::serve(ctl, ctl_app).await });
 
     let login = auth::Auth::from_env(pool.clone(), provision::gitea(&cfg)?);
@@ -88,17 +95,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let mut due = tokio::time::Instant::now();
         loop {
             if tokio::time::Instant::now() >= due {
-                // A failed provisioning is retried in 5 s.
-                if let Err(e) = full_pass(&cfg, &pool, &supervisor, &mut provisioned, &mut interrupted, scheduler::now()).await {
-                    eprintln!("provisioning failed, retrying: {e}");
-                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-                    continue;
-                }
-                due = tokio::time::Instant::now() + every;
+                // A failed provisioning is retried in 5 s, as the next `due`, so the loop is in its select either way, where a request is answered.
+                let ok = pass(&cfg, &pool, &supervisor, &mut provisioned, &mut interrupted).await;
+                due = tokio::time::Instant::now() + if ok { every } else { std::time::Duration::from_secs(5) };
             } else if let Err(e) = scheduler::sweep(&cfg, &pool, &supervisor, &auth::ferro_url(), scheduler::now()).await {
                 eprintln!("sweeping for runnable items failed: {e}");
             }
-            tokio::select! { _ = tokio::time::sleep_until(due) => {}, _ = wake.notified() => eprintln!("sweep: woken early") }
+            tokio::select! {
+                _ = tokio::time::sleep_until(due) => {},
+                _ = wake.notified() => eprintln!("sweep: woken early"),
+                // A requested pass, which never moves `due`: the periodic interval is the same however many are asked for.
+                reply = pass_rx.recv() => if let Some(reply) = reply { let _ = reply.send(pass(&cfg, &pool, &supervisor, &mut provisioned, &mut interrupted).await); },
+            }
         }
     });
 
@@ -123,6 +131,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .merge(hooks);
     axum::serve(tokio::net::TcpListener::bind(listen).await?, app).await?;
     Ok(())
+}
+
+/// One full pass (`full_pass`) with the loop's clock and log line; whether it went through. The periodic pass and the ctl socket's
+/// request both run it here, so the two can never overlap.
+async fn pass(
+    cfg: &provision::Config,
+    db: &sqlx::PgPool,
+    supervisor: &Arc<supervisor::Supervisor>,
+    provisioned: &mut bool,
+    interrupted: &mut Vec<(i64, String, String, i64)>,
+) -> bool {
+    match full_pass(cfg, db, supervisor, provisioned, interrupted, scheduler::now()).await {
+        Ok(_) => true,
+        Err(e) => {
+            eprintln!("provisioning failed, retrying: {e}");
+            false
+        }
+    }
 }
 
 /// The main loop's full pass, in its order and written once, so the tests (`src/testgitea.rs`) drive what the loop drives:

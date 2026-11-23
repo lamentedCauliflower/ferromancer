@@ -4,16 +4,16 @@
 
 **Blocked by:** 122 (Sweep scenarios against a real Gitea, without a VM)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] The backend's ctl socket (`/run/ferromancer/ctl.sock`, the one `prelude.py`'s `sock` uses; never the TCP listener nginx publishes) has a request that runs a full periodic pass now (provisioning, protection of every repo, then the sweep: what a due periodic turn of the loop in `src/main.rs` does) and answers only after a pass that *started after the request* has finished; a pass already in flight when the request arrives does not count
-- [ ] The answer says whether the pass failed, so a check can never mistake a failed pass for one that went by; a request never hangs while the loop is alive
-- [ ] The periodic loop is unchanged otherwise: the same interval (`FERRO_SWEEP_SECS`), a webhook wake-up still runs only the sweep, and two passes never overlap
-- [ ] `prelude.py` has `sweeps(n)`, which makes that request `n` times in a row
-- [ ] Every sleep in `nix/boot-test/boot.py` and `nix/boot-test/web.py` that stands for sweeps going by is `sweeps(n)` with the same `n` its comment names (no comment: the sleep divided by the 2 s interval, rounded up); any sleep that waits for something else stays, with a comment saying what it waits for
-- [ ] Each converted assertion still guards what it guarded: where the comment says a Run is live during those sweeps ("a second Run would have started during the first"), the check makes sure it is (`/run/hold`, which the fake Pi waits on), rather than relying on the fake Pi's own `sleep 3`
-- [ ] `webhook.py` keeps its sleeps, with a one-line comment saying why (the periodic pass is 600 s away there), so nobody converts them later
-- [ ] `boot` and `web` pass, each twice with `--rebuild`; report each check's test script time before and after (baseline alone, 1 vCPU: `boot` ~146–180 s, `web` 153 s)
+- [x] The backend's ctl socket (`/run/ferromancer/ctl.sock`, the one `prelude.py`'s `sock` uses; never the TCP listener nginx publishes) has a request that runs a full periodic pass now (provisioning, protection of every repo, then the sweep: what a due periodic turn of the loop in `src/main.rs` does) and answers only after a pass that *started after the request* has finished; a pass already in flight when the request arrives does not count
+- [x] The answer says whether the pass failed, so a check can never mistake a failed pass for one that went by; a request never hangs while the loop is alive
+- [x] The periodic loop is unchanged otherwise: the same interval (`FERRO_SWEEP_SECS`), a webhook wake-up still runs only the sweep, and two passes never overlap
+- [x] `prelude.py` has `sweeps(n)`, which makes that request `n` times in a row
+- [x] Every sleep in `nix/boot-test/boot.py` and `nix/boot-test/web.py` that stands for sweeps going by is `sweeps(n)` with the same `n` its comment names (no comment: the sleep divided by the 2 s interval, rounded up); any sleep that waits for something else stays, with a comment saying what it waits for
+- [x] Each converted assertion still guards what it guarded: where the comment says a Run is live during those sweeps ("a second Run would have started during the first"), the check makes sure it is (`/run/hold`, which the fake Pi waits on), rather than relying on the fake Pi's own `sleep 3`
+- [x] `webhook.py` keeps its sleeps, with a one-line comment saying why (the periodic pass is 600 s away there), so nobody converts them later
+- [x] `boot` and `web` pass, each twice with `--rebuild`; report each check's test script time before and after (baseline alone, 1 vCPU: `boot` ~146–180 s, `web` 153 s)
 
 ## Notes
 
@@ -23,3 +23,11 @@
 - The `webhook` check is not to use this: it sets `FERRO_SWEEP_SECS=600` to prove that webhooks, not the periodic pass, start Runs, and its sleeps mean "a delivery would have happened by now".
 - How to measure: `time nix build --rebuild --no-link -L .#checks.x86_64-linux.boot`; the driver prints `(finished: run the VM test script, in N seconds)`.
 - Re-planned 2026-11-22: this ticket also takes `web` from the dropped ticket 115. The other checks 115 named move to the harness (122–125).
+- Done as: `POST /pass` on the ctl socket (`src/main.rs`). The route sends a `oneshot::Sender<bool>` down an `mpsc` channel of capacity 1 and waits for the answer; the loop receives it in the same `select!` as the timer and the wake-up, and runs `pass()` (the new name for `full_pass` with the loop's clock and log line) inline, so a pass can never overlap another and a request is only taken while no pass runs. 204 when the pass went through, 500 when it failed (a failed provisioning; `curl -sf` in `sweeps()` then fails the check, never passing for a pass that went by), and 500 with no loop. `due` is untouched by a requested pass, so the periodic interval is the same. One behaviour change for that: a failed provisioning's 5 s retry is now the next `due` instead of a `sleep` + `continue`, so the loop is back in its select (where requests are answered) either way; a sweep now runs between a failed pass and its retry, where none did.
+- `sweeps(n)` in `prelude.py` is n `curl -sf -X POST .../pass` calls. `ctl` now holds the socket flags and `http://x`, and `sock = ctl + "/runs"`, so the new route and the old one share it.
+- Converted: `boot.py` 107 (`sweeps(3)`, was `sleep(6)`), 159 (2, 5), 200 (2, 5), 215 (3, 6) and 283 (1, was an uncommented `sleep(3)`: the pass after the restart, which the ticket's notes name); `web.py` 278 (3, 6), 324 (3, 6), 393 (4, 8) and 403 (4, 8). 25 s of sleep gone from `boot`, 28 s from `web`. No `ferro.sleep` is left in either.
+- The "a Run is live while sweeps go by" clause had nothing to convert: that comment was in the old `sweep` check's `sleep(5)` ("a second Run would have started during the first"), which is the harness's now (ticket 123, where the Run is held), and none of `boot`'s or `web`'s converted sleeps has a live Run to hold.
+- `webhook.py`: three lines in its header say why its sleeps stay (the periodic pass is 600 s away, so only a delivery explains what happens seconds after an assignment, and `sweeps(1)` would run a pass on request and explain it away).
+- Times (this machine, 16 cores, host under load from other work, 4 VM checks building at once; 1 vCPU each): test script `boot` **125.16 s**, `web` **143.12 s**; on the `--rebuild` rerun **114.75 s** and **132.16 s** (baseline `boot` 146–180 s, `web` 153 s). `webhook` 85.35 s and `runs` 260.05 s, unchanged as expected.
+- `devenv shell -- cargo test -q`: green, 69 tests in 47.3 s. `nix build .#checks.x86_64-linux.cargo-test`: one flaky failure first (both `the_rework_cap_*` harness tests sat at 5 of 7 Runs until their 300 s wait, with the host under load and 8 Ferros in the sandbox at once), green on the rerun in 65 s of checkPhase. That test path does not touch the loop (`Ferro::pass` calls `full_pass` directly), and the same two pass in devenv.
+- Not done: no harness test of `/pass` (`src/testgitea.rs` drives `full_pass` directly, with no loop and no socket, so a test would have to run `main`); the VM checks are what exercises it.

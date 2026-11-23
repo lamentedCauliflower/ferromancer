@@ -76,8 +76,17 @@ def operator(jar="/tmp/op2"):
 
 
 # Runs, over the backend's ctl socket (a Workspace cannot reach it).
-sock = "--unix-socket /run/ferromancer/ctl.sock -H 'Content-Type: application/json' http://x/runs"
+ctl = "--unix-socket /run/ferromancer/ctl.sock -H 'Content-Type: application/json' http://x"
+sock = ctl + "/runs"
 start = lambda agent: f"sudo -u ferromancer curl -sf {sock} -d '{{\"agent\":\"{agent}\",\"prompt\":\"go\"}}'"
+
+
+def sweeps(n=1):
+    """Wait for `n` whole periodic passes, each started after this call (a pass already in flight does not count); a failed one fails the check, so it can never pass for one that went by."""
+    for _ in range(n):
+        ferro.succeed(f"sudo -u ferromancer curl -sf -X POST {ctl}/pass")
+
+
 # Only a Chat Run's Pi is started with the ask_operator extension (`-e`); Task Runs have no such tool.
 argv = lambda user: ferro.succeed(f"tr '\\0' ' ' < /proc/$(pgrep -u {user} fake-pi)/cmdline")
 
