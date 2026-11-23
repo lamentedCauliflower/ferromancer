@@ -82,9 +82,9 @@ start = lambda agent: f"sudo -u ferromancer curl -sf {sock} -d '{{\"agent\":\"{a
 
 
 def sweeps(n=1):
-    """Wait for `n` whole periodic passes, each started after this call (a pass already in flight does not count); a failed one fails the check, so it can never pass for one that went by."""
+    """Wait for `n` passes asked for here (`POST /pass`): each answers only once a pass that started after the call is over, and a failed one fails the check, so it can never pass for a pass that went by. They are requested passes, not periodic ones: they move no interval (`due`), so a check that means "the periodic sweep would have run by now" cannot use this. The curl has its own bound as well as the backend's 60 s per Gitea call (ticket 131): a pass that hangs fails the check instead of hanging it."""
     for _ in range(n):
-        ferro.succeed(f"sudo -u ferromancer curl -sf -X POST {ctl}/pass")
+        ferro.succeed(f"sudo -u ferromancer curl -sf --max-time 180 -X POST {ctl}/pass")
 
 
 # Only a Chat Run's Pi is started with the ask_operator extension (`-e`); Task Runs have no such tool.

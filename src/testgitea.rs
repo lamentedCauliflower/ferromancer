@@ -268,8 +268,7 @@ impl Ferro {
     /// The same pass with the sweep's clock `skew` seconds late, as if that time had gone by: a test that only needs a review to start passes `SETTLE`,
     /// so the sweep finds the request's quiet over without waiting for it (ticket 130). Everything else is real time.
     pub async fn pass_at(&mut self, skew: i64) -> Vec<String> {
-        let now = crate::scheduler::now() + skew;
-        crate::full_pass(&self.cfg, &self.db, &self.supervisor, &mut self.provisioned, &mut self.interrupted, now).await.expect("the full pass")
+        crate::full_pass(&self.cfg, &self.db, &self.supervisor, &mut self.provisioned, &mut self.interrupted, skew).await.expect("the full pass")
     }
 
     /// A restart's first pass: every Agent provisioned again, and the Config Mirror regenerated, as a new process does.
@@ -1153,6 +1152,43 @@ mod tests {
         assert_eq!(said_by_run(&ferro, "rev", 5).await, "pull=#5 merged");
         assert_eq!(said_by_run(&ferro, "rev", 6).await, "pull=#6 merged");
         eprintln!("the delivery flow took {:?}", started.elapsed());
+    }
+
+    /// Tickets 114 and 131: the main loop's turns, driven here one at a time and with no timer (`crate::Loop`), which is what a VM check cannot
+    /// show and `/pass` only reaches through the whole process. A wake-up before any pass has gone through sweeps nothing, since the Runs an
+    /// earlier backend left are still interrupted and uncommented; and the turn after a requested pass runs no second sweep, which before ticket 131
+    /// it did, as a wake-up of its own.
+    #[tokio::test]
+    async fn the_loop_sweeps_on_a_wake_up_only_after_a_pass_and_never_on_the_way_round() {
+        let mut ferro = Ferro::start(agents(), task_script()).await;
+        repo(&ferro, "turn").await;
+        issue_assigned(&ferro, "turn", "after the first pass", &["dev"]).await;
+        let runs = "select count(*) from runs where repo = 'ferro/turn' and issue = 1";
+        // A loop that has not run a pass yet (a backend just started): its wake-up is the delivery a webhook makes at any moment, so it is the pass
+        // that has to come first. The issue is startable, so a sweep here would start its Run.
+        let mut l = crate::Loop::new(ferro.cfg.clone(), ferro.db.clone(), ferro.supervisor.clone(), std::time::Duration::from_secs(600), vec![]);
+        l.woken().await;
+        assert_eq!(ferro.count(runs).await, 0, "a wake-up before the first pass swept, and started a Run whose item's comments had not gone out");
+        assert!(l.turn().await.is_some_and(|outcome| outcome.is_ok()), "the first turn is a pass, and it goes through");
+        ferro.wait(&format!("{runs} and state = 'succeeded'"), 1, 30).await;
+
+        // A requested pass (the ctl socket's `/pass`), and then the loop's next turn: nothing is due, so it runs no pass, and no sweep either. An
+        // item that becomes startable after the request would have started a moment early had the turn swept, which is what the old top-of-loop
+        // sweep did after every pass.
+        assert!(l.pass().await.is_ok(), "a requested pass, which answers what failed");
+        issue_assigned(&ferro, "turn", "after the requested pass", &["dev"]).await;
+        assert!(l.turn().await.is_none(), "a turn with nothing due runs no pass");
+        assert_eq!(ferro.count("select count(*) from runs where repo = 'ferro/turn' and issue = 2").await, 0, "the turn after a requested pass swept, and started this issue early");
+        // The control: a wake-up after a pass does sweep, and starts it.
+        l.woken().await;
+        ferro.wait("select count(*) from runs where repo = 'ferro/turn' and issue = 2 and state = 'succeeded'", 1, 30).await;
+
+        // A pass that fails says what failed, which is what `/pass` answers with a 500 (ticket 131): with the Operator's token gone, provisioning cannot run.
+        let token = std::fs::read_to_string(&ferro.gitea.token_file).unwrap();
+        std::fs::remove_file(&ferro.gitea.token_file).unwrap();
+        let failed = l.pass().await.expect_err("a pass whose provisioning failed is not `Ok`");
+        assert!(failed.why.contains("provisioning failed, retrying:"), "{}", failed.why);
+        std::fs::write(&ferro.gitea.token_file, token).unwrap();
     }
 
     /// The Agent the scenarios that need one implementer use: `dev` alone, which is enough for one assigned issue.

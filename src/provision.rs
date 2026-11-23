@@ -149,7 +149,10 @@ impl Gitea {
 pub fn gitea(cfg: &Config) -> Result<Gitea> {
     let env = |k: &str, default: &str| std::env::var(k).ok().unwrap_or_else(|| default.into());
     Ok(Gitea {
-        http: Client::new(),
+        // Every Gitea call gives up after 60 s: one hung call would otherwise stop the sweep loop, and every `/pass` caller with it (ticket 131).
+        // The longest call there is, the Config Mirror's one `contents` commit, measured at 0.27 s in the harness (ticket 131's notes), and a whole
+        // interval fits in it many times over. ponytail: one timeout for every call, rather than one per request.
+        http: Client::builder().timeout(std::time::Duration::from_secs(60)).build()?,
         base: cfg.gitea_api.clone().unwrap_or_else(|| env("FERRO_GITEA_API", "http://127.0.0.1:3000/api/v1")),
         operator: cfg.operator.clone(),
         token_file: cfg.gitea_token_file.clone().unwrap_or_else(|| env("FERRO_GITEA_TOKEN_FILE", "/state/ferromancer-oauth/admin-token")),

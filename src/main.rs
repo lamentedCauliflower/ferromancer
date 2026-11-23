@@ -42,7 +42,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         memory_dir.clone(),
     )?;
     // Before a Run can start or a Chat Run be served: the Runs an earlier backend left are interrupted, their units stopped and Claims released.
-    let mut interrupted = supervisor.recover().await?;
+    let interrupted = supervisor.recover().await?;
     // Runs can also be started by hand over a socket only the backend's user can reach (the sweep is the normal way).
     // Never on the TCP listener: nginx publishes that.
     let ctl_path = std::env::var("FERRO_CTL").unwrap_or_else(|_| "/run/ferromancer/ctl.sock".into());
@@ -52,11 +52,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // Retention (ticket 36) runs hourly; this runs it now.
     let retention = Router::new().route("/retention", post(move |State(db): State<sqlx::PgPool>| async move { runs::expire(&db, days).await.map(Json).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())) })).with_state(pool.clone());
     // A full pass on request (ticket 114), for the checks, which would otherwise sleep through sweeps: answered once a pass that started
-    // after the request is over, 204 or 500 (a pass already in flight when it arrives does not count, and no two ever overlap).
-    let (pass_tx, mut pass_rx) = tokio::sync::mpsc::channel(1);
+    // after the request is over (a pass already in flight when it arrives does not count, and no two ever overlap). 204 when it went through,
+    // 500 with what failed when any of it did: a 204 for a pass whose sweep failed let a check's `sweeps(3)` pass without testing anything (ticket 131).
+    let (pass_tx, mut pass_rx) = tokio::sync::mpsc::channel::<tokio::sync::oneshot::Sender<Result<Vec<String>, Failed>>>(1);
     let passes = Router::new().route("/pass", post(move || { let tx = pass_tx.clone(); async move {
         let (reply, answer) = tokio::sync::oneshot::channel();
-        if tx.send(reply).await.is_err() || !matches!(answer.await, Ok(true)) { StatusCode::INTERNAL_SERVER_ERROR } else { StatusCode::NO_CONTENT }
+        if tx.send(reply).await.is_err() {
+            return (StatusCode::INTERNAL_SERVER_ERROR, "no pass loop to run it".to_string());
+        }
+        match answer.await {
+            Ok(Ok(_)) => (StatusCode::NO_CONTENT, String::new()),
+            Ok(Err(failed)) => (StatusCode::INTERNAL_SERVER_ERROR, failed.why),
+            Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "the pass loop dropped the request".to_string()),
+        }
     } }));
     let ctl_app = Router::new().route("/runs", post(start_run)).with_state((supervisor.clone(), cfg.clone())).merge(retention).merge(passes);
     tokio::spawn(async move { axum::serve(ctl, ctl_app).await });
@@ -90,22 +98,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let hooks = hooks::router(std::env::var("FERRO_WEBHOOK_SECRET_FILE").unwrap_or_else(|_| "/state/ferromancer-oauth/webhook-secret".into()), wake.clone(), cfg.clone());
     tokio::spawn(async move {
         let every = std::time::Duration::from_secs(std::env::var("FERRO_SWEEP_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(60));
-        let mut provisioned = false;
-        // The periodic pass (provisioning, protection of every repo, the sweep) is due at `due`; a wake-up only runs the sweep, and never moves `due`.
-        let mut due = tokio::time::Instant::now();
+        let mut l = Loop::new(cfg, pool, supervisor, every, interrupted);
         loop {
-            if tokio::time::Instant::now() >= due {
-                // A failed provisioning is retried in 5 s, as the next `due`, so the loop is in its select either way, where a request is answered.
-                let ok = pass(&cfg, &pool, &supervisor, &mut provisioned, &mut interrupted).await;
-                due = tokio::time::Instant::now() + if ok { every } else { std::time::Duration::from_secs(5) };
-            } else if let Err(e) = scheduler::sweep(&cfg, &pool, &supervisor, &auth::ferro_url(), scheduler::now()).await {
-                eprintln!("sweeping for runnable items failed: {e}");
-            }
+            // The top of a turn: the periodic pass, when one is due, and nothing else (see `Loop::turn`), which logs what failed.
+            let _ = l.turn().await;
             tokio::select! {
-                _ = tokio::time::sleep_until(due) => {},
-                _ = wake.notified() => eprintln!("sweep: woken early"),
-                // A requested pass, which never moves `due`: the periodic interval is the same however many are asked for.
-                reply = pass_rx.recv() => if let Some(reply) = reply { let _ = reply.send(pass(&cfg, &pool, &supervisor, &mut provisioned, &mut interrupted).await); },
+                _ = tokio::time::sleep_until(l.due) => {},
+                _ = wake.notified() => l.woken().await,
+                // A requested pass, answered once it is over; `Some` is what turns the arm off for good when the ctl server drops its sender,
+                // rather than spinning on `None`.
+                Some(reply) = pass_rx.recv() => { let _ = reply.send(l.pass().await); },
             }
         }
     });
@@ -133,57 +135,115 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     Ok(())
 }
 
-/// One full pass (`full_pass`) with the loop's clock and log line; whether it went through. The periodic pass and the ctl socket's
-/// request both run it here, so the two can never overlap.
-async fn pass(
-    cfg: &provision::Config,
-    db: &sqlx::PgPool,
-    supervisor: &Arc<supervisor::Supervisor>,
-    provisioned: &mut bool,
-    interrupted: &mut Vec<(i64, String, String, i64)>,
-) -> bool {
-    match full_pass(cfg, db, supervisor, provisioned, interrupted, scheduler::now()).await {
-        Ok(_) => true,
-        Err(e) => {
-            eprintln!("provisioning failed, retrying: {e}");
-            false
+/// What a failed pass failed at, and whether it was the provisioning: the loop retries that in 5 s, while protection's or the sweep's failure
+/// waits for the interval, as it always did. `/pass` answers `why` with a 500 (ticket 131).
+#[derive(Debug)]
+pub struct Failed {
+    provisioning: bool,
+    why: String,
+}
+
+/// The main loop's turns, one at a time, and why each is what it is (ticket 131). They live here, not in `main`, so that a test can drive them
+/// without a timer (`src/testgitea.rs`): a pass starts only at the top of a turn, a wake-up only ever sweeps, and a request runs a pass.
+struct Loop {
+    cfg: Arc<provision::Config>,
+    db: sqlx::PgPool,
+    supervisor: Arc<supervisor::Supervisor>,
+    /// The periodic interval (`FERRO_SWEEP_SECS`).
+    every: std::time::Duration,
+    /// When the next periodic pass is due. Only `turn` moves it: a wake-up and a requested pass leave the interval alone.
+    due: tokio::time::Instant,
+    provisioned: bool,
+    /// Whether a full pass has gone through. Before the first one nothing sweeps, wake-up or not: the Runs an earlier backend left are still
+    /// interrupted and uncommented (`announce_interrupted`), and a sweep would start their items again ahead of their comments.
+    passed: bool,
+    interrupted: Vec<(i64, String, String, i64)>,
+}
+
+impl Loop {
+    fn new(cfg: Arc<provision::Config>, db: sqlx::PgPool, supervisor: Arc<supervisor::Supervisor>, every: std::time::Duration, interrupted: Vec<(i64, String, String, i64)>) -> Self {
+        Loop { cfg, db, supervisor, every, due: tokio::time::Instant::now(), provisioned: false, passed: false, interrupted }
+    }
+
+    /// The pass: provisioning, protection of every repo, the sweep, on the real clock. The periodic turn and a ctl request both run it, and only
+    /// ever one at a time, so two passes cannot overlap; a request never moves `due`, so the periodic interval is the same however many it serves.
+    /// A failure is logged here, as the loop always did, and also returned: `/pass` answers 500 with it, while the loop goes on (ticket 131).
+    /// `Ok` leaves `passed` set for good, so a wake-up sweeps from then on.
+    async fn pass(&mut self) -> Result<Vec<String>, Failed> {
+        let outcome = full_pass(&self.cfg, &self.db, &self.supervisor, &mut self.provisioned, &mut self.interrupted, 0).await;
+        if let Err(failed) = &outcome {
+            eprintln!("{}", failed.why);
+        }
+        self.passed |= outcome.is_ok();
+        outcome
+    }
+
+    /// The top of a turn: a pass when one is due, and nothing at all otherwise. This is the only place a pass starts and the only place `due`
+    /// moves, so no two passes overlap, and neither a wake-up's turn nor a requested pass costs a second pass on the way round.
+    async fn turn(&mut self) -> Option<Result<Vec<String>, Failed>> {
+        if tokio::time::Instant::now() < self.due {
+            return None;
+        }
+        let outcome = self.pass().await;
+        // A failed provisioning is retried in 5 s, as the next `due`, so the loop is back in its select either way, where a request is answered;
+        // protection's or the sweep's failure waits for the interval, as it always did.
+        self.due = tokio::time::Instant::now() + match &outcome {
+            Err(failed) if failed.provisioning => std::time::Duration::from_secs(5),
+            _ => self.every,
+        };
+        Some(outcome)
+    }
+
+    /// A wake-up: the sweep, and nothing else, so a delivery never provisions or protects. It runs nothing before a pass has gone through.
+    async fn woken(&mut self) {
+        if !self.passed {
+            eprintln!("sweep: woken early before a pass has gone through: nothing swept");
+            return;
+        }
+        eprintln!("sweep: woken early");
+        if let Err(e) = scheduler::sweep(&self.cfg, &self.db, &self.supervisor, &auth::ferro_url(), 0).await {
+            eprintln!("sweeping for runnable items failed: {e}");
         }
     }
 }
 
 /// The main loop's full pass, in its order and written once, so the tests (`src/testgitea.rs`) drive what the loop drives:
 /// provisioning, the comments on the Runs a stop interrupted, the protection of every repo, then the sweep.
-/// Only the shared setup failing (Gitea down, the teams) is an error, which the loop retries in 5 s; the rest, the Config Mirror's
-/// regeneration included, are logged, as they always were. `provisioned` makes
-/// every pass after the first retry just the unhealthy Agents; `interrupted` is emptied as its comments go out.
-/// Returns the repos the sweep could not read (the tests assert on them; `main` has no use for them). `now` is the sweep's clock, in seconds since the
-/// epoch: `main` passes the real one (`scheduler::now`) and a test a skewed one (ticket 130).
+/// The shared setup failing (Gitea down, the teams) is the one failure that stops the pass, and the loop retries it in 5 s; a failing Agent
+/// is recorded as unhealthy instead. The rest, the Config Mirror's regeneration included, is logged, and the sweep runs whatever happened.
+/// `provisioned` makes every pass after the first retry just the unhealthy Agents; `interrupted` is emptied as its comments go out.
+/// Returns the repos the sweep could not read (the tests assert on them; `main` has no use for them). `skew` is how far ahead of the real clock the
+/// sweep reads it, in seconds: 0 in production, and a test's `SETTLE` to pass a review's quiet period without waiting for it (tickets 130, 131).
+/// A protection or sweep failure is reported, not just logged: a requested pass answers 500 for it (ticket 131).
 pub async fn full_pass(
     cfg: &provision::Config,
     db: &sqlx::PgPool,
     supervisor: &Arc<supervisor::Supervisor>,
     provisioned: &mut bool,
     interrupted: &mut Vec<(i64, String, String, i64)>,
-    now: i64,
-) -> Result<Vec<String>, Box<dyn std::error::Error + Send + Sync>> {
+    skew: i64,
+) -> Result<Vec<String>, Failed> {
     // Only the shared setup (Gitea down, teams) fails here; a failing Agent is recorded as unhealthy instead,
     // and each sweep retries just the unhealthy ones, which is how they recover without a restart.
-    provision::run(cfg, db, *provisioned).await?;
+    provision::run(cfg, db, *provisioned).await.map_err(|e| Failed { provisioning: true, why: format!("provisioning failed, retrying: {e}") })?;
     *provisioned = true;
-    // Once, with Gitea up and the Agents' tokens in place, before the first sweep starts the items again.
+    // Once, with Gitea up and the Agents' tokens in place, before the first sweep starts the items again. Its failure stays a log line: the Runs were
+    // taken off the table above (`std::mem::take`), so a later pass has nothing left to comment on.
     if let Err(e) = scheduler::announce_interrupted(cfg, db, &auth::ferro_url(), std::mem::take(interrupted)).await {
         eprintln!("commenting on interrupted runs failed: {e}");
     }
+    let mut failed = vec![];
     if let Err(e) = provision::protect(cfg).await {
-        eprintln!("protecting repositories failed: {e}");
+        failed.push(format!("protecting repositories failed: {e}"));
     }
-    Ok(match scheduler::sweep(cfg, db, supervisor, &auth::ferro_url(), now).await {
+    let skipped = match scheduler::sweep(cfg, db, supervisor, &auth::ferro_url(), skew).await {
         Ok(skipped) => skipped,
         Err(e) => {
-            eprintln!("sweeping for runnable items failed: {e}");
+            failed.push(format!("sweeping for runnable items failed: {e}"));
             vec![]
         }
-    })
+    };
+    if failed.is_empty() { Ok(skipped) } else { Err(Failed { provisioning: false, why: failed.join("; ") }) }
 }
 
 #[derive(serde::Deserialize)]

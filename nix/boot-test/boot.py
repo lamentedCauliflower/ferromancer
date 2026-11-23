@@ -97,6 +97,18 @@ ferro.succeed("curl -sf -u op:hunter2hunter2 http://127.0.0.1/gitea/api/v1/orgs/
 
 unhealthy_ghoul()
 
+# A requested pass that fails is answered 500 with what failed, not 204 (ticket 131): with the Operator's token gone, provisioning cannot run, so
+# `sweeps()` fails the check instead of passing for a pass whose provisioning never happened. The token comes back from bootstrap, as after a lost one.
+admin = "/state/ferromancer-oauth/admin-token"
+ferro.succeed(f"rm {admin}")
+ferro.systemctl("restart ferromancer")
+ferro.wait_for_open_port(8080)  # the ctl socket is bound before it, so a connect is not what fails below
+# One request, its body then its status: 500, and the body says what failed.
+asked = ferro.succeed("sudo -u ferromancer curl -s -w '%{http_code}' --unix-socket /run/ferromancer/ctl.sock -X POST http://x/pass")
+assert asked.endswith("500") and "provisioning failed, retrying:" in asked, asked
+ferro.systemctl("restart ferromancer-bootstrap")
+sweeps(1)  # the token is back: a requested pass goes through again
+
 # A new repo gets main protected within a sweep; an implementer can neither push to main nor merge, even approved.
 prot = "/repos/ferro/r1/branch_protections/main"
 ferro.wait_until_succeeds(op + prot)
