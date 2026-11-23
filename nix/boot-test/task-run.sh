@@ -55,7 +55,6 @@ if [ "$(git config user.name)" = rev ] || [ "$(git config user.name)" = rev2 ]; 
   exit 0
 fi
 # The implement skill's command block that $3 has in it, as it stands in its SKILL.md.
-case "$repo" in ferro/queue*) exit 0;; esac  # the `caps` check's repos: the Run only has to exist, and to be held while /run/hold does
 if [ "$repo" = ferro/rw ] || [ "$repo" = ferro/rw2 ]; then  # a Rework: the detached head gets the fix, pushed to the pull request's branch, and the skill's own commands ask the reviewer again (rw2: the first Rework's fix1.txt, then fix2.txt)
   f=fixed.txt; [ "$repo" != ferro/rw2 ] || { f=fix1.txt; [ ! -e fix1.txt ] || f=fix2.txt; }
   echo fixed > $f && git add $f && git commit -qm fix && git push -q origin HEAD:feat \

@@ -101,8 +101,6 @@ let
   # these, found by walking the derivations of a `devenv shell` and a `devenv test` of the sample) must already be in the guest's store.
   devenvInputs = lib.concatMap (p: if p ? outputs then map (o: p.${o}) p.outputs else [ p ]) (with pkgs; [ stdenv stdenvNoCC hello pkg-config bashInteractive bashNonInteractive glibcLocalesUtf8 perl jq coreutils process-compose libressl bash curl ])
     ++ [ pkgs.path pkgs.devenv.src ];
-  # The `flow` check's fake Pi script: every Run plays the same one, which does what its Agent (git's user.name) would at this point.
-  flowScript = pkgs.writeText "fake-pi-flow.json" (builtins.toJSON [ [ { bash = "${py} ${./boot-test/flow-pi.py} ${./skills/to-spec/SKILL.md} ${./skills/to-tickets/SKILL.md} ${./skills/implement/SKILL.md} ${./skills/code-review/SKILL.md}"; } ] ]);
   # The `containers` check's fake Pi script: every Run builds an image and brings a compose stack up (./boot-test/containers-pi.sh), waits while /run/hold exists, and answers once more.
   containersScript = pkgs.writeText "fake-pi-containers.json" (builtins.toJSON [ [
     { bash = "sh ${./boot-test/containers-pi.sh} ${pkgs.pkgsStatic.busybox}"; }
@@ -219,11 +217,6 @@ in
     '';
     extra.systemd.services.ferromancer.environment.FERRO_SWEEP_SECS = lib.mkForce "600";
   };
-  # The concurrency caps (ticket 33): five Runnable items with a global cap of two never run more than two at once and start oldest first; an Agent with a cap of one never has two Runs.
-  # `solo` is chatable, for ticket 98: an idle Chat Run must yield its only slot to a Task Run.
-  caps = mk "caps" {
-    extra.ferromancer.agents.solo = { role = "implementer"; description = "may have one Run at a time"; model = "anthropic/m"; reportsTo = "boss"; maxConcurrentRuns = 1; chat.enable = true; };
-  };
   # Web auth, sessions and the Operator's UI APIs: the Run list and detail, live SSE, the cost cap and the Agent page.
   web = mk "web" { };
   # Conversations, streaming and the idle timeout.
@@ -271,6 +264,4 @@ in
   };
   # Recovery after the backend stops under live Runs (restart, SIGKILL): interrupted Runs, their units and Claims, the comment, Chat Runs, and `ferro-run start` never reusing a pool user under a live unit.
   recovery = mk "recovery" { };
-  # The whole delivery flow, from a Ferro with one Agent per Role: PRD, blocked tickets, pull requests, reviews, merges, back to the planner.
-  flow = mk "flow" { only = [ "boss" "plan" "dev" "rev" ]; pi = flowScript; };
 }

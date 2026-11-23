@@ -920,6 +920,156 @@ mod tests {
         assert_eq!(ferro.count(&reworks).await, 4);
     }
 
+    /// The `caps` check's first two scenarios (ticket 33), on the harness: the global cap is the pool's, and the sweep starts the oldest Runnable items until it
+    /// is full; an Agent's own cap holds its later items back with a Workspace free, and does not hold another Agent's back. The peak is read back from the `runs`
+    /// table's own intervals, which record when each Run started and ended: a peak above the cap there would be a real breach. Every sleep for "about a sweep" is
+    /// one call of the pass instead.
+    #[tokio::test]
+    async fn the_global_and_an_agents_own_concurrency_cap_hold() {
+        let started = std::time::Instant::now();
+        let mut ferro = Ferro::start(solo_agents(), held_script()).await;
+        // Global cap: five Runnable items, two Workspaces. Held Runs fill the pool; for several passes no third starts and the first two are the two oldest.
+        std::fs::write(ferro.dir.join("hold"), "").unwrap();
+        queue(&ferro, "queue1", &["dev"; 5]).await;
+        ferro.pass().await;
+        ferro.wait(LIVE, 2, 20).await;
+        for _ in 0..4 {
+            ferro.pass().await;
+            assert_eq!(ferro.count(LIVE).await, 2, "{}", order(&ferro, "queue1").await);
+        }
+        assert_eq!(order(&ferro, "queue1").await, "dev1,dev2");
+        assert_eq!(ferro.count("select count(*) from claims").await, 2, "none for the three that wait");
+        std::fs::remove_file(ferro.dir.join("hold")).unwrap();
+        passes_until(&mut ferro, "select count(*) from runs where repo = 'ferro/queue1' and ended_at is not null", 5, 60).await;
+        assert_eq!(order(&ferro, "queue1").await, "dev1,dev2,dev3,dev4,dev5", "oldest first, however the Runs overlapped");
+        assert_eq!(peak(&ferro, None).await, 2, "the cap was reached, never passed");
+        ferro.wait("select count(*) from claims", 0, 20).await;
+        for n in 1..=5 {
+            close_issue(&ferro, "queue1", n).await;
+        }
+
+        // An Agent's own cap: solo (cap 1) has two Runnable items and a free Workspace, and runs one at a time. Another Agent's item is not held back behind
+        // them, though it is the newest: it takes the free Workspace at once, ahead of solo's second item, which is older but capped.
+        std::fs::write(ferro.dir.join("hold"), "").unwrap();
+        queue(&ferro, "queue2", &["solo", "solo"]).await;
+        ferro.pass().await;
+        ferro.wait(LIVE, 1, 20).await;
+        for _ in 0..3 {
+            ferro.pass().await;
+            assert_eq!(ferro.count(LIVE).await, 1, "a Workspace is free, and the second item still waits");
+            assert_eq!(order(&ferro, "queue2").await, "solo1");
+        }
+        issue_assigned(&ferro, "queue2", "item 3", &["dev"]).await;
+        ferro.pass().await;
+        ferro.wait(LIVE, 2, 20).await;
+        assert_eq!(order(&ferro, "queue2").await, "solo1,dev3");
+        for _ in 0..2 {
+            ferro.pass().await;
+            assert_eq!(order(&ferro, "queue2").await, "solo1,dev3", "solo's second item waits for its first, and the pool is full besides");
+        }
+        std::fs::remove_file(ferro.dir.join("hold")).unwrap();
+        passes_until(&mut ferro, "select count(*) from runs where repo = 'ferro/queue2' and ended_at is not null", 3, 60).await;
+        assert_eq!(order(&ferro, "queue2").await, "solo1,dev3,solo2");
+        assert_eq!(peak(&ferro, Some("solo")).await, 1, "solo's cap");
+        assert_eq!(peak(&ferro, None).await, 2, "the pool's");
+        ferro.wait("select count(*) from claims", 0, 20).await;
+        eprintln!("the caps took {:?}", started.elapsed());
+    }
+
+    /// The `caps` check's third section (ticket 98), on the harness: an idle Chat Run holds its Agent's own cap. `solo` (cap 1, chatable) answers a message and
+    /// sits idle; an issue assigned to it is Runnable, and the evaluator drops it for solo's cap with nothing to show for it. The sweep ends solo's idle Chat Run
+    /// early, as it would for a full pool, and the Task Run takes the Workspace long before the 30 s idle timeout. A message to another of solo's Conversations,
+    /// while it is at that cap, is refused for the cap alone (a Workspace is free, so not the pool), which the UI shows as it reads the response body: the test
+    /// calls the `conversations` router in-process, as the UI's own request reaches it, with no listener.
+    #[tokio::test]
+    async fn an_idle_chat_run_yields_its_agents_cap_to_a_task_run() {
+        let started = std::time::Instant::now();
+        let mut ferro = Ferro::start(solo_agents(), held_script()).await;
+        // Holds the Task Run's Pi, so that it stays the live Run once the Chat Run's Workspace goes back.
+        std::fs::write(ferro.dir.join("hold"), "").unwrap();
+        let cid = conversation(&ferro, "solo").await;
+        let (status, body) = chat(&ferro, Method::POST, &format!("/api/conversations/{cid}/messages"), Some(json!({ "text": "$ echo idle" }))).await;
+        assert_eq!(status, 202, "{body}");
+        let run: i64 = serde_json::from_str::<Value>(&body).unwrap()["run"].as_i64().expect("the Chat Run's id");
+        assert_eq!(ferro.count(LIVE).await, 1, "the Chat Run is the live one");
+        let other = conversation(&ferro, "solo").await;
+        let (status, body) = chat(&ferro, Method::POST, &format!("/api/conversations/{other}/messages"), Some(json!({ "text": "hello" }))).await;
+        assert_eq!((status, body.as_str()), (429, "solo is at its limit of 1 Runs"), "refused for the cap alone: a Workspace is free");
+        // Pi has answered the message and waits for the next: idle, so a sweep may end it.
+        settled(&ferro, run, 1).await;
+        queue(&ferro, "queue3", &["solo"]).await;
+        passes_until(&mut ferro, &format!("select count(*) from runs where id = {run} and state = 'succeeded'"), 1, 60).await;
+        assert_eq!(ferro.count(&format!("select count(*) from runs where id = {run} and ended_at - started_at < interval '30 seconds'")).await, 1, "given up for the waiting item, well before its idle timeout");
+        assert_eq!(ferro.count(&format!("select count(*) from runs where id = {run} and state = 'succeeded' and exit_reason = 'settled'")).await, 1);
+        passes_until(&mut ferro, "select count(*) from runs where repo = 'ferro/queue3'", 1, 60).await;
+        assert_eq!(order(&ferro, "queue3").await, "solo1");
+        std::fs::remove_file(ferro.dir.join("hold")).unwrap();
+        ferro.wait("select count(*) from runs where repo = 'ferro/queue3' and ended_at is not null", 1, 30).await;
+        assert_eq!(peak(&ferro, Some("solo")).await, 1, "the chat and the task never held the cap together");
+        close_issue(&ferro, "queue3", 1).await;
+        ferro.wait("select count(*) from claims", 0, 20).await;
+        eprintln!("the idle Chat Run's cap took {:?}", started.elapsed());
+    }
+
+    /// The `flow` check on the harness (ticket 125): the whole delivery flow with four Agents, one per Role (boss owner, plan planner, dev implementer, rev reviewer),
+    /// each Run playing `nix/boot-test/flow-pi.py`, the to-spec, to-tickets, implement and code-review skills' own commands. The Operator files an idea assigned to the
+    /// owner; from there the Agents drive it through Gitea alone: idea #1 -> PRD #2 (plan) -> ticket #3, ticket #4 blocked by it, the PRD blocked by both (plan,
+    /// assigning dev last) -> pull #5 closes #3 (dev), rev approves and merges -> #4 unblocked -> pull #6 closes #4 (dev), rev merges -> the PRD Runnable again (plan
+    /// closes it). Seven Runs, and nothing twice.
+    #[tokio::test]
+    async fn the_whole_delivery_flow_runs_through_gitea() {
+        let started = std::time::Instant::now();
+        let mut ferro = Ferro::start(flow_agents(), flow_script()).await;
+        let agents: Vec<String> = sqlx::query_scalar("select agent from agents_state order by agent").fetch_all(&ferro.db).await.unwrap();
+        assert_eq!(agents, ["boss", "dev", "plan", "rev"], "one Agent per Role, provisioned");
+        // An owner creates the repo (only owners may create repos in the org), and the next pass protects it.
+        as_agent(&ferro, "boss", Method::POST, "/orgs/ferro/repos", Some(json!({ "name": "app", "auto_init": true, "default_branch": "main" }))).await;
+        ferro.pass().await;
+        let rule = ferro.api(Method::GET, "/repos/ferro/app/branch_protections/main", None).await;
+        assert_eq!(rule["required_approvals"], 1, "protected: {rule}");
+        // The idea, as the Operator filed it, assigned to the owner.
+        ferro.api(Method::POST, "/repos/ferro/app/issues", Some(json!({ "title": "idea", "assignees": ["boss"] }))).await;
+        // A Run row says succeeded before its progress mark is recorded and its Claim released, so wait for both.
+        passes_until(&mut ferro, "select count(*) from runs where state = 'succeeded'", 7, 600).await;
+        ferro.wait("select count(*) from claims", 0, 60).await;
+        for _ in 0..3 {
+            ferro.pass().await; // three sweeps go by: a duplicate Run would have started by now
+        }
+        assert_eq!(ferro.count("select count(*) from runs").await, 7);
+        assert_eq!(ferro.count("select count(*) from claims").await, 0);
+        let runs: Vec<String> = sqlx::query_scalar("select agent || ':' || trigger || ':' || issue from runs order by started_at, id").fetch_all(&ferro.db).await.unwrap();
+        assert_eq!(runs, ["boss:issue:1", "plan:issue:2", "dev:issue:3", "rev:review:5", "dev:issue:4", "rev:review:6", "plan:issue:2"]);
+
+        // Everything landed in Gitea.
+        for n in 1..=4 {
+            let item = ferro.api(Method::GET, &format!("/repos/ferro/app/issues/{n}"), None).await;
+            assert_eq!(item["state"], "closed", "issue {n}: {item}");
+        }
+        let pull5 = ferro.api(Method::GET, "/repos/ferro/app/pulls/5", None).await;
+        let pull6 = ferro.api(Method::GET, "/repos/ferro/app/pulls/6", None).await;
+        for pull in [&pull5, &pull6] {
+            assert_eq!(pull["merged"], true, "{pull}");
+        }
+        // The Runs against Gitea's own times, in SQL: the database's clock is not the question, the rows' start is.
+        let at = |v: &Value, key: &str| format!("'{}'::timestamptz", v[key].as_str().unwrap_or_default());
+        let ticket3 = ferro.api(Method::GET, "/repos/ferro/app/issues/3", None).await;
+        let ticket4 = ferro.api(Method::GET, "/repos/ferro/app/issues/4", None).await;
+        // The second ticket's Run started only after the first pull request merged, the planner's second PRD Run only after both tickets closed.
+        assert_eq!(ferro.count(&format!("select count(*) from runs where agent = 'dev' and issue = 4 and started_at > {}", at(&pull5, "merged_at"))).await, 1, "the second ticket's Run started only after the first pull request merged");
+        assert_eq!(ferro.count(&format!("select count(*) from runs where agent = 'plan' and issue = 2 and started_at > greatest({}, {})", at(&ticket3, "closed_at"), at(&ticket4, "closed_at"))).await, 1, "the planner's second PRD Run started only after both tickets closed");
+        // The first PRD Run came before the tickets existed, so the PRD was blocked only afterwards, and then waited: ticket 3 was created while that Run was live
+        // (its start taken to the whole second, which is all Gitea's stamps have).
+        assert_eq!(ferro.count(&format!("select count(*) from runs where agent = 'plan' and issue = 2 and date_trunc('second', started_at) <= {0} and ended_at >= {0}", at(&ticket3, "created_at"))).await, 1);
+        // What the Agents did, as the fake Pi printed it (each Run's one bash step, its first tool result).
+        assert_eq!(said_by_run(&ferro, "plan", 2).await, "planned=#3,#4");
+        assert_eq!(said_by_run(&ferro, "dev", 3).await, "ticket=#3 pull=#5");
+        assert_eq!(said_by_run(&ferro, "dev", 4).await, "ticket=#4 pull=#6");
+        assert_eq!(said_by_run(&ferro, "boss", 1).await, "prd=#2", "to-spec's own commands: a repository created, then the PRD filed assigned to the planner alone");
+        assert_eq!(said_by_run(&ferro, "rev", 5).await, "pull=#5 merged");
+        assert_eq!(said_by_run(&ferro, "rev", 6).await, "pull=#6 merged");
+        eprintln!("the delivery flow took {:?}", started.elapsed());
+    }
+
     /// The Agents these two use: `dev` alone, which is enough for one assigned issue.
     fn dev() -> Value {
         json!({ "dev": { "role": "implementer", "description": "builds", "model": "anthropic/m", "runTimeout": 60 } })
@@ -943,6 +1093,32 @@ mod tests {
             "rev": { "role": "reviewer", "description": "reviews", "model": "other/m", "runTimeout": 60 },
             "rev2": { "role": "reviewer", "description": "reviews before rev", "model": "other/m", "runTimeout": 60 },
         })
+    }
+
+    /// The Agents the caps scenarios use: `dev` for the pool's items, and `solo`, which may have one Run at a time and is chatable (ticket 98).
+    fn solo_agents() -> Value {
+        json!({
+            "dev": { "role": "implementer", "description": "builds", "model": "anthropic/m", "runTimeout": 60 },
+            "solo": { "role": "implementer", "description": "may have one Run at a time", "model": "anthropic/m", "runTimeout": 60, "maxConcurrentRuns": 1, "chat": { "enable": true } },
+        })
+    }
+
+    /// The Agents the delivery flow needs, one per Role: the owner that files the PRD, the planner, the implementer, and the reviewer.
+    fn flow_agents() -> Value {
+        json!({
+            "boss": { "role": "owner", "description": "owns", "model": "anthropic/m", "runTimeout": 120 },
+            "plan": { "role": "planner", "description": "plans", "model": "anthropic/m", "runTimeout": 120 },
+            "dev": { "role": "implementer", "description": "builds", "model": "anthropic/m", "runTimeout": 120 },
+            "rev": { "role": "reviewer", "description": "reviews", "model": "other/m", "runTimeout": 120 },
+        })
+    }
+
+    /// The delivery flow's fake Pi script (ticket 125; `nix/boot-test.nix`'s `flowScript` before it): every Run plays `flow-pi.py`, which does what its Agent
+    /// (git's user.name) would at this point, with the four skills whose command blocks it runs. Python, git, curl and `gt` are on the tests' path (devenv's
+    /// `packages` and the `cargo-test` check's inputs), as the VM checks had them.
+    fn flow_script() -> Value {
+        let files = ["nix/boot-test/flow-pi.py", "nix/skills/to-spec/SKILL.md", "nix/skills/to-tickets/SKILL.md", "nix/skills/implement/SKILL.md", "nix/skills/code-review/SKILL.md"];
+        json!([[{ "bash": format!("python3 {}", files.iter().map(|f| repo_file(f)).collect::<Vec<_>>().join(" ")) }]])
     }
 
     /// The fake Pi waits while the test's `hold` file exists, as the VM checks wait on `/run/hold`: this is how a Run is held live while passes go by.
@@ -1151,6 +1327,74 @@ mod tests {
     async fn past_the_mark(ferro: &Ferro) {
         let sql = "select count(*) from progress_marks where repo = 'ferro/quiet' and issue = 1 and edited <> '' and edited::timestamptz + interval '1 second' <= now()";
         ferro.wait(sql, 1, 5).await;
+    }
+
+    /// The Runs of `agent` on issue or pull request `number` of the flow's repo, the first one's Task Run step as it printed it: the bash step's text, trimmed.
+    async fn said_by_run(ferro: &Ferro, agent: &str, number: i64) -> String {
+        let id: i64 = sqlx::query_scalar(&format!("select id from runs where agent = '{agent}' and issue = {number} order by started_at limit 1")).fetch_one(&ferro.db).await.unwrap();
+        tool_out(ferro, id).first().map(|o| o.trim().to_string()).unwrap_or_default()
+    }
+
+    /// The Runs live now (their rows have no end yet): what a cap is read back from.
+    const LIVE: &str = "select count(*) from runs where ended_at is null";
+
+    /// The most Runs alive at the moment one of them started, from the rows' own intervals (`agent`: only that Agent's, all of them when `None`): a peak
+    /// above the cap would be a real breach.
+    async fn peak(ferro: &Ferro, agent: Option<&str>) -> i64 {
+        let agent = agent.unwrap_or("%");
+        ferro.count(&format!(
+            "select max(n) from (select (select count(*) from runs s where s.agent like '{agent}' and s.started_at <= r.started_at and (s.ended_at is null or s.ended_at > r.started_at)) n from runs r where r.agent like '{agent}') t"
+        )).await
+    }
+
+    /// The Runs of `repo` as `agent||issue`, oldest first: the order they started in.
+    async fn order(ferro: &Ferro, repo: &str) -> String {
+        sqlx::query_scalar::<_, Option<String>>(&format!("select string_agg(agent || issue, ',' order by id) from runs where repo = 'ferro/{repo}'"))
+            .fetch_one(&ferro.db).await.unwrap().unwrap_or_default()
+    }
+
+    /// A repo with one issue per entry (created in order), all assigned at once, so that one pass sees them all Runnable.
+    async fn queue(ferro: &Ferro, repo: &str, agents: &[&str]) {
+        ferro.api(Method::POST, "/orgs/ferro/repos", Some(json!({ "name": repo, "auto_init": true, "default_branch": "main" }))).await;
+        for (n, agent) in agents.iter().enumerate() {
+            let number = issue(ferro, repo, &format!("item {}", n + 1)).await;
+            assign(ferro, repo, number, &[agent]).await;
+        }
+    }
+
+    /// The Operator's own chat requests, through the `conversations` router in-process (`tower::ServiceExt::oneshot`, no TCP listener): what the UI's requests
+    /// reach, CSRF layer and all in `main` but not here. The status and the body as the UI would read it.
+    async fn chat(ferro: &Ferro, method: Method, path: &str, body: Option<Value>) -> (u16, String) {
+        use tower::ServiceExt;
+        let router = crate::conversations::router(ferro.db.clone(), ferro.cfg.clone(), ferro.supervisor.clone(), ferro.gitea.root.clone(), ferro.dir.join("conversations"));
+        let mut request = axum::http::Request::builder().method(method.as_str()).uri(path);
+        if body.is_some() {
+            request = request.header("content-type", "application/json");
+        }
+        let body = body.map_or_else(axum::body::Body::empty, |b| axum::body::Body::from(b.to_string()));
+        let response = router.oneshot(request.body(body).unwrap()).await.expect("the router answers");
+        let status = response.status().as_u16();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// A new Conversation for `agent`, as the UI makes one; its id.
+    async fn conversation(ferro: &Ferro, agent: &str) -> i64 {
+        let (status, body) = chat(ferro, Method::POST, "/api/conversations", Some(json!({ "agent": agent }))).await;
+        assert_eq!(status, 201, "{body}");
+        serde_json::from_str::<Value>(&body).unwrap()["id"].as_i64().expect("a Conversation id")
+    }
+
+    /// Waits until the Chat Run `id`'s fake Pi has settled `want` messages: it says `agent_settled` in the Run's own session file once it waits for the next.
+    async fn settled(ferro: &Ferro, id: i64, want: usize) {
+        let file = ferro.dir.join(format!("runs/{id}.jsonl"));
+        for _ in 0..600 {
+            if std::fs::read_to_string(&file).unwrap_or_default().matches("agent_settled").count() >= want {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("the Chat Run {id} never settled {want} message(s): {}", std::fs::read_to_string(&file).unwrap_or_default());
     }
 
     /// `ferro`'s `ferro/r2` issue 1 assigned to `dev`, the test's `hold` file, and one full pass: its Run id, once the fake Pi holds it.

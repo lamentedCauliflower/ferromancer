@@ -14,13 +14,17 @@ start)
   shift 3 # id, the pool user, the Agent
   [ "$1" = chat ] && shift 2
   [ "$1" = -- ] && shift
+  home=$dir/run-$id
   if [ "$1" = /run/current-system/sw/bin/sh ]; then
     shift
     set -- sh "$@"
   fi
-  home=$dir/run-$id
+  # `ferro-run` binds the Conversation's directory at /conversation in a Chat Run (`supervisor::SESSION`); here it is under the Run's own home.
+  args=()
+  for a in "$@"; do args+=("${a//\/conversation\//$home/conversation/}"); done
+  set -- "${args[@]}"
   rm -rf "$home"
-  mkdir -p "$home/tmp"
+  mkdir -p "$home/tmp" "$home/conversation"
   set -m
   (cd "$home" && HOME=$home TMPDIR=$home/tmp exec "$@") &
   echo $! > "$dir/pid-$id"

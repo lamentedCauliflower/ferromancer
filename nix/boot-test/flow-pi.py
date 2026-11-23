@@ -1,16 +1,18 @@
-# What every Run of the `flow` check does (nix/boot-test.nix plays this one script for every Agent): act through Gitea's API
-# as the Agent running it (git's user.name), choosing by the state of Gitea, since a script cannot tell which item it was started on.
+# What every Run of the delivery flow does (`src/testgitea.rs`'s `the_whole_delivery_flow_runs_through_gitea` plays this one script for every Agent): act
+# through Gitea's API as the Agent running it (git's user.name), choosing by the state of Gitea, since a script cannot tell which item it was started on.
 import json, os, re, subprocess, sys, urllib.error, urllib.request  # argv[1] to argv[4]: the to-spec, to-tickets, implement and code-review skills, whose commands the owner, the planner, the implementer and the reviewer run
 
 sh = lambda *a: subprocess.check_output(a, text=True, stderr=subprocess.DEVNULL).strip()  # git push chatters on stderr
 who = sh("git", "config", "user.name")
 repo = re.sub(r".*/(ferro/.*)\.git", r"\1", sh("git", "remote", "get-url", "origin"))
 token = os.environ["GITEA_TOKEN"]
+# Gitea as this Run reaches it: `ferro-run`'s seed exports it for `gt`, and Gitea's ROOT_URL is its address too.
+root = os.environ["GITEA_CLI_HOST"]
 
 
 def call(method, path, body=None):
     """(status, JSON) of a request to this repo's API."""
-    req = urllib.request.Request(f"http://127.0.0.1:3000/api/v1/repos/{repo}{path}", json.dumps(body).encode() if body is not None else None,
+    req = urllib.request.Request(f"{root}/api/v1/repos/{repo}{path}", json.dumps(body).encode() if body is not None else None,
                                  {"Authorization": f"token {token}", "Content-Type": "application/json"}, method=method)
     try:
         with urllib.request.urlopen(req) as r:
@@ -48,9 +50,9 @@ if who == "boss":  # the idea, as the Operator filed it: do what the to-spec ski
     prd = json.loads(spec("gt issue create", NAME=repo.split("/")[1], TITLE="PRD", PLANNER="plan"))
     assert spec("gt issue view", NAME=repo.split("/")[1], N=str(prd["number"])) == "1"  # exactly one assignee
     assert [a["login"] for a in ok("GET", f"/issues/{prd['number']}")["assignees"]] == ["plan"]
-    # The skill's own clone line, as it stands: the API's `clone_url` is under Gitea's root URL, which only git's insteadOf reaches from a Run.
+    # The skill's own clone line, as it stands: the API's `clone_url` is under Gitea's ROOT_URL, and `gt` is told that same address.
     clone = re.search(r"`(git clone \$\(gt repo view [^`]*)`", open(sys.argv[1]).read()).group(1)
-    assert sh("gt", "repo", "view", "ferro/spec-new", "--json", "clone_url", "--jq", ".clone_url") == "http://localhost/gitea/ferro/spec-new.git"
+    assert sh("gt", "repo", "view", "ferro/spec-new", "--json", "clone_url", "--jq", ".clone_url") == f"{root}/ferro/spec-new.git"
     assert subprocess.run(["bash", "-ec", clone + " ~/c"], env={**os.environ, "ORG": "ferro", "NAME": "spec-new"}, stderr=subprocess.DEVNULL).returncode == 0
     assert os.path.isdir(os.path.expanduser("~/c/.git"))
     idea = issue("idea")["number"]

@@ -15,3 +15,7 @@ tower-http = { version = "0.6", features = ["fs"] }
 sha2 = "0.10"
 hmac = "0.12"
 base64 = "0.22"
+
+[dev-dependencies]
+# The tests call the `conversations` router in-process, as the UI reaches it, with no listener (ticket 125).
+tower = { version = "0.5", features = ["util"] }
