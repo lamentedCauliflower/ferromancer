@@ -2,23 +2,46 @@ use ferromancer::pi::{Client, Record};
 use std::{io::Write, time::Duration};
 use tokio::time::timeout;
 
-/// Spawns the fake Pi with `script`, returning the client.
-fn fake(name: &str, script: &str) -> Client {
-    let path = std::env::temp_dir().join(format!("fake-pi-{}-{name}.json", std::process::id()));
-    std::fs::write(&path, script).unwrap();
+/// A file in the temp dir, named for this process, removed when the test ends, passed or failed: these tests used to leave
+/// seven `fake-pi-*` files in `/tmp` on every `cargo test`.
+struct Tmp(std::path::PathBuf);
+
+impl Tmp {
+    fn new(name: &str) -> Self {
+        Tmp(std::env::temp_dir().join(format!("fake-pi-{}-{name}", std::process::id())))
+    }
+}
+
+impl Drop for Tmp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+impl std::ops::Deref for Tmp {
+    type Target = std::path::Path;
+    fn deref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+/// Spawns the fake Pi with `script`, returning the client and the script's file, which lives as long as the test keeps it.
+fn fake(name: &str, script: &str) -> (Client, Tmp) {
+    let path = Tmp::new(&format!("{name}.json"));
+    std::fs::write(&*path, script).unwrap();
     let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_fake-pi"));
-    cmd.args(["--mode", "rpc", "--no-session"]).env("FAKE_PI_SCRIPT", path);
-    Client::spawn(cmd).unwrap()
+    cmd.args(["--mode", "rpc", "--no-session"]).env("FAKE_PI_SCRIPT", &*path);
+    (Client::spawn(cmd).unwrap(), path)
 }
 
 #[tokio::test]
 async fn scripted_run_and_follow_up_land_in_a_session_file() {
-    let mut pi = fake("run", r#"[
+    let (mut pi, _script) = fake("run", r#"[
         [{"bash":"sleep 0.2; echo hello"}, {"bash":"echo oops >&2; exit 3"}, {"say":"done"}],
         [{"bash":"echo again"}]
     ]"#);
-    let session = std::env::temp_dir().join(format!("fake-pi-{}-session.jsonl", std::process::id()));
-    let mut file = std::fs::File::create(&session).unwrap();
+    let session = Tmp::new("session.jsonl");
+    let mut file = std::fs::File::create(&*session).unwrap();
 
     pi.prompt("do it").await.unwrap();
     pi.follow_up("and again").await.unwrap();
@@ -29,7 +52,7 @@ async fn scripted_run_and_follow_up_land_in_a_session_file() {
     assert!(!aborted);
 
     // Read the session file back through the client's own types.
-    let records: Vec<Record> = std::fs::read_to_string(&session)
+    let records: Vec<Record> = std::fs::read_to_string(&*session)
         .unwrap()
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
@@ -52,7 +75,7 @@ async fn scripted_run_and_follow_up_land_in_a_session_file() {
 
 #[tokio::test]
 async fn abort_settles_as_aborted() {
-    let mut pi = fake("abort", r#"[[{"bash":"exec sleep 30"}]]"#);
+    let (mut pi, _script) = fake("abort", r#"[[{"bash":"exec sleep 30"}]]"#);
     pi.prompt("hang").await.unwrap();
     timeout(Duration::from_secs(20), async {
         while !matches!(pi.next().await.unwrap().1, Record::ToolExecutionStart { .. }) {}
@@ -66,7 +89,7 @@ async fn abort_settles_as_aborted() {
 
 #[tokio::test]
 async fn rejected_command_is_an_error() {
-    let mut pi = fake("reject", "[[{\"bash\":\"sleep 1\"}]]");
+    let (mut pi, _script) = fake("reject", "[[{\"bash\":\"sleep 1\"}]]");
     pi.prompt("one").await.unwrap();
     pi.prompt("two while running").await.unwrap(); // no streamingBehavior: Pi refuses
     let err = timeout(Duration::from_secs(20), pi.settled(|_| {})).await.expect("in time").unwrap_err();
@@ -75,10 +98,10 @@ async fn rejected_command_is_an_error() {
 
 #[tokio::test]
 async fn session_flag_keeps_prompts_in_the_file_and_replies_to_them() {
-    let session = std::env::temp_dir().join(format!("fake-pi-{}-chat.jsonl", std::process::id()));
-    std::fs::write(&session, "{\"earlier\":1}\n").unwrap();
+    let session = Tmp::new("chat.jsonl");
+    std::fs::write(&*session, "{\"earlier\":1}\n").unwrap();
     let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_fake-pi"));
-    cmd.args(["--mode", "rpc", "--session"]).arg(&session);
+    cmd.args(["--mode", "rpc", "--session"]).arg(&*session);
     let mut pi = Client::spawn(cmd).unwrap();
     pi.prompt("hi").await.unwrap();
     let mut lines = vec![];
@@ -88,15 +111,15 @@ async fn session_flag_keeps_prompts_in_the_file_and_replies_to_them() {
     lines.clear();
     timeout(Duration::from_secs(20), pi.settled(|l| lines.push(l.to_string()))).await.expect("settled in time").unwrap();
     assert!(lines.iter().any(|l| l.contains("ran\\n")), "the shell command ran");
-    let file = std::fs::read_to_string(&session).unwrap();
+    let file = std::fs::read_to_string(&*session).unwrap();
     assert_eq!(file.lines().count(), 3, "the earlier line, then both prompts: {file}");
 }
 
 #[tokio::test]
 async fn ask_blocks_on_a_ui_request_until_its_response_arrives() {
-    let session = std::env::temp_dir().join(format!("fake-pi-{}-ask.jsonl", std::process::id()));
+    let session = Tmp::new("ask.jsonl");
     let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_fake-pi"));
-    cmd.args(["--mode", "rpc", "--session"]).arg(&session);
+    cmd.args(["--mode", "rpc", "--session"]).arg(&*session);
     let mut pi = Client::spawn(cmd).unwrap();
     let mut seen = vec![];
     for (message, kind, answer, said) in [
@@ -129,9 +152,9 @@ async fn ask_blocks_on_a_ui_request_until_its_response_arrives() {
 
 #[tokio::test]
 async fn memory_update_is_an_editor_request_that_blocks_on_its_response() {
-    let session = std::env::temp_dir().join(format!("fake-pi-{}-memory.jsonl", std::process::id()));
+    let session = Tmp::new("memory.jsonl");
     let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_fake-pi"));
-    cmd.args(["--mode", "rpc", "--session"]).arg(&session);
+    cmd.args(["--mode", "rpc", "--session"]).arg(&*session);
     let mut pi = Client::spawn(cmd).unwrap();
     for (answer, said) in [("ok", "got: Memory saved."), ("too long", "got: too long")] {
         pi.prompt("memory likes tabs").await.unwrap();
