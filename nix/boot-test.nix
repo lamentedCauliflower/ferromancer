@@ -67,7 +67,7 @@ let
     };
     environment.systemPackages = [ pkgs.curl ];
   };
-  # The `nix` check's sample repository (a Run's copy of it is its home's `repo`): a derivation that records when it was built, a fixed-output
+  # The `nix` and `nix-devenv` checks' sample repository (a Run's copy of it is its home's `repo`): a derivation that records when it was built, a fixed-output
   # derivation fetching a URL (hashed as the outside node's page), and a devenv whose inputs are the store's, not GitHub's.
   nixSample = pkgs.linkFarm "ferro-nix-sample" {
     # The tools are imported with `storePath`, so the derivations have them as inputs (a path read from a file has no context).
@@ -242,17 +242,30 @@ in
       { bash = "while [ -e /run/hold ]; do sleep 1; done"; }
     ] ]);
   };
-  # Nix and devenv in a Run, offline: the daemon, the shared store, the substituters, reuse by a second Run, and the GC with a Run alive. Root using Nix
-  # directly (no daemon) keeps its path across a restart, on the store volume's database (ticket 103).
+  # Nix in a Run, offline (ticket 21): the daemon, the shared store and the daemon-wide substituters, a plain build and its reuse by a second Run,
+  # fixed-output builds kept off the guest's services. Root using Nix directly (no daemon) keeps its path across a restart, on the store volume's
+  # database (ticket 103). devenv and the GC beside a live Run are `nix-devenv`'s (ticket 118: most of this check's time was devenv evaluating
+  # nixpkgs, single-threaded, so the two halves build in parallel).
   nix = mk "nix" {
     net = true;
-    memoryMiB = 3072; # devenv evaluates nixpkgs
-    nixStoreMiB = 4096; # the store overlay on a disk, as in the microVM; sparse, and devenv's build fills a good part of it
+    nixStoreMiB = 4096; # the store overlay on a disk, as in the microVM; sparse, and much of it is root's build and the database it must keep
     pi = pkgs.writeText "fake-pi-nix.json" (builtins.toJSON [ [ { bash = "sh ${./boot-test/nix-pi.sh} ${nixSample}"; } ] ]);
     header = nodes: ''
       outside_ip = "${nodes.outside.networking.primaryIPAddress}"
       outside.wait_for_unit("http.service")
       fakehost.wait_for_unit("http.service")
+      nix_sample = "${nixSample}"
+    '';
+    extra.environment.systemPackages = [ pkgs.jq ];
+  };
+  # devenv in Runs, offline, and the GC beside one: `devenv shell` and `devenv test` off the store's own inputs, a GC that takes what nothing holds
+  # and spares the profile a Run's Workspace links, and a later Run that finds that profile still valid, with its registration time, without a second
+  # `devenv` evaluation. No `outside` node: devenv reaches nothing but the store.
+  nix-devenv = mk "nix-devenv" {
+    memoryMiB = 3072; # devenv evaluates nixpkgs
+    nixStoreMiB = 4096; # the store overlay on a disk, as in the microVM; sparse, and devenv's build fills a good part of it
+    pi = pkgs.writeText "fake-pi-nix.json" (builtins.toJSON [ [ { bash = "sh ${./boot-test/nix-pi.sh} ${nixSample}"; } ] ]);
+    header = _: ''
       nix_sample = "${nixSample}"
     '';
     extra = { environment.systemPackages = [ pkgs.jq ]; environment.etc."ferro-nix-inputs".text = lib.concatMapStringsSep "\n" toString devenvInputs; };

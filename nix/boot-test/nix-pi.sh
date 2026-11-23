@@ -1,8 +1,10 @@
-# What the `nix` check's fake Pi does in a Run ($1: the sample repository; /run/nix-outside: the outside node's address): it copies the sample into its
-# home, then does what /run/nix-mode says. `build`: what Nix says of itself and of this user, a build, and its registration time (the
-# check compares two Runs). `fod`: fixed-output builds, which run in the guest's own network namespace, to the outside node and to the
-# guest's loopback services. `devenv`: `devenv shell` and `devenv test` in the sample's devenv, its profile and registration time; while
-# /run/hold exists it then stays in a `devenv shell` (the check runs the GC meanwhile) and shows that its profile still works.
+# What the `nix` and `nix-devenv` checks' fake Pi does in a Run ($1: the sample repository; /run/nix-outside: the outside node's address;
+# /run/nix-profile: the profile `nix-devenv`'s first Run printed): it copies the sample into its home, then does what /run/nix-mode says.
+# `build`: what Nix says of itself and of this user, a build, and its registration time (the check compares two Runs). `fod`: fixed-output
+# builds, which run in the guest's own network namespace, to the outside node and to the guest's loopback services. `devenv`: `devenv shell`
+# and `devenv test` in the sample's devenv, its profile and registration time; while /run/hold exists it then stays in a `devenv shell` (the
+# check runs the GC meanwhile) and shows that its profile still works. `reuse`: whether that profile is still valid, and its registration time,
+# with no `devenv` command (ticket 118).
 cp -rL --no-preserve=mode "$1" "$HOME/repo" && cd "$HOME/repo" || exit 1
 reg() { nix path-info --json --json-format 1 "$1" | jq -r 'to_entries[0].value.registrationTime'; }
 case $(cat /run/nix-mode) in
@@ -41,5 +43,13 @@ devenv)
   if [ -e /run/hold ]; then
     devenv shell -- sh -c 'touch "$HOME/in-shell"; while [ -e /run/hold ]; do sleep 1; done; echo "after=$(hello)"; ls "$(readlink -f .devenv/gc/shell)" | head -1'
   fi
+  ;;
+reuse)
+  # Nix builds a path only when it is not valid: a profile that is valid in the shared store, with the registration time the first Run printed,
+  # was not rebuilt.
+  profile=$(cat /run/nix-profile)
+  nix-store --check-validity "$profile" || exit 1
+  echo "profile=$profile"
+  echo "reg=$(reg "$profile")"
   ;;
 esac

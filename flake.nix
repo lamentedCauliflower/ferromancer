@@ -94,7 +94,7 @@
         };
       };
 
-      # boot, runs, webhook, web, chat, chat-questions, containers, workspaces, nix, deprovision and recovery: the VM test, split into themed checks (nix/boot-test.nix).
+      # boot, runs, webhook, web, chat, chat-questions, containers, workspaces, nix, nix-devenv, deprovision and recovery: the VM test, split into themed checks (nix/boot-test.nix).
       # The logic checks (sweep, review, rework-cap, caps and flow) run as Rust tests against a real Gitea instead of a VM (src/testgitea.rs).
       checks.${system} = import ./nix/boot-test.nix { inherit self pkgs; } // {
         # The unit tests (ticket 111): their own check, against the package's cached dependencies, so no VM check waits for them.
