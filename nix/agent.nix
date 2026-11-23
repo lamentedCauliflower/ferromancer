@@ -5,8 +5,8 @@ let
   str = lib.types.str;
   # A source is one tagged attribute, e.g. `{ npm = { name = ...; version = ...; hash = ...; }; }`.
   tag = lib.types.attrTag;
-  # The names a `builtin` skill can take: the directories of nix/skills.
-  builtinSkills = lib.attrNames (lib.filterAttrs (_: t: t == "directory") (builtins.readDir ./skills));
+  # The names a `builtin` skill can take: the directories of nix/skills, but `ferro`, which every Agent has already.
+  builtinSkills = lib.attrNames (lib.filterAttrs (n: t: t == "directory" && n != "ferro") (builtins.readDir ./skills));
 in
 lib.types.submodule {
   options = {
@@ -52,8 +52,8 @@ lib.types.submodule {
         }; }) "A skill written in the config itself.";
       });
       default = [ ];
-      example = [ { builtin = "ferro-placeholder"; } { inline = { name = "hi"; text = "---\nname: hi\ndescription: Say hi\n---\nSay hi."; }; } ];
-      description = "Skills the Agent's Runs can load, besides its Role's default skills (owner: grill-with-docs, to-spec, domain-modeling; planner: to-tickets; implementer: implement, tdd; reviewer: code-review), which need no declaring. Each entry is exactly one of `github`, `builtin` or `inline`. GitHub skills are fetched at build time with the given hash, so a Run never needs the network to load one. Empty by default: the Role's skills are enough to start.";
+      example = [ { builtin = "code-review"; } { inline = { name = "hi"; text = "---\nname: hi\ndescription: Say hi\n---\nSay hi."; }; } ];
+      description = "Skills the Agent's Runs can load, besides `ferro`, which explains how the Ferro works and which every Agent has, and its Role's default skills (owner: grill-with-docs, to-spec, domain-modeling; planner: to-tickets; implementer: implement, tdd; reviewer: code-review), which need no declaring. Each entry is exactly one of `github`, `builtin` or `inline`. GitHub skills are fetched at build time with the given hash, so a Run never needs the network to load one. Empty by default: the Role's skills are enough to start.";
     };
     extensions = lib.mkOption {
       type = lib.types.listOf (tag {

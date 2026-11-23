@@ -36,6 +36,8 @@ let
     # Patched (ticket 95) so a child's usage is always in the tool result, where the backend counts it toward the cost cap.
     subagent.npm = { name = "@ravshansbox/pi-subagent"; version = "2.13.0"; hash = "sha256-/xzIgQCds33AuPQx37OqHDZb0HK0RNdWnseiR3KojYA="; patch = ./pi-subagent-no-background.patch; };
   } // { web-fetch = ./extensions/web-fetch; };
+  # The `ferro` skill (ticket docs/04) is in every bundle, whatever the Agent's options: its glossary is the repo's, copied whole at build time.
+  ferroSkill = { name = "ferro"; path = pkgs.runCommand "ferro-skill" { } "mkdir $out && cp ${./skills/ferro/SKILL.md} $out/SKILL.md && cp ${../GLOSSARY.md} $out/GLOSSARY.md"; };
   json = name: v: pkgs.writeText name (builtins.toJSON v);
   # Each Role's default skills (ticket 47), ahead of the Agent's own `skills`; the planner's is ticket 48, the implementer's ticket 49, the reviewer's ticket 50.
   roleSkills = { owner = [ "grill-with-docs" "to-spec" "domain-modeling" ]; planner = [ "to-tickets" ]; implementer = [ "implement" "tdd" ]; reviewer = [ "code-review" ]; };
@@ -48,7 +50,7 @@ lib.mapAttrs (name: a:
     extensions = map extension a.extensions;
     defaults = lib.attrValues (removeAttrs defaultPackages (a.defaultExtensions.exclude ++ lib.optional (!webSearch) "web-search"));
     mcp = !(builtins.elem "mcp" a.defaultExtensions.exclude);
-    skills = map skill (map (builtin: { inherit builtin; }) roleSkills.${a.role} ++ a.skills);
+    skills = [ ferroSkill ] ++ map skill (map (builtin: { inherit builtin; }) roleSkills.${a.role} ++ a.skills);
   in
   # `extensions` is for the checks, which build one on its own; `skillNames` is for the Config Mirror.
   { inherit extensions; skillNames = map (s: s.name) skills; } // pkgs.linkFarm "ferro-pi-${name}" [

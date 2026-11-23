@@ -264,12 +264,15 @@ ${failures ./nix/dev-vm-example.nix}";
             rev = agent // { role = "reviewer"; model = "local/qwen/7b"; defaultExtensions.exclude = [ "mcp" "todo" ]; };
             boss = agent // { role = "owner"; prompt = "BOSS-PROMPT"; mcpServers.files = { command = "x"; args = [ "/workspace" ]; }; };
             plan = agent // { role = "planner"; };
+            # Every Role with every exclusion option used up: the `ferro` skill still comes (ticket docs/04).
+            lean = lib.listToAttrs (map (role: lib.nameValuePair "lean-${role}" (agent // { inherit role; tools.exclude = [ "read" "bash" "edit" "write" ]; defaultExtensions.exclude = [ "mcp" "todo" "web-search" "web-fetch" "subagent" ]; })) [ "owner" "planner" "implementer" "reviewer" ]);
             bundles = { devAgent ? dev, local ? custom }:
-              let c = (hostWith { services.ferromancer = { agents = { inherit rev boss plan; dev = devAgent; }; providers.local = local; }; }).config.services.ferromancer;
+              let c = (hostWith { services.ferromancer = { agents = { inherit rev boss plan; dev = devAgent; } // lean; providers.local = local; }; }).config.services.ferromancer;
               in import ./nix/bundle.nix { inherit pkgs lib; inherit (c) agents providers; operator = c.operator.username; webSearch = true; };
             b = bundles { };
             moved = other: lib.attrNames (lib.filterAttrs (n: v: v.outPath != b.${n}.outPath) other);
           in
+          assert lib.assertMsg (lib.all (n: lib.elem "ferro" b.${n}.skillNames) (lib.attrNames b)) "every Agent's bundle holds the ferro skill, whatever its Role or exclusions";
           assert lib.assertMsg (moved (bundles { devAgent = dev // { prompt = "other"; }; }) == [ "dev" ]) "a prompt change must move only dev's bundle";
           assert lib.assertMsg (moved (bundles { devAgent = dev // { tools.exclude = [ ]; }; }) == [ "dev" ]) "an exclusion change must move only dev's bundle";
           assert lib.assertMsg (moved (bundles { local = custom // { baseUrl = "http://y/v1"; }; }) == [ "rev" ]) "a provider change must move only its Agents' bundles";
@@ -306,10 +309,15 @@ ${failures ./nix/dev-vm-example.nix}";
             ! grep -nwiE 'instance|deployment|node|bot|worker|employee|permissions?|rank|session|job|heartbeat|thread|sandbox|container|home|lock|eligible|handoff|alert|ready|unblocked|admin|user|human|config repo|settings repo|knowledge base' ${./nix/prompts}/*.md
             ! grep -nwP 'chat|Chat(?! (Run|Memory))|(?<!Chat )[Mm]emory(?!`)' ${./nix/prompts}/*.md
             # An owner's bundle has its Role's default skills (ticket 47), the planner's is to-tickets (ticket 48), the implementer's implement and tdd (ticket 49), the reviewer's code-review (ticket 50), and a skill says nothing of GitHub, local trackers or Claude Code.
-            test "$(ls ${b.boss}/skills)" = "$(printf '%s\n' domain-modeling grill-with-docs to-spec)"
-            test "$(ls ${b.plan}/skills)" = to-tickets
-            test "$(ls ${b.dev}/skills)" = "$(printf '%s\n' implement tdd)"
-            test "$(ls ${b.rev}/skills)" = code-review
+            # Every Agent also has the `ferro` skill (ticket docs/04), and its glossary is the repo's, copied whole.
+            test "$(ls ${b.boss}/skills)" = "$(printf '%s\n' domain-modeling ferro grill-with-docs to-spec)"
+            test "$(ls ${b.plan}/skills)" = "$(printf '%s\n' ferro to-tickets)"
+            test "$(ls ${b.dev}/skills)" = "$(printf '%s\n' ferro implement tdd)"
+            test "$(ls ${b.rev}/skills)" = "$(printf '%s\n' code-review ferro)"
+            ${lib.concatMapStrings (n: ''
+              test -r ${b.${n}}/skills/ferro/SKILL.md
+              cmp ${./GLOSSARY.md} ${b.${n}}/skills/ferro/GLOSSARY.md
+            '') (lib.attrNames b)}
             # The implementer's skill uses devenv by default (ticket 49) and keeps devenv files it adds itself out of commits (ticket 21).
             grep -qF 'devenv shell --' ${./nix/skills/implement/SKILL.md}
             grep -qF 'devenv test' ${./nix/skills/implement/SKILL.md}

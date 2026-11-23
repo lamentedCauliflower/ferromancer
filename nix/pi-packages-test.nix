@@ -30,7 +30,7 @@ let
   };
   skills = [
     { github = { owner = "o"; repo = "r"; rev = "abc123"; hash = "sha256-P0gpCK+UZhzIlgc46298UOfqeEbhXQbRpjI4ecKbVJk="; path = "ghs"; }; }
-    { builtin = "ferro-placeholder"; }
+    { builtin = "code-review"; }
     { inline = { name = "hi"; text = "---\nname: hi\ndescription: Inline fixture skill.\n---\nHi.\n"; }; }
   ];
   npm = { name = "@scope/ferro-fixture-npm"; version = "1.0.0"; hash = "sha256-lCINPT32hIZHoAH6cZWOhpabYbeURrfM/t55T2wKovo="; };
@@ -50,7 +50,7 @@ pkgs.runCommand "pi-packages" { nativeBuildInputs = [ pkgs.jq ]; } ''
     ${pkgs.pi-coding-agent}/bin/pi --mode rpc --no-session > out.json
   jq -c '.data.commands[] | {name, source}' out.json
   jq -e '[.data.commands[] | select(.source != "extension" or (.sourceInfo.source | startswith("builtin") | not)) | .name] | sort
-    == ["fixture-git", "fixture-npm", "skill:ferro-placeholder", "skill:ghs", "skill:hi", "skill:implement", "skill:tdd", "todos"]' out.json
+    == ["fixture-git", "fixture-npm", "skill:code-review", "skill:ferro", "skill:ghs", "skill:hi", "skill:implement", "skill:tdd", "todos"]' out.json
   # The default set (ticket 18): `todos` above is the todo extension's, and MCP is Pi's built-in client, present with no servers.
   jq -e '[.data.commands[] | select(.name == "mcp") | .sourceInfo.source | startswith("builtin")] == [true]' out.json
   touch $out
