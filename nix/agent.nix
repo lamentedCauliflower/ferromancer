@@ -2,7 +2,7 @@
 # Limits and the like are added by the tickets that use them.
 { lib }:
 let
-  opt = type: lib.mkOption { inherit type; };
+  opt = type: description: lib.mkOption { inherit type description; };
   str = lib.types.str;
   # A source is one tagged attribute, e.g. `{ npm = { name = ...; version = ...; hash = ...; }; }`.
   tag = lib.types.attrTag;
@@ -11,57 +11,71 @@ lib.types.submodule {
   options = {
     role = lib.mkOption {
       type = lib.types.enum [ "owner" "planner" "implementer" "reviewer" ];
-      description = "Permission level, enforced by Gitea.";
+      description = "The Agent's Role, which sets what its Gitea account may do; Gitea enforces it, so a prompt cannot widen it. No default: every Agent states its Role.";
     };
-    description = lib.mkOption { type = lib.types.str; description = "One line on what this Agent is for."; };
+    description = lib.mkOption { type = lib.types.str; description = "One line on what this Agent is for, shown in the web interface and in the Config Mirror, so every Agent can read it. Never put a secret in it."; };
     model = lib.mkOption {
       type = lib.types.str;
       example = "anthropic/claude-sonnet-5-5";
-      description = "`<provider>/<model id>`; the provider must be declared in `providers`.";
+      description = "The model the Agent's Runs use, as `<provider>/<model id>`. The provider must be declared in `services.ferromancer.providers`, and everything after the first `/` is the model id, which may itself contain `/`. No default: models differ in price and ability.";
     };
     thinking = lib.mkOption {
       type = lib.types.nullOr (lib.types.enum [ "off" "minimal" "low" "medium" "high" "xhigh" "max" ]);
       default = null;
-      description = "Pi's thinking level; null leaves Pi's default (medium). Only models that support thinking honour it.";
+      description = "How much the model reasons before it answers, in Pi's levels (`off` is none, `max` the most). More thinking costs more tokens. Null leaves Pi's own default, `medium`, so a model without thinking support works unchanged; a model that has none ignores any value.";
     };
     prompt = lib.mkOption {
       type = lib.types.lines;
       default = "";
-      description = "The Agent's own system prompt, appended after the Ferro base and its Role's default.";
+      description = "The Agent's own system prompt, as Markdown. It is appended after Ferromancer's base prompt and the Role's prompt, so it holds only what is specific to this Agent. It is readable by every Agent through the Config Mirror: never put a secret in it. Empty by default: the base and Role prompts are enough to start.";
     };
     tools.exclude = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [ ];
       example = [ "bash" ];
-      description = "Exact names of Pi tools to remove from the default selection (read, bash, edit, write).";
+      description = "Exact names of Pi's built-in tools to take away from this Agent (`read`, `bash`, `edit`, `write`). Empty by default: an Agent has all four.";
     };
     skills = lib.mkOption {
       type = lib.types.listOf (tag {
         github = opt (lib.types.submodule { options = {
-          owner = opt str; repo = opt str; rev = opt str; hash = opt str;
+          owner = opt str "GitHub user or organisation that owns the repository.";
+          repo = opt str "Repository name.";
+          rev = opt str "Commit (or tag) to fetch. Pin a commit so the skill only changes when you change it.";
+          hash = opt str "Nix hash (SRI, `sha256-...`) of the fetched source. A wrong hash fails the build, and the error shows the right one.";
           path = lib.mkOption { type = str; default = ""; description = "The skill's directory in the repository; empty is its root."; };
-        }; });
-        builtin = lib.mkOption { type = str; description = "The name of a skill directory in `nix/skills`."; };
-        inline = opt (lib.types.submodule { options = { name = opt str; text = opt lib.types.lines; }; });
+        }; }) "A skill fetched from a GitHub repository at a pinned commit.";
+        builtin = lib.mkOption { type = str; description = "A skill shipped with Ferromancer, by the name of its directory in `nix/skills`."; };
+        inline = opt (lib.types.submodule { options = {
+          name = opt str "Skill name, the name of its directory in the Agent's skills.";
+          text = opt lib.types.lines "The whole SKILL.md, frontmatter included.";
+        }; }) "A skill written in the config itself.";
       });
       default = [ ];
       example = [ { builtin = "ferro-placeholder"; } { inline = { name = "hi"; text = "---\nname: hi\ndescription: Say hi\n---\nSay hi."; }; } ];
-      description = "Skills the Agent's Runs can load, besides its Role's default skills (owner: grill-with-docs, to-spec, domain-modeling; planner: to-tickets; implementer: implement, tdd). `inline.text` is a whole SKILL.md, frontmatter included. Fetched at build time with the given hash; a wrong one fails the build.";
+      description = "Skills the Agent's Runs can load, besides its Role's default skills (owner: grill-with-docs, to-spec, domain-modeling; planner: to-tickets; implementer: implement, tdd; reviewer: code-review), which need no declaring. Each entry is exactly one of `github`, `builtin` or `inline`. GitHub skills are fetched at build time with the given hash, so a Run never needs the network to load one. Empty by default: the Role's skills are enough to start.";
     };
     extensions = lib.mkOption {
       type = lib.types.listOf (tag {
-        npm = opt (lib.types.submodule { options = { name = opt str; version = opt str; hash = opt str; }; });
-        git = opt (lib.types.submodule { options = { url = opt str; rev = opt str; hash = opt str; }; });
+        npm = opt (lib.types.submodule { options = {
+          name = opt str "Package name on npm, scope included (`@scope/name`).";
+          version = opt str "Exact version to fetch.";
+          hash = opt str "Nix hash (SRI, `sha256-...`) of the package's tarball. A wrong hash fails the build, and the error shows the right one.";
+        }; }) "A Pi package fetched from the npm registry.";
+        git = opt (lib.types.submodule { options = {
+          url = opt str "URL of the Git repository.";
+          rev = opt str "Commit to fetch.";
+          hash = opt str "Nix hash (SRI, `sha256-...`) of the checkout. A wrong hash fails the build, and the error shows the right one.";
+        }; }) "A Pi package fetched from a Git repository.";
       });
       default = [ ];
-      description = "Pi packages loaded into every Run, fetched at build time with the given hash (a wrong one fails the build). Runtime `dependencies` are not supported: the build refuses a package that declares any.";
+      description = "Pi packages loaded into every Run of this Agent, in addition to the default extensions. Each entry is exactly one of `npm` or `git`. They are fetched at build time with the given hash and loaded as they are, never installed, so the build refuses a package that declares runtime `dependencies`. Empty by default.";
     };
     defaultExtensions.exclude = lib.mkOption {
       type = lib.types.listOf (lib.types.enum [ "mcp" "todo" "web-search" "web-fetch" "subagent" ]);
       default = [ ];
       example = [ "web-search" ];
       description = ''
-        Default extensions to leave out of this Agent's bundle (ticket 18); every Agent has the rest, in Task and Chat Runs.
+        Default extensions to leave out of this Agent. Every Agent has the rest, in Task and Chat Runs; the default is to leave none out.
         `mcp` is Pi's built-in MCP client, `todo` the `todo` tool, `web-search` the Brave `web_search` tool (usable only when
         `services.ferromancer.webSearch.apiKeyFile` is set), `web-fetch` the `web_fetch` tool and `subagent` the `subagent` tool.
         More extensions go in `extensions`.
@@ -72,38 +86,38 @@ lib.types.submodule {
       default = { };
       example = lib.literalExpression ''{ files = { command = "''${pkgs.mcp-server-filesystem}/bin/mcp-server-filesystem"; args = [ "/workspace" ]; }; docs.url = "https://example.com/mcp"; }'';
       description = ''
-        MCP servers for Pi's built-in MCP client, written as the bundle's `mcp.json` (the `mcpServers` entries of Pi's docs/mcp.md:
-        `command` and `args` for a stdio server, `url` for an HTTP one, plus `env`, `headers`, `timeout`, `exposure`, `description`). With none, MCP is
-        present but idle. A stdio server's command must already exist in the guest or the store (nothing is installed at Run time), and it
-        runs as the Run's pool user inside the Run's network namespace, like `bash`. `${"$"}{VAR}` in `env` and `headers` reads the Run's
-        environment, which holds only the provider key (`FERRO_API_KEY`) and the Brave key. These values land in the Nix store, so never write a secret into them.
-        Ignored when `mcp` is in `defaultExtensions.exclude`.
+        MCP servers for Pi's built-in MCP client, by name. Each value is a server entry as Pi's MCP documentation writes it:
+        `command` and `args` for a stdio server, `url` for an HTTP one, plus the optional `env`, `headers`, `timeout`, `exposure` and `description`.
+        None by default: MCP is present but idle. A stdio server's command must already exist in the guest or the Nix store, because nothing
+        is installed at Run time; it runs with the same limits as `bash`. `''${VAR}` in `env` and `headers` reads the Run's
+        environment, which holds only the provider key (`FERRO_API_KEY`) and the Brave key. These values land in the Nix store, so never write a
+        secret into them. Ignored when `mcp` is in `defaultExtensions.exclude`.
       '';
     };
     dailyCostCap = lib.mkOption {
       type = lib.types.nullOr lib.types.number;
       default = 10;
-      description = "USD the Agent's Runs may cost per UTC day. Crossing it stops the Run and pauses the Agent until the next UTC midnight (or the Operator unpauses it); null is no cap.";
+      description = "USD the Agent's Runs may cost per UTC day. Crossing it stops the Run and pauses the Agent until the next UTC midnight, or until the Operator unpauses it. Null is no cap. The default of 10 bounds the damage of a looping Agent while leaving ordinary work untouched.";
     };
     runTimeout = lib.mkOption {
       type = lib.types.ints.positive;
       default = 7200;
-      description = "Seconds a Run may last, from the start of its unit. systemd then kills every process of the Run (ferro-run sets RuntimeMaxSec) and it is recorded as timed_out.";
+      description = "Seconds a Run may last. When the time is up every process of the Run is killed and the Run is recorded as `timed_out`. The default of 7200 (two hours) leaves room for a large ticket and still ends a stuck Run.";
     };
     maxConcurrentRuns = lib.mkOption {
       type = lib.types.nullOr lib.types.ints.positive;
       default = null;
-      description = "Most Runs of this Agent at once, its Task Runs and Chat Runs together (an Agent over it waits: its items start as Runs end, and a chat message is refused with 503 meanwhile). Null is no cap of its own: only the global cap (`vm.maxConcurrentRuns`) holds.";
+      description = "Most Runs of this Agent at once, its Task Runs and Chat Runs together. Over it the Agent waits: its items start as its Runs end, and a chat message is refused with HTTP 503 meanwhile. Null, the default, is no cap of its own: only the global cap, `services.ferromancer.vm.maxConcurrentRuns`, holds.";
     };
     chat.enable = lib.mkOption {
       type = lib.types.bool;
       default = false;
-      description = "Whether the Operator can chat with this Agent: only chatable Agents accept Conversations.";
+      description = "Whether the Operator can chat with this Agent: only chatable Agents accept Conversations. Off by default, so an Agent works only from its Gitea work until you opt it in.";
     };
     reportsTo = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = null;
-      description = "Display-only hierarchy; another Agent's name. Has no effect on permissions.";
+      description = "The name of the Agent this one reports to, for display in the Config Mirror and the web interface. It grants nothing: it has no effect on permissions or on which Agent acts. Null, the default, is no manager.";
     };
   };
 }

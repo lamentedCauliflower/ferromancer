@@ -77,40 +77,42 @@ in
     address = lib.mkOption {
       type = lib.types.str;
       # No default: a `localhost` one would pin clone URLs only the host itself can use into Gitea.
-      description = "Host name or IP the Ferro is reached at, required: it is pinned into Gitea's ROOT_URL, so it appears in the clone URLs Agents and the Operator use.";
+      description = "Host name or IP the Ferro is reached at, as the Operator and the Agents use it. It is pinned into Gitea's root URL (`http://<address>[:<port>]/gitea/`), so it appears in every clone URL. No default: a guess such as `localhost` would put clone URLs into Gitea that only the host itself can use.";
     };
     org = lib.mkOption {
       type = lib.types.str;
       default = "ferro";
-      description = "Gitea organisation that holds the Ferro's repositories.";
+      description = "Gitea organisation that holds the Ferro's repositories. Gitea users and organisations share one namespace, so no Agent may have this name or the Operator's username. The default `ferro` suits any Ferro: each runs in its own Gitea.";
     };
     secretsDir = lib.mkOption {
       type = lib.types.str; # a string, never a path: it must not be copied into the Nix store
       default = "/run/secrets";
       description = ''
-        Host directory (sops-nix's default) holding the secret files declared below, which must all
-        live in it. Only those files are copied, root-only, to ${staged} on each Ferro start and shared
-        read-only into the VM; the rest of this directory never reaches the guest.
+        Host directory holding every secret file the other options name (`operator.passwordFile`, each provider's `apiKeyFile`,
+        `webSearch.apiKeyFile`); the evaluation fails for a path outside it. Only those files are copied, root-only, to ${staged} on each
+        Ferro start and shared read-only into the VM, so a rotated secret reaches the Ferro on its next start and the rest of this directory never
+        reaches the guest. A declared file that is missing is skipped, and the Agents that need it report themselves unhealthy. It is a string,
+        never a path, so that it is not copied into the Nix store. The default is sops-nix's.
       '';
     };
     providers = lib.mkOption {
       default = { };
-      description = "Model providers.";
+      description = "Model providers by name; the name is the `<provider>` in an Agent's `model`. None by default: declare each provider the Agents use.";
       type = lib.types.attrsOf (lib.types.submodule {
         options.apiKeyFile = lib.mkOption {
           type = lib.types.str;
-          description = "Host path of a file holding the provider's API key, inside `secretsDir`.";
+          description = "Host path of a file holding the provider's API key. It must be inside `secretsDir`. Every Run of an Agent on this provider is handed the key, so code and tools the Run executes can read it.";
         };
         options.baseUrl = lib.mkOption {
           type = lib.types.nullOr lib.types.str;
           default = null;
-          description = "Custom endpoint. Alone, it routes a built-in provider through a proxy; with `api`, it declares a provider of its own.";
+          description = "URL of a custom endpoint. Alone, it routes a built-in provider through a proxy; with `api`, it declares a provider of its own. Null, the default, uses the provider's standard endpoint.";
         };
         options.api = lib.mkOption {
           type = lib.types.nullOr lib.types.str;
           default = null;
           example = "openai-completions";
-          description = "Pi API type of a custom endpoint (openai-completions, openai-responses, anthropic-messages, google-generative-ai).";
+          description = "Pi API type that `baseUrl` speaks (`openai-completions`, `openai-responses`, `anthropic-messages` or `google-generative-ai`). Setting it, with `baseUrl`, declares a provider of your own; null, the default, means a built-in provider.";
         };
       });
     };
@@ -118,68 +120,69 @@ in
       type = lib.types.nullOr lib.types.str; # a string, never a path: it must not be copied into the Nix store
       default = null;
       description = ''
-        Host path of a file holding a Brave Search API key, inside `secretsDir`. Every Run is handed it like a provider key (as
-        `BRAVE_SEARCH_API_KEY`), which switches on the `web_search` tool of the default `web-search` extension (ticket 18). Without it
-        (null) no Agent's bundle has `web_search`; a configured file that is missing or empty leaves the tool failing for want of a key. Like the provider key, code and tools a Run executes can read it.
+        Host path of a file holding a Brave Search API key. It must be inside `secretsDir`. Every Run is handed it like a provider key (as
+        `BRAVE_SEARCH_API_KEY`), which switches on the `web_search` tool of the default `web-search` extension. Without it (null, the default)
+        no Agent has `web_search`; a configured file that is missing or empty leaves the tool failing for want of a key. Like the provider key,
+        code and tools a Run executes can read it.
       '';
     };
     agents = lib.mkOption {
       default = { };
-      description = "The Agents. Each becomes a restricted Gitea Bot account. Zero is valid.";
+      description = "The Agents, by name. Each name becomes a restricted Gitea Bot account, so it must be a valid Gitea username (letters, digits, `_`, `.` and `-`, up to 40 characters), unique ignoring case, and different from the Operator's username and from `org`. Zero Agents, the default, is valid: the Ferro then runs Gitea alone.";
       type = lib.types.attrsOf (import ./agent.nix { inherit lib; });
     };
     operator = {
-      username = lib.mkOption { type = lib.types.str; description = "Operator's Gitea admin username."; };
-      email = lib.mkOption { type = lib.types.str; description = "Operator's email address."; };
+      username = lib.mkOption { type = lib.types.str; description = "Operator's Gitea administrator username. No default: the Operator chooses their own account. It must differ from `org` and from every Agent's name."; };
+      email = lib.mkOption { type = lib.types.str; description = "Operator's email address, set on their Gitea account. No default: it is the Operator's own."; };
       passwordFile = lib.mkOption {
         type = lib.types.str; # a string, never a path: it must not be copied into the Nix store
-        description = "Host path of a file holding the Operator's Gitea password, inside `secretsDir`.";
+        description = "Host path of a file holding the Operator's Gitea password. It must be inside `secretsDir`. The Operator signs in to Gitea with it. No default: a default would be a password known to everyone.";
       };
     };
     vm.maxConcurrentRuns = lib.mkOption {
       type = lib.types.ints.positive;
       default = 4;
-      description = "Global cap on concurrent Runs; also the size of the Workspace pool.";
+      description = "Global cap on concurrent Runs, across all Agents; also the number of Workspaces. A Run over the cap waits for one to end. The default of 4 matches the default `vm.vcpu`: raise them together.";
     };
     vm.vcpu = lib.mkOption {
       type = lib.types.ints.positive;
       default = 4;
-      description = "Virtual CPUs of the Ferro's microVM.";
+      description = "Number of virtual CPUs of the Ferro's microVM, shared by Gitea, Postgres and every running Run. The default of 4 suits the default of four concurrent Runs.";
     };
     vm.memory = lib.mkOption {
       type = lib.types.ints.positive;
       default = 8192;
-      description = "RAM of the Ferro's microVM in MiB. Never 2048: qemu hangs at exactly 2 GiB (microvm.nix#171, asserted below).";
+      description = "RAM of the Ferro's microVM, in MiB. The default of 8192 gives each of the default four concurrent Runs about 2 GiB beside Gitea and Postgres. Exactly 2048 is refused, because qemu hangs at exactly 2 GiB (microvm.nix issue 171); use 2047, 2049 or any other size.";
     };
     vm.stateSize = lib.mkOption {
       type = lib.types.ints.positive;
       default = 10;
-      description = "Size in GiB of the state volume (sparse: it takes disk only as it fills). It holds Gitea, Postgres and the Run transcripts, and never a Workspace, so Runs cannot fill it.";
+      description = "Size in GiB of the state volume, which holds Gitea (repositories), Postgres and the Run transcripts. The volume is sparse: it takes host disk only as it fills. It holds no Workspace, so Runs cannot fill it; the default of 10 suits repositories and transcripts. Applies only when the image is created: changing it later does not resize an existing image.";
     };
     vm.workspacesSize = lib.mkOption {
       type = lib.types.ints.positive;
       default = 40;
-      description = "Size in GiB of the Workspaces volume (sparse: it takes disk only as it fills), shared by every running Run's Workspace (clones, build output, container images). When it is full only Runs fail, never Gitea or Postgres. Both volume sizes apply only when the image is created.";
+      description = "Size in GiB of the Workspaces volume, shared by every running Run's Workspace (clones, build output, container images). The volume is sparse: it takes host disk only as it fills. When it is full only Runs fail, never Gitea or Postgres. The default of 40 leaves about 10 GiB for each of the default four concurrent Runs. Applies only when the image is created: changing it later does not resize an existing image.";
     };
     vm.nixStoreSize = lib.mkOption {
       type = lib.types.ints.positive;
       default = 20;
-      description = "Size in GiB of the Nix store volume (sparse: it takes disk only as it fills): the writable layer over the guest's read-only store, which Runs fill with what they build and download (shared by all of them) and the weekly GC trims. Of its own, so that a Run that fills it never reaches Postgres or Gitea. Applies only when the image is created.";
+      description = "Size in GiB of the Nix store volume: the writable layer over the guest's read-only store, which Runs fill with what they build and download (shared by all of them) and a weekly garbage collection trims. The volume is sparse: it takes host disk only as it fills. It is a volume of its own, so that a Run that fills it never reaches Postgres or Gitea. The default of 20 holds a few projects' build inputs. Applies only when the image is created: changing it later does not resize an existing image.";
     };
     vm.chatIdleSeconds = lib.mkOption {
       type = lib.types.ints.positive;
       default = 15 * 60;
-      description = "How long a Chat Run waits for the next message before it ends and its Workspace is wiped; the next message resumes the Conversation in a new Run. Global, for every chatable Agent. A Chat Run also ends early, once idle, when Runnable work is waiting for a Workspace.";
+      description = "Seconds a Chat Run waits for the next message before it ends and its Workspace is wiped; the next message resumes the Conversation in a new Run. Global, for every chatable Agent. A Chat Run also ends early, once idle, when Runnable work is waiting for a Workspace. The default of 900 (15 minutes) frees the Workspace soon after a conversation pauses.";
     };
     runRetentionDays = lib.mkOption {
       type = lib.types.ints.positive;
       default = 30;
-      description = "Days a finished Run's session file (its transcript) is kept, counted from the end of the Run. After that it is deleted and the Run page says the transcript has expired; the Run row (metadata, tokens, cost) is kept forever. Conversations' session files are not covered: they are what a chat resumes from.";
+      description = "Days a finished Run's session file (its transcript) is kept, counted from the end of the Run. After that it is deleted and the Run page says the transcript has expired; the Run's record (metadata, tokens, cost) is kept forever. Conversations' session files are not covered: they are what a chat resumes from. The default of 30 keeps a month of transcripts for review while they take space on the state volume.";
     };
     port = lib.mkOption {
       type = lib.types.port;
       default = 80;
-      description = "Host port forwarded to the Ferro's HTTP port, on all host addresses.";
+      description = "Host TCP port forwarded to the Ferro's HTTP port, on all host addresses. It becomes part of Gitea's root URL unless it is 80, and a port under 1024 is bound with `CAP_NET_BIND_SERVICE`. The default of 80 gives a URL with no port.";
     };
     assertions = lib.mkOption {
       type = lib.types.listOf lib.types.unspecified;
@@ -188,7 +191,7 @@ in
       visible = false;
       description = ''
         This module's own entries of `config.assertions`, unmerged with any other NixOS module's.
-        It exists for the flake's checks (ticket 119), which would otherwise force the whole system's
+        It exists for the flake's checks, which would otherwise force the whole system's
         assertion list to eval each case; a host still enforces every assertion through `config.assertions`.
       '';
     };

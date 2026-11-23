@@ -75,6 +75,13 @@
         (map (a: a.message) (lib.filter (a: !a.assertion) (hostFor extra).config.services.ferromancer.assertions));
       failures = failuresOf hostWith;
       agent = { role = "implementer"; description = "d"; model = "anthropic/m"; };
+      # The options reference (docs/options.md): `services.ferromancer.*` only, never the guest's internal `ferromancer.*`.
+      # Declarations are dropped: they print store paths, which differ on every change.
+      optionsDoc = (pkgs.nixosOptionsDoc {
+        options = host.options.services.ferromancer;
+        transformOptions = o: o // { declarations = [ ]; };
+      }).optionsCommonMark;
+      regenerate = "nix run .#options-doc";
     in
     {
       # Import on the host and set `services.ferromancer.enable = true`.
@@ -97,6 +104,14 @@
           program = lib.getExe devVm;
           meta.description = "Boot a Ferro as an ordinary user (needs /dev/kvm)";
         };
+        options-doc = {
+          type = "app";
+          program = lib.getExe (pkgs.writeShellApplication {
+            name = "options-doc";
+            text = "install -m 0644 ${optionsDoc} docs/options.md"; # run from the repo root
+          });
+          meta.description = "Regenerate docs/options.md from the host module";
+        };
         e2e-host = {
           type = "app";
           program = lib.getExe e2eHost;
@@ -107,6 +122,11 @@
       # boot, runs, webhook, web, chat, chat-questions, containers, workspaces, nix, nix-devenv, deprovision and recovery: the VM test, split into themed checks (nix/boot-test.nix).
       # The logic checks (sweep, review, rework-cap, caps and flow) run as Rust tests against a real Gitea instead of a VM (src/testgitea.rs).
       checks.${system} = import ./nix/boot-test.nix { inherit self pkgs; } // {
+        # docs/options.md is what the host module generates now; a changed option or description fails this until it is regenerated.
+        options-doc = pkgs.runCommand "options-doc" { } ''
+          diff -u ${./docs/options.md} ${optionsDoc} || { echo "docs/options.md is stale: run \`${regenerate}\` and commit it" >&2; exit 1; }
+          touch $out
+        '';
         # The unit tests (ticket 111): their own check, against the package's cached dependencies, so no VM check waits for them.
         cargo-test = ferromancer.cargoTest;
         # Builds the real microVM runner from a host config with the required options only and non-default `vm` sizes (ticket 66),
