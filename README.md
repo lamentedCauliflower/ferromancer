@@ -74,3 +74,22 @@ From your own flake, the same as one package (`nix run . -- --dir ... --secrets 
 
 A secret file name must be under `/secrets` (the `secretsDir` placeholder) and may be missing: a store path or any other path fails
 the eval with an assertion, so neither a secret nor its real path ever reaches the Nix store.
+
+## Testing
+
+Run the cheapest tier that covers the change, then the next one up. Times are on a 16-core machine, measured after a one-line change to
+`src/main.rs` (a new package, so every check runs); the "before" column is ticket 110's baseline, at `74f8fca`.
+
+| Tier | Command | What it catches | Before | After |
+|---|---|---|---|---|
+| Unit tests | `devenv shell -- cargo test -- --skip testgitea::` | the pure logic and the SQL, each test against a throwaway Postgres (`src/testdb.rs`) | 9.6 s | 4.4 s |
+| Scenario tests | `devenv shell -- cargo test testgitea::` | the scheduler, review, Rework, the caps and the delivery flow end to end, against a real Gitea outside any VM (`src/testgitea.rs`) | — (in VMs: `sweep`, `review`, `rework-cap`, `caps`, `flow` took 200–350 s each) | 49 s |
+| One VM check | `time nix build .#checks.x86_64-linux.<name>` | the whole Ferro in a VM. `nix/boot-test.nix` lists the checks and what each covers | 276 s (`boot`, package included) | 150 s (17 s package + 133 s `boot`) |
+| Full suite | `time nix flake check -L --keep-going` | all of the above. A run that prints `error:` failed, whatever the exit code | 694 s (11 m 34) | 419 s (7 min) |
+
+`devenv shell -- cargo test` is both cargo tiers together (~53 s), and the `cargo-test` flake check is the same two tiers in the Nix sandbox where
+the guest's own Gitea and Postgres are (about 70 s, a no-op once built).
+
+- A change to the scheduler, review, Rework, the caps or the delivery flow is covered by the scenario tier: run it before a VM check.
+- Nix skips a check it has already built; `nix build --rebuild` runs it again (the VM driver prints `(finished: run the VM test script, in N seconds)`).
+  A new, untracked file is invisible to the flake until `git add -N`.
