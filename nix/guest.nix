@@ -45,7 +45,7 @@ let
     - Thinking: ${if a.thinking == null then "Pi's default" else a.thinking}
     - Daily cost cap: ${if a.dailyCostCap == null then "none" else "${usd a.dailyCostCap} USD per UTC day. Past it your Run stops and you wait for the next UTC midnight."}
     - Run timeout: ${toString a.runTimeout} seconds. Then every process of your Run is killed, so push and comment before.
-    - Concurrency: ${if a.maxConcurrentRuns == null then "none of its own, only the global cap of ${toString cfg.maxConcurrentRuns} Runs" else "${toString a.maxConcurrentRuns} Runs of this Agent at once, chat included. The rest wait."}
+    - Concurrency: ${if a.maxConcurrentRuns == null then "none of its own, only the global cap of ${toString cfg.maxConcurrentRuns} Runs" else "${toString a.maxConcurrentRuns} Runs of this Agent at once, chat included. A Task Run over that waits for one to end; a chat message over it is refused."}
     - Chat: ${if a.chat.enable then "yes, the Operator can talk with this Agent" else "no, this Agent works from Gitea only"}
     - Skills: ${list bundles.${n}.skillNames}
     - Tools excluded: ${list a.tools.exclude}

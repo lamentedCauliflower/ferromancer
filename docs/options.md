@@ -2,7 +2,7 @@
 
 
 
-Whether to enable a Ferromancer microVM (Gitea + Postgres)\.
+Whether to run the Ferro: a microVM holding Gitea, Postgres, the Ferromancer backend and web interface, and the Agents declared in ` agents `\. Off by default\.
 
 
 
@@ -84,7 +84,7 @@ false
 
 
 
-USD the Agent’s Runs may cost per UTC day\. Crossing it stops the Run and pauses the Agent until the next UTC midnight, or until the Operator unpauses it\. Null is no cap\. The default of 10 bounds the damage of a looping Agent while leaving ordinary work untouched\.
+USD the Agent’s Runs may cost per UTC day\. Crossing it stops the Run and pauses the Agent until the next UTC midnight, or until the Operator unpauses it\. Null is no cap\. The default of 10 is a starting guard against a looping Agent, not a measured figure: raise it for an Agent that does heavy work\.
 
 
 
@@ -139,7 +139,7 @@ list of (one of “mcp”, “todo”, “web-search”, “web-fetch”, “sub
 
 
 
-One line on what this Agent is for, shown in the web interface and in the Config Mirror, so every Agent can read it\. Never put a secret in it\.
+One line on what this Agent is for, shown in the web interface and in the Config Mirror, so every Agent can read it\. Keep secrets out of it: they go in a file under ` services.ferromancer.secretsDir `, named by ` providers.<name>.apiKeyFile `, ` webSearch.apiKeyFile ` or ` operator.passwordFile `\.
 
 
 
@@ -277,7 +277,7 @@ string
 
 
 
-Most Runs of this Agent at once, its Task Runs and Chat Runs together\. Over it the Agent waits: its items start as its Runs end, and a chat message is refused with HTTP 503 meanwhile\. Null, the default, is no cap of its own: only the global cap, ` services.ferromancer.vm.maxConcurrentRuns `, holds\.
+Most Runs of this Agent at once, its Task Runs and Chat Runs together\. Over it the Agent’s Task Runs wait and start as its Runs end, while a chat message is refused (HTTP 429) meanwhile\. Null, the default, is no cap of its own: only the global cap, ` services.ferromancer.vm.maxConcurrentRuns `, holds\.
 
 
 
@@ -302,8 +302,7 @@ MCP servers for Pi’s built-in MCP client, by name\. Each value is a server ent
 ` command ` and ` args ` for a stdio server, ` url ` for an HTTP one, plus the optional ` env `, ` headers `, ` timeout `, ` exposure ` and ` description `\.
 None by default: MCP is present but idle\. A stdio server’s command must already exist in the guest or the Nix store, because nothing
 is installed at Run time; it runs with the same limits as ` bash `\. ` ${VAR} ` in ` env ` and ` headers ` reads the Run’s
-environment, which holds only the provider key (` FERRO_API_KEY `) and the Brave key\. These values land in the Nix store, so never write a
-secret into them\. Ignored when ` mcp ` is in ` defaultExtensions.exclude `\.
+environment, which holds only the provider key (` FERRO_API_KEY `) and the Brave key (` BRAVE_SEARCH_API_KEY `, when ` services.ferromancer.webSearch.apiKeyFile ` is set); Ferromancer hands a Run no other key to pass on, so a server that needs a key of its own is not supported\. The values land in the Nix store, which every user of the host can read, so put only non-secret settings in them\. Ignored when ` mcp ` is in ` defaultExtensions.exclude `\.
 
 
 
@@ -353,7 +352,7 @@ string
 
 
 
-The Agent’s own system prompt, as Markdown\. It is appended after Ferromancer’s base prompt and the Role’s prompt, so it holds only what is specific to this Agent\. It is readable by every Agent through the Config Mirror: never put a secret in it\. Empty by default: the base and Role prompts are enough to start\.
+The Agent’s own system prompt, as Markdown\. It is appended after Ferromancer’s base prompt and the Role’s prompt, so it holds only what is specific to this Agent\. It is readable by every Agent through the Config Mirror: so keep secrets out of it: they go in a file under ` services.ferromancer.secretsDir `, named by ` providers.<name>.apiKeyFile `, ` webSearch.apiKeyFile ` or ` operator.passwordFile `\. Empty by default: the base and Role prompts are enough to start\.
 
 
 
@@ -408,7 +407,7 @@ one of “owner”, “planner”, “implementer”, “reviewer”
 
 
 
-Seconds a Run may last\. When the time is up every process of the Run is killed and the Run is recorded as ` timed_out `\. The default of 7200 (two hours) leaves room for a large ticket and still ends a stuck Run\.
+Seconds a Run may last\. When the time is up every process of the Run is killed and the Run is recorded as ` timed_out `\. The default of 7200 (two hours) is a starting figure: raise it for tickets that take longer, lower it to end a stuck Run sooner\.
 
 
 
@@ -473,7 +472,7 @@ list of attribute-tagged union with choices: builtin, github, inline
 
 
 
-A skill shipped with Ferromancer, by the name of its directory in ` nix/skills `\.
+A skill Ferromancer ships, by name: code-review, domain-modeling, ferro-placeholder, grill-with-docs, implement, tdd, to-spec, to-tickets\.
 
 
 
@@ -689,7 +688,7 @@ string
 
 
 
-Operator’s Gitea administrator username\. No default: the Operator chooses their own account\. It must differ from ` org ` and from every Agent’s name\.
+Operator’s Gitea administrator username\. No default: the Operator chooses their own account\. It must differ from ` org ` (ignoring case) and from every Agent’s name; the evaluation fails otherwise\.
 
 
 
@@ -895,7 +894,7 @@ positive integer, meaning >0
 
 
 
-Global cap on concurrent Runs, across all Agents; also the number of Workspaces\. A Run over the cap waits for one to end\. The default of 4 matches the default ` vm.vcpu `: raise them together\.
+Global cap on concurrent Runs, across all Agents; also the number of Workspaces\. A Task Run over the cap waits for a Workspace to free; a chat message that finds none free is refused (HTTP 503)\. Every Run shares the VM’s CPUs, RAM and Workspaces volume, so a higher cap needs more ` vm.vcpu `, ` vm.memory ` and ` vm.workspacesSize `\. The default of 4 is a modest start for the default VM size\.
 
 
 
@@ -916,7 +915,7 @@ positive integer, meaning >0
 
 
 
-RAM of the Ferro’s microVM, in MiB\. The default of 8192 gives each of the default four concurrent Runs about 2 GiB beside Gitea and Postgres\. Exactly 2048 is refused, because qemu hangs at exactly 2 GiB (microvm\.nix issue 171); use 2047, 2049 or any other size\.
+RAM of the Ferro’s microVM, in MiB\. No Run has a memory limit of its own: every Run shares this RAM with Gitea and Postgres, so raise it when you raise ` vm.maxConcurrentRuns `\. Workspaces live on disk, not in RAM\. The default is 8192 (8 GiB)\. Exactly 2048 is refused, because qemu hangs at exactly 2 GiB (microvm\.nix issue 171); use 2047, 2049 or any other size\.
 
 
 
@@ -937,7 +936,7 @@ positive integer, meaning >0
 
 
 
-Size in GiB of the Nix store volume: the writable layer over the guest’s read-only store, which Runs fill with what they build and download (shared by all of them) and a weekly garbage collection trims\. The volume is sparse: it takes host disk only as it fills\. It is a volume of its own, so that a Run that fills it never reaches Postgres or Gitea\. The default of 20 holds a few projects’ build inputs\. Applies only when the image is created: changing it later does not resize an existing image\.
+Size in GiB of the Nix store volume: the writable layer over the guest’s read-only store, which Runs fill with what they build and download (shared by all of them) and a weekly garbage collection trims\. The volume is sparse: it takes host disk only as it fills\. It is a volume of its own, so that a Run that fills it never reaches Postgres or Gitea\. Raise it if Runs build or download a lot\. The default is 20\. Applies only when the image is created: changing it later does not resize an existing image\.
 
 
 
@@ -958,7 +957,7 @@ positive integer, meaning >0
 
 
 
-Size in GiB of the state volume, which holds Gitea (repositories), Postgres and the Run transcripts\. The volume is sparse: it takes host disk only as it fills\. It holds no Workspace, so Runs cannot fill it; the default of 10 suits repositories and transcripts\. Applies only when the image is created: changing it later does not resize an existing image\.
+Size in GiB of the state volume, which holds Gitea (repositories), Postgres and the Run transcripts\. The volume is sparse: it takes host disk only as it fills\. It holds no Workspace, so Runs cannot fill it; raise it for many or large repositories or long-kept transcripts\. The default is 10\. Applies only when the image is created: changing it later does not resize an existing image\.
 
 
 
@@ -979,7 +978,7 @@ positive integer, meaning >0
 
 
 
-Number of virtual CPUs of the Ferro’s microVM, shared by Gitea, Postgres and every running Run\. The default of 4 suits the default of four concurrent Runs\.
+Number of virtual CPUs of the Ferro’s microVM, shared by Gitea, Postgres and every running Run\. More concurrent Runs than vCPUs compete for CPU time, so raise it when you raise ` vm.maxConcurrentRuns `\. The default is 4\.
 
 
 
@@ -1000,7 +999,7 @@ positive integer, meaning >0
 
 
 
-Size in GiB of the Workspaces volume, shared by every running Run’s Workspace (clones, build output, container images)\. The volume is sparse: it takes host disk only as it fills\. When it is full only Runs fail, never Gitea or Postgres\. The default of 40 leaves about 10 GiB for each of the default four concurrent Runs\. Applies only when the image is created: changing it later does not resize an existing image\.
+Size in GiB of the Workspaces volume, shared by every running Run’s Workspace (clones, build output, container images)\. The volume is sparse: it takes host disk only as it fills\. When it is full only Runs fail, never Gitea or Postgres\. There is no limit per Run: the default of 40 is 10 GiB each if the default four Runs share it evenly, but one Run can take it all and the others then fail\. Applies only when the image is created: changing it later does not resize an existing image\.
 
 
 

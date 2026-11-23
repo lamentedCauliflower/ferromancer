@@ -32,6 +32,10 @@ let
       # Gitea usernames ignore case, so `Dev` and `dev` would be one account.
       assertion = lib.length (lib.unique (lower names)) == lib.length names;
       message = "${mine}: names must be unique ignoring case (Gitea usernames are case-insensitive): ${toString names}.";
+    } {
+      # Users and organisations share one namespace in Gitea (the Agents' check above says the same).
+      assertion = lib.toLower cfg.operator.username != lib.toLower cfg.org;
+      message = "services.ferromancer.operator.username: `${cfg.operator.username}` is the org's name (services.ferromancer.org); Gitea users and organisations share one namespace, so one must change.";
     }]
     ++ lib.concatMap (n: let a = cfg.agents.${n}; provider = lib.head (lib.splitString "/" a.model); in [
       {
@@ -46,6 +50,10 @@ let
       {
         assertion = lib.hasInfix "/" a.model && cfg.providers ? ${provider};
         message = "${mine}.${n}.model: `${a.model}` must be `<provider>/<model id>` with a provider declared in services.ferromancer.providers (declared: ${toString (lib.attrNames cfg.providers)}).";
+      }
+      {
+        assertion = a.dailyCostCap == null || a.dailyCostCap >= 0;
+        message = "${mine}.${n}.dailyCostCap: ${toString a.dailyCostCap} is negative; use 0 or more USD, or null for no cap.";
       }
       {
         assertion = a.reportsTo == null || cfg.agents ? ${a.reportsTo};
@@ -73,7 +81,7 @@ in
   imports = [ microvm.nixosModules.host ];
 
   options.services.ferromancer = {
-    enable = lib.mkEnableOption "a Ferromancer microVM (Gitea + Postgres)";
+    enable = lib.mkEnableOption "a Ferromancer microVM (Gitea + Postgres)" // { description = "Whether to run the Ferro: a microVM holding Gitea, Postgres, the Ferromancer backend and web interface, and the Agents declared in `agents`. Off by default."; };
     address = lib.mkOption {
       type = lib.types.str;
       # No default: a `localhost` one would pin clone URLs only the host itself can use into Gitea.
@@ -132,7 +140,7 @@ in
       type = lib.types.attrsOf (import ./agent.nix { inherit lib; });
     };
     operator = {
-      username = lib.mkOption { type = lib.types.str; description = "Operator's Gitea administrator username. No default: the Operator chooses their own account. It must differ from `org` and from every Agent's name."; };
+      username = lib.mkOption { type = lib.types.str; description = "Operator's Gitea administrator username. No default: the Operator chooses their own account. It must differ from `org` (ignoring case) and from every Agent's name; the evaluation fails otherwise."; };
       email = lib.mkOption { type = lib.types.str; description = "Operator's email address, set on their Gitea account. No default: it is the Operator's own."; };
       passwordFile = lib.mkOption {
         type = lib.types.str; # a string, never a path: it must not be copied into the Nix store
@@ -142,32 +150,32 @@ in
     vm.maxConcurrentRuns = lib.mkOption {
       type = lib.types.ints.positive;
       default = 4;
-      description = "Global cap on concurrent Runs, across all Agents; also the number of Workspaces. A Run over the cap waits for one to end. The default of 4 matches the default `vm.vcpu`: raise them together.";
+      description = "Global cap on concurrent Runs, across all Agents; also the number of Workspaces. A Task Run over the cap waits for a Workspace to free; a chat message that finds none free is refused (HTTP 503). Every Run shares the VM's CPUs, RAM and Workspaces volume, so a higher cap needs more `vm.vcpu`, `vm.memory` and `vm.workspacesSize`. The default of 4 is a modest start for the default VM size.";
     };
     vm.vcpu = lib.mkOption {
       type = lib.types.ints.positive;
       default = 4;
-      description = "Number of virtual CPUs of the Ferro's microVM, shared by Gitea, Postgres and every running Run. The default of 4 suits the default of four concurrent Runs.";
+      description = "Number of virtual CPUs of the Ferro's microVM, shared by Gitea, Postgres and every running Run. More concurrent Runs than vCPUs compete for CPU time, so raise it when you raise `vm.maxConcurrentRuns`. The default is 4.";
     };
     vm.memory = lib.mkOption {
       type = lib.types.ints.positive;
       default = 8192;
-      description = "RAM of the Ferro's microVM, in MiB. The default of 8192 gives each of the default four concurrent Runs about 2 GiB beside Gitea and Postgres. Exactly 2048 is refused, because qemu hangs at exactly 2 GiB (microvm.nix issue 171); use 2047, 2049 or any other size.";
+      description = "RAM of the Ferro's microVM, in MiB. No Run has a memory limit of its own: every Run shares this RAM with Gitea and Postgres, so raise it when you raise `vm.maxConcurrentRuns`. Workspaces live on disk, not in RAM. The default is 8192 (8 GiB). Exactly 2048 is refused, because qemu hangs at exactly 2 GiB (microvm.nix issue 171); use 2047, 2049 or any other size.";
     };
     vm.stateSize = lib.mkOption {
       type = lib.types.ints.positive;
       default = 10;
-      description = "Size in GiB of the state volume, which holds Gitea (repositories), Postgres and the Run transcripts. The volume is sparse: it takes host disk only as it fills. It holds no Workspace, so Runs cannot fill it; the default of 10 suits repositories and transcripts. Applies only when the image is created: changing it later does not resize an existing image.";
+      description = "Size in GiB of the state volume, which holds Gitea (repositories), Postgres and the Run transcripts. The volume is sparse: it takes host disk only as it fills. It holds no Workspace, so Runs cannot fill it; raise it for many or large repositories or long-kept transcripts. The default is 10. Applies only when the image is created: changing it later does not resize an existing image.";
     };
     vm.workspacesSize = lib.mkOption {
       type = lib.types.ints.positive;
       default = 40;
-      description = "Size in GiB of the Workspaces volume, shared by every running Run's Workspace (clones, build output, container images). The volume is sparse: it takes host disk only as it fills. When it is full only Runs fail, never Gitea or Postgres. The default of 40 leaves about 10 GiB for each of the default four concurrent Runs. Applies only when the image is created: changing it later does not resize an existing image.";
+      description = "Size in GiB of the Workspaces volume, shared by every running Run's Workspace (clones, build output, container images). The volume is sparse: it takes host disk only as it fills. When it is full only Runs fail, never Gitea or Postgres. There is no limit per Run: the default of 40 is 10 GiB each if the default four Runs share it evenly, but one Run can take it all and the others then fail. Applies only when the image is created: changing it later does not resize an existing image.";
     };
     vm.nixStoreSize = lib.mkOption {
       type = lib.types.ints.positive;
       default = 20;
-      description = "Size in GiB of the Nix store volume: the writable layer over the guest's read-only store, which Runs fill with what they build and download (shared by all of them) and a weekly garbage collection trims. The volume is sparse: it takes host disk only as it fills. It is a volume of its own, so that a Run that fills it never reaches Postgres or Gitea. The default of 20 holds a few projects' build inputs. Applies only when the image is created: changing it later does not resize an existing image.";
+      description = "Size in GiB of the Nix store volume: the writable layer over the guest's read-only store, which Runs fill with what they build and download (shared by all of them) and a weekly garbage collection trims. The volume is sparse: it takes host disk only as it fills. It is a volume of its own, so that a Run that fills it never reaches Postgres or Gitea. Raise it if Runs build or download a lot. The default is 20. Applies only when the image is created: changing it later does not resize an existing image.";
     };
     vm.chatIdleSeconds = lib.mkOption {
       type = lib.types.ints.positive;

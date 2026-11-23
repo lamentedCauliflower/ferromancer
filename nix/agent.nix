@@ -1,11 +1,12 @@
 # The shape of one `agents.<name>`; shared by the host and guest modules.
-# Limits and the like are added by the tickets that use them.
 { lib }:
 let
   opt = type: description: lib.mkOption { inherit type description; };
   str = lib.types.str;
   # A source is one tagged attribute, e.g. `{ npm = { name = ...; version = ...; hash = ...; }; }`.
   tag = lib.types.attrTag;
+  # The names a `builtin` skill can take: the directories of nix/skills.
+  builtinSkills = lib.attrNames (lib.filterAttrs (_: t: t == "directory") (builtins.readDir ./skills));
 in
 lib.types.submodule {
   options = {
@@ -13,7 +14,7 @@ lib.types.submodule {
       type = lib.types.enum [ "owner" "planner" "implementer" "reviewer" ];
       description = "The Agent's Role, which sets what its Gitea account may do; Gitea enforces it, so a prompt cannot widen it. No default: every Agent states its Role.";
     };
-    description = lib.mkOption { type = lib.types.str; description = "One line on what this Agent is for, shown in the web interface and in the Config Mirror, so every Agent can read it. Never put a secret in it."; };
+    description = lib.mkOption { type = lib.types.str; description = "One line on what this Agent is for, shown in the web interface and in the Config Mirror, so every Agent can read it. Keep secrets out of it: they go in a file under `services.ferromancer.secretsDir`, named by `providers.<name>.apiKeyFile`, `webSearch.apiKeyFile` or `operator.passwordFile`."; };
     model = lib.mkOption {
       type = lib.types.str;
       example = "anthropic/claude-sonnet-5-5";
@@ -27,7 +28,7 @@ lib.types.submodule {
     prompt = lib.mkOption {
       type = lib.types.lines;
       default = "";
-      description = "The Agent's own system prompt, as Markdown. It is appended after Ferromancer's base prompt and the Role's prompt, so it holds only what is specific to this Agent. It is readable by every Agent through the Config Mirror: never put a secret in it. Empty by default: the base and Role prompts are enough to start.";
+      description = "The Agent's own system prompt, as Markdown. It is appended after Ferromancer's base prompt and the Role's prompt, so it holds only what is specific to this Agent. It is readable by every Agent through the Config Mirror: so keep secrets out of it: they go in a file under `services.ferromancer.secretsDir`, named by `providers.<name>.apiKeyFile`, `webSearch.apiKeyFile` or `operator.passwordFile`. Empty by default: the base and Role prompts are enough to start.";
     };
     tools.exclude = lib.mkOption {
       type = lib.types.listOf lib.types.str;
@@ -44,7 +45,7 @@ lib.types.submodule {
           hash = opt str "Nix hash (SRI, `sha256-...`) of the fetched source. A wrong hash fails the build, and the error shows the right one.";
           path = lib.mkOption { type = str; default = ""; description = "The skill's directory in the repository; empty is its root."; };
         }; }) "A skill fetched from a GitHub repository at a pinned commit.";
-        builtin = lib.mkOption { type = str; description = "A skill shipped with Ferromancer, by the name of its directory in `nix/skills`."; };
+        builtin = lib.mkOption { type = str; description = "A skill Ferromancer ships, by name: ${lib.concatStringsSep ", " builtinSkills}."; };
         inline = opt (lib.types.submodule { options = {
           name = opt str "Skill name, the name of its directory in the Agent's skills.";
           text = opt lib.types.lines "The whole SKILL.md, frontmatter included.";
@@ -90,24 +91,23 @@ lib.types.submodule {
         `command` and `args` for a stdio server, `url` for an HTTP one, plus the optional `env`, `headers`, `timeout`, `exposure` and `description`.
         None by default: MCP is present but idle. A stdio server's command must already exist in the guest or the Nix store, because nothing
         is installed at Run time; it runs with the same limits as `bash`. `''${VAR}` in `env` and `headers` reads the Run's
-        environment, which holds only the provider key (`FERRO_API_KEY`) and the Brave key. These values land in the Nix store, so never write a
-        secret into them. Ignored when `mcp` is in `defaultExtensions.exclude`.
+        environment, which holds only the provider key (`FERRO_API_KEY`) and the Brave key (`BRAVE_SEARCH_API_KEY`, when `services.ferromancer.webSearch.apiKeyFile` is set); Ferromancer hands a Run no other key to pass on, so a server that needs a key of its own is not supported. The values land in the Nix store, which every user of the host can read, so put only non-secret settings in them. Ignored when `mcp` is in `defaultExtensions.exclude`.
       '';
     };
     dailyCostCap = lib.mkOption {
       type = lib.types.nullOr lib.types.number;
       default = 10;
-      description = "USD the Agent's Runs may cost per UTC day. Crossing it stops the Run and pauses the Agent until the next UTC midnight, or until the Operator unpauses it. Null is no cap. The default of 10 bounds the damage of a looping Agent while leaving ordinary work untouched.";
+      description = "USD the Agent's Runs may cost per UTC day. Crossing it stops the Run and pauses the Agent until the next UTC midnight, or until the Operator unpauses it. Null is no cap. The default of 10 is a starting guard against a looping Agent, not a measured figure: raise it for an Agent that does heavy work.";
     };
     runTimeout = lib.mkOption {
       type = lib.types.ints.positive;
       default = 7200;
-      description = "Seconds a Run may last. When the time is up every process of the Run is killed and the Run is recorded as `timed_out`. The default of 7200 (two hours) leaves room for a large ticket and still ends a stuck Run.";
+      description = "Seconds a Run may last. When the time is up every process of the Run is killed and the Run is recorded as `timed_out`. The default of 7200 (two hours) is a starting figure: raise it for tickets that take longer, lower it to end a stuck Run sooner.";
     };
     maxConcurrentRuns = lib.mkOption {
       type = lib.types.nullOr lib.types.ints.positive;
       default = null;
-      description = "Most Runs of this Agent at once, its Task Runs and Chat Runs together. Over it the Agent waits: its items start as its Runs end, and a chat message is refused with HTTP 503 meanwhile. Null, the default, is no cap of its own: only the global cap, `services.ferromancer.vm.maxConcurrentRuns`, holds.";
+      description = "Most Runs of this Agent at once, its Task Runs and Chat Runs together. Over it the Agent's Task Runs wait and start as its Runs end, while a chat message is refused (HTTP 429) meanwhile. Null, the default, is no cap of its own: only the global cap, `services.ferromancer.vm.maxConcurrentRuns`, holds.";
     };
     chat.enable = lib.mkOption {
       type = lib.types.bool;

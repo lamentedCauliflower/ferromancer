@@ -108,7 +108,12 @@
           type = "app";
           program = lib.getExe (pkgs.writeShellApplication {
             name = "options-doc";
-            text = "install -m 0644 ${optionsDoc} docs/options.md"; # run from the repo root
+            runtimeInputs = [ pkgs.git ];
+            text = ''
+              root=$(git rev-parse --show-toplevel 2>/dev/null) && [ -d "$root/docs" ] ||
+                { echo "options-doc: run it inside a Ferromancer checkout (no docs/ directory found)" >&2; exit 1; }
+              install -m 0644 ${optionsDoc} "$root/docs/options.md"
+            '';
           });
           meta.description = "Regenerate docs/options.md from the host module";
         };
@@ -242,6 +247,9 @@ ${failures ./nix/dev-vm-example.nix}";
           assert expect "bad username" (agents { "bad name" = agent; }) "not a valid Gitea username";
           assert expect "case clash" (agents { Dev = agent; dev = agent; }) "unique ignoring case";
           assert expect "operator clash" (agents { op = agent; }) "clashes with the Operator";
+          assert expect "negative cap" (agents { dev = agent // { dailyCostCap = -1; }; }) "agents.dev.dailyCostCap: -1 is negative";
+          assert lib.assertMsg (failures (agents { dev = agent // { dailyCostCap = 0; }; }) == "" && failures (agents { dev = agent // { dailyCostCap = null; }; }) == "") "a cap of 0 or null must be valid";
+          assert expect "operator named like the org" { services.ferromancer.org = "OP"; } "operator.username: `op` is the org's name";
           assert expect "undeclared provider" (agents { dev = agent // { model = "openai/m"; }; }) "provider declared";
           assert expect "missing reportsTo" (agents { dev = agent // { reportsTo = "ghost"; }; }) "no Agent named `ghost`";
           # An unknown Role is rejected by the option type.
