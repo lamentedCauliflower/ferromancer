@@ -87,9 +87,6 @@ pub struct Task {
     pub checkout: Option<String>,
 }
 
-/// How long Pi gets to settle after an abort before the Run is failed and its unit stopped.
-const ABORT_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
-
 /// Where Pi finds the Conversation's directory in a Chat Run (ferro-run binds it there), and so its session file.
 const SESSION: &str = "/conversation/session.jsonl";
 
@@ -175,6 +172,8 @@ pub struct Supervisor {
     chats: tokio::sync::Mutex<std::collections::HashMap<i64, Live>>,
     /// Run id to the signal that cancels it (`cancel`); there while its driver runs, gone before the end is recorded.
     cancels: Mutex<std::collections::HashMap<i64, Arc<tokio::sync::Notify>>>,
+    /// How long Pi gets to settle after an abort before the Run is failed and its unit stopped (`FERRO_ABORT_GRACE_SECS`, 30 s when unset or unparsable).
+    abort_grace: std::time::Duration,
 }
 
 impl Supervisor {
@@ -183,7 +182,8 @@ impl Supervisor {
         std::fs::create_dir_all(&conversations_dir)?;
         std::fs::create_dir_all(&memory_dir)?;
         let pool = Pool::new(cfg.max_concurrent_runs);
-        Ok(Arc::new(Self { cfg, db, pool, runs_dir, conversations_dir, memory_dir, chats: Default::default(), cancels: Default::default() }))
+        let abort_grace = std::time::Duration::from_secs(std::env::var("FERRO_ABORT_GRACE_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(30));
+        Ok(Arc::new(Self { cfg, db, pool, runs_dir, conversations_dir, memory_dir, chats: Default::default(), cancels: Default::default(), abort_grace }))
     }
 
     /// Startup recovery (ticket 35), before anything else starts a Run: no Run of an earlier backend is still driven, so every unit is stopped
@@ -398,7 +398,7 @@ impl Supervisor {
                     }
                     () = async { match deadline { Some(d) => tokio::time::sleep_until(d).await, None => std::future::pending().await } } => {
                         pi.abort().await?;
-                        (abandoned, deadline, abort_deadline) = (true, None, Some(tokio::time::Instant::now() + ABORT_GRACE));
+                        (abandoned, deadline, abort_deadline) = (true, None, Some(tokio::time::Instant::now() + self.abort_grace));
                         continue;
                     }
                     // A Pi that ignores the abort never settles: fail the Run, and the caller stops its unit.

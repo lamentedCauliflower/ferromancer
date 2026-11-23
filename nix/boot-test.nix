@@ -164,7 +164,7 @@ let
           nokey = { role = "implementer"; description = "its provider's key file is missing"; model = "gone/m"; reportsTo = "boss"; };
           badmodel = { role = "implementer"; description = "its model is not the provider's"; model = "anthropic/nope"; reportsTo = "boss"; };
         };
-        systemd.services.ferromancer.environment.FERRO_SWEEP_SECS = "2";
+        systemd.services.ferromancer.environment = { FERRO_SWEEP_SECS = "2"; FERRO_ABORT_GRACE_SECS = "5"; }; # the checks' own timings, not a real Ferro's
         ferromancer.providers.anthropic.apiKeyFile = "/run/host-secrets/anthropic";
         ferromancer.providers.other.apiKeyFile = "/run/host-secrets/other";
         ferromancer.providers.gone.apiKeyFile = "/run/host-secrets/gone"; # never created

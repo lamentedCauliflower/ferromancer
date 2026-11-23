@@ -57,7 +57,8 @@ assert questions() == [] and ans({"value": "Ada"}, q3["id"])[0] == 409  # its Ru
 assert ans({"value": "x"}, q3["id"], 99999)[0] == 404
 
 # A Pi that ignores the abort. The idle timeout aborts the turn of a question nobody answers (30 s), and Pi then gets a bounded
-# grace period (30 s) to settle; this one never does, so the Run is failed, its unit stopped, its Workspace wiped and released.
+# grace period (5 s here, FERRO_ABORT_GRACE_SECS in nix/boot-test.nix; 30 s is the backend's default) to settle; this one never
+# does, so the Run is failed, its unit stopped, its Workspace wiped and released.
 cid6 = chat_post("/api/conversations", {"agent": "boss"})[1]["id"]
 status, m = chat_post(f"/api/conversations/{cid6}/messages", {"text": "deaf ask text Anyone there?"})
 r6 = m["run"]
@@ -65,7 +66,9 @@ assert status == 202
 ferro.wait_until_succeeds(f"test $(curl -sf -b /tmp/op2 {ui}/api/conversations/{cid6}/questions | grep -o '\"kind\"' | wc -l) = 1")
 u6 = ferro.succeed(f"{psql} \"select workspace_user from runs where id = {r6}\"").strip()
 ferro.wait_until_succeeds(f"{psql} \"select state || ':' || exit_reason from runs where id = {r6}\" | grep -qx 'failed:abort timed out'")
-ferro.succeed(f"{psql} \"select r.ended_at - q.asked_at >= interval '60 seconds' from runs r join questions q on q.run = r.id where r.id = {r6}\" | grep -qx t")
+# Both halves of that wait are spent before the failure: the question's idle timeout (30 s, chatIdleSeconds) and the abort grace
+# (5 s, FERRO_ABORT_GRACE_SECS). A 30 s grace would end it at 60 s, so the bound is not merely loosened.
+ferro.succeed(f"{psql} \"select r.ended_at - q.asked_at >= interval '35 seconds' and r.ended_at - q.asked_at < interval '45 seconds' from runs r join questions q on q.run = r.id where r.id = {r6}\" | grep -qx t")
 ferro.succeed(f"test \"$(systemctl show -p LoadState --value ferro-run-{r6}.service)\" = not-found")
 ferro.succeed(f"test ! -e /state/workspaces/{u6}")
 ferro.fail(f"pgrep -u {u6} fake-pi")
@@ -94,7 +97,7 @@ ferro.succeed(f"{psql} \"select state from runs where id = {busy_run}\" | grep -
 wait_line(busy_run, "agent_settled")
 assert tool_out(busy_run)[-1] == "busy\n", tool_out(busy_run)
 ferro.wait_until_succeeds(ended(busy_run))
-ferro.succeed(early(busy_run, 37))  # its turn, then 30 s idle, would take longer than that
+ferro.succeed(early(busy_run, 37))  # its turn (15 s), then the 30 s idle timeout, would take 45 s; no abort grace is in it (only a Pi that ignores an abort gets one)
 ferro.wait_until_succeeds(f"test $({psql} \"select count(*) from runs where repo = 'ferro/r7'\") = 2")
 for n in [1, 2]:
     ferro.succeed(bot("boss", f"/repos/ferro/r7/issues/{n}", '{"state":"closed"}') + " -X PATCH | grep -q 201")  # or they would start again
