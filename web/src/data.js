@@ -29,8 +29,9 @@ export const redirect = (to) => {
   dispatchEvent(new PopStateEvent("popstate"));
 };
 
+// An entry `navigate` pushed says so in its state, so the one before it is a view of this app.
 export const navigate = (to) => {
-  if (to !== location.pathname + location.search) history.pushState(null, "", to);
+  if (to !== location.pathname + location.search) history.pushState({ app: true }, "", to);
   dispatchEvent(new PopStateEvent("popstate"));
 };
 
@@ -39,6 +40,12 @@ export const click = (to) => (e) => {
   if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return;
   e.preventDefault();
   navigate(to);
+};
+
+// The onClick of a pane's `close`: back to the list the Operator came from when this entry was reached from a view of this app, else a link to `plain`.
+export const close = (plain) => (e) => {
+  if (history.state?.app && !(e.metaKey || e.ctrlKey || e.shiftKey || e.button)) (e.preventDefault(), history.back());
+  else click(plain)(e);
 };
 
 export const failure = (r) => r.text().then((t) => Promise.reject(new Error(`${r.status} ${t}`)));
@@ -76,21 +83,25 @@ export const prefetch = (url) => (cache.has(url) ? Promise.resolve(cache.get(url
 const loaders = new Set();
 export const refresh = () => loaders.forEach((load) => load());
 
-// `url` polled every `every` ms when given; null for no request. Never shows another URL's data.
+// `url` polled every `every` ms when given; null for no request. Never shows another URL's data. [data, error]: the last failure (as `getJSON` words it, or the
+// network's) stays beside the data until the next success, so a view says what went wrong instead of "Loading…" and a poll that fails keeps the data.
 export function useJSON(url, every) {
-  const [state, setState] = useState(() => ({ data: cached(url), url }));
-  if (state.url !== url) setState({ data: cached(url), url });
+  const [state, setState] = useState(() => ({ data: cached(url), url, error: null }));
+  if (state.url !== url) setState({ data: cached(url), url, error: null });
   useEffect(() => {
     if (!url) return;
     let stale = false;
-    const load = () => getJSON(url).then((data) => !stale && setState({ data, url }), () => {});
+    const load = () => getJSON(url).then((data) => !stale && setState({ data, url, error: null }), (e) => !stale && setState((s) => ({ ...s, error: e.message })));
     load();
     loaders.add(load);
     const t = every && setInterval(load, every);
     return () => { stale = true; clearInterval(t); loaders.delete(load); };
   }, [url, every]);
-  return state.data;
+  return [state.data, state.error];
 }
+
+// What a view shows in place of its data: "Loading…", or why there is none.
+export const loading = (what, error) => (error ? `Could not load ${what}: ${error}` : "Loading…");
 
 // A live Run's transcript over SSE: each event upserts one entry by index, so a reconnect (the browser resumes with Last-Event-ID) cannot duplicate any.
 // null for no stream. Every step also tells the shell (a "step" event on the window), which flares the open Run's light; `onEnd` runs when the Run is over.

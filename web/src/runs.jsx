@@ -1,5 +1,5 @@
 // The Task Run list (`runs`): what the URL's query filters it by, 60 a page, newest first. The query is the command's flags (`runsLink` in line.js).
-import { click, useJSON } from "./data.js";
+import { click, loading, useJSON } from "./data.js";
 import { ITEM, runsLink } from "./line.js";
 
 export const duration = (r) => {
@@ -25,12 +25,12 @@ const heading = (f) => {
 
 export function RunsView({ search }) {
   const f = Object.fromEntries(new URLSearchParams(search));
-  const page = useJSON(runsApi(search));
+  const [page, error] = useJSON(runsApi(search));
   const more = page?.next && runsLink({ ...f, before: page.next });
   return (
     <section className="runs">
       <h1>{heading(f)}</h1>
-      {!page ? <p>Loading…</p> : !page.runs.length ? <p>No Task Runs.</p> : page.runs.map((r) => (
+      {!page ? <p>{loading("Task Runs", error)}</p> : !page.runs.length ? <p>No Task Runs.</p> : page.runs.map((r) => (
         <a key={r.id} href={`/runs/${r.id}`} onClick={click(`/runs/${r.id}`)} className="run">
           <span className="id">#{r.id}</span>
           <span className="agent">{r.agent}</span>

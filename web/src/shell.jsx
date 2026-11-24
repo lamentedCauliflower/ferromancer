@@ -91,7 +91,13 @@ function Line({ path, ferro }) {
     addEventListener("keydown", on);
     return () => removeEventListener("keydown", on);
   }, []);
+  const busy = useRef(false); // a start or a check is on its way: another Enter would do it twice
   const enter = async () => {
+    if (busy.current) return;
+    busy.current = true;
+    try { await go(); } finally { busy.current = false; }
+  };
+  const go = async () => {
     if (asking) return (setText(""), setOut(await answer(text)));
     let c = parse(text, ferro);
     if (c.type === "empty") return;
@@ -158,10 +164,10 @@ export function Shell({ children }) {
   const wanted = useRoute();
   const shown = useShown(wanted);
   const r = route(shown.split("?")[0]);
-  const agents = useJSON("/api/agents", 5000) ?? [];
-  const runs = useJSON("/api/runs?limit=60", 5000)?.runs ?? [];
+  const agents = useJSON("/api/agents", 5000)[0] ?? [];
+  const runs = useJSON("/api/runs?limit=60", 5000)[0]?.runs ?? [];
   // The Agent being viewed: the Agent page's own, or the Agent of the open Run or Conversation.
-  const open = useJSON(r.view === "run" ? `/api/runs/${r.id}` : r.view === "chat" ? `/api/conversations/${r.id}` : null);
+  const [open] = useJSON(r.view === "run" ? `/api/runs/${r.id}` : r.view === "chat" ? `/api/conversations/${r.id}` : null);
   const here = r.view === "agent" ? r.id : open?.agent;
   // Each step of the open Run's stream (data.js) flares its Agent's light; a view of its own starts from none.
   const [steps, setSteps] = useState(0);
