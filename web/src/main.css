@@ -17,6 +17,13 @@ body { margin: 0; background: var(--field); color: var(--bone); }
 /* What the line answers goes right under it, over the tree, so nothing moves. */
 .line output { position: absolute; left: 0; right: 0; top: 100%; box-sizing: border-box; padding: 10px 24px; background: var(--pane); border-bottom: 1px solid var(--line); font: 16px/1.5 ui-monospace, "DejaVu Sans Mono", monospace; white-space: pre-wrap; }
 .line output:empty { padding: 0; border: 0; }
+/* Tab's candidates, a row of options; the one walked to is ochre. */
+.line output ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0 2ch; }
+.line output li { cursor: pointer; }
+.line output li[aria-selected="true"] { color: var(--ochre); text-decoration: underline; text-underline-offset: 3px; }
+/* `⇥` stands in for Tab where there is no Tab key. */
+.line .tab { all: unset; display: none; cursor: pointer; color: var(--dim); border: 1px solid var(--line); padding: 0 .4em; }
+@media (pointer: coarse) { .line .tab { display: block; } }
 
 .tree { grid-area: tree; overflow: auto; padding: 72px 16px 56px 32px; }
 .canvas { position: relative; }
@@ -38,6 +45,9 @@ body { margin: 0; background: var(--field); color: var(--bone); }
 /* What the Agent needs of the Operator (clay means "needs you"), under its Title; on "you", the Escalation links. */
 .node .need { position: absolute; left: 14px; top: 6px; white-space: nowrap; font-size: 11px; letter-spacing: .06em; color: var(--clay); }
 .node .need a:hover { text-decoration: underline; }
+/* The Agents the half-typed line names (and their links to their manager) stand out; the rest dim. */
+.hinting a.node:not(.hint), .hinting .canvas path:not(.hint) { opacity: .2; }
+.canvas path.hint { stroke: var(--ochre); opacity: 1; }
 
 .answer { grid-area: answer; min-width: 0; overflow: auto; }
 .ticker { grid-area: ticker; display: flex; gap: 18px; flex-wrap: wrap; padding: 10px 24px; font-size: 12px; color: var(--dim); }

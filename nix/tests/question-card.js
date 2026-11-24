@@ -1,6 +1,9 @@
 // The built SPA in headless Chromium (argv: chromium, the built web assets) against a mock API. The Conversation pane (ticket command-line-ui/06, replacing the chat page):
 // after a reload the live Run is found from the Conversation, its saved transcript is drawn until its stream replays the questions, and each kind of question is answered
 // in the pane (keys, click, typed text, Esc); the composer's keys; `chat <name> [message]`, `chat <id>` and `chats [--agent A]`; Markdown, with HTML in it never an element.
+// The shell keys (ticket command-line-ui/09): Tab completes a command, subcommand, flag or value (Agent, state, trigger, repository, live Run id), a second Tab lists the
+// candidates as a listbox and further ones walk it; ↑/↓ history, across a reload, capped at 200 and in memory when storage is refused; Ctrl-C and Esc (which also withdraws a
+// `[y/N]` and frees the lights the output covered); the `⇥` button on a coarse pointer; the lights the half-typed line names, and the dimming of the rest.
 // The Agent note (ticket command-line-ui/07, replacing the Agent page of ticket 44): everything about an Agent beside the tree; `agent unpause` and the note's
 // own control ask `[y/N]` on the line (declined by default, never a browser dialog, cleared by a navigation), a not-paused Agent is an error line, and the last
 // unpause (who, when) is shown.
@@ -203,7 +206,7 @@ const server = http.createServer((req, res) => {
 
 let proc;
 process.on("unhandledRejection", e => (console.error(e), proc?.kill(), process.exit(1)));
-setTimeout(() => (console.error("timeout"), proc?.kill(), process.exit(1)), 90000);
+setTimeout(() => (console.error("timeout"), proc?.kill(), process.exit(1)), 150000);
 const disabled = b => `(${b}.disabled || ${b}.getAttribute("aria-disabled") === "true")`;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 server.listen(0, "127.0.0.1", async () => {
@@ -1084,6 +1087,226 @@ server.listen(0, "127.0.0.1", async () => {
   assert.strictEqual(await ev(`document.querySelector(".pi-cancel")`), null);
   noDialogs();
   paneRuns = false;
+
+  // The shell keys (ticket command-line-ui/09). Tab completes the common prefix of what can come next, a second Tab with nothing more to complete lists the candidates under
+  // the prompt as a listbox, and each further Tab walks them. ↑/↓ walk the commands run before, kept across a reload; Ctrl-C clears the line, Esc clears the output and leaves it.
+  // On a coarse pointer a `⇥` button does Tab. The Agents the half-typed line names come up in the tree, and the rest dim.
+  liveBoss = true; paused = false; // Run 11 (boss) is live, Run 12 (dev) failed, only nap is paused
+  const tab = () => key("Tab", { code: "Tab", windowsVirtualKeyCode: 9 });
+  const escape = () => key("Escape", { code: "Escape", windowsVirtualKeyCode: 27 });
+  const up = () => key("ArrowUp", { code: "ArrowUp", windowsVirtualKeyCode: 38 });
+  const down = () => key("ArrowDown", { code: "ArrowDown", windowsVirtualKeyCode: 40 });
+  const ctrlC = () => key("c", { code: "KeyC", windowsVirtualKeyCode: 67, modifiers: 2 });
+  const lineIs = (v) => until(`document.querySelector(${JSON.stringify(LINE)}).value === ${JSON.stringify(v)}`, `the line to read ${v}`);
+  const options = () => ev(`[...document.querySelectorAll('output [role="option"]')].map((o) => o.textContent)`);
+  const listed = (words) => until(`JSON.stringify([...document.querySelectorAll('output [role="option"]')].map((o) => o.textContent)) === ${JSON.stringify(JSON.stringify(words))}`, `the list ${words}`);
+  const ready = async () => (await open("/"), await until(`!!document.querySelector(${JSON.stringify(light("constructor"))})`, "the tree"));
+  // A Tab that completes: the line reads `to`, and nothing is listed. A double Tab: the line stays, and the candidates are listed.
+  const completes = async (typedText, to) => { await typed(typedText); await tab(); await lineIs(to); assert.deepStrictEqual(await options(), [], `${typedText}: no list`); };
+  const lists = async (typedText, words, stays = typedText) => { await typed(typedText); await tab(); await tab(); await listed(words); assert.strictEqual(await lineValue(), stays, `${typedText}: the line stays`); };
+  await ready();
+  // A command, with its prefix first (agent, agents), then the list; a lone candidate gets a space.
+  await typed("ag");
+  await tab();
+  await lineIs("agent");
+  assert.deepStrictEqual(await options(), [], "the first Tab only completes");
+  await tab();
+  await listed(["agent", "agents"]);
+  // The list is a listbox: the line is its combobox, controlling it, and the highlighted option is the line's aria-activedescendant. None is highlighted until a Tab walks to it.
+  const aria = () => ev(`(() => { const l = document.querySelector(${JSON.stringify(LINE)}), box = document.querySelector('output [role="listbox"]'); return { role: l.getAttribute("role"), expanded: l.getAttribute("aria-expanded"), controls: l.getAttribute("aria-controls") === box?.id, active: l.getAttribute("aria-activedescendant") && document.getElementById(l.getAttribute("aria-activedescendant"))?.textContent, selected: [...box.querySelectorAll('[role="option"]')].filter((o) => o.getAttribute("aria-selected") === "true").map((o) => o.textContent) }; })()`);
+  assert.deepStrictEqual(await aria(), { role: "combobox", expanded: "true", controls: true, active: null, selected: [] });
+  await tab();
+  await lineIs("agent");
+  assert.deepStrictEqual(await aria(), { role: "combobox", expanded: "true", controls: true, active: "agent", selected: ["agent"] });
+  await tab();
+  await lineIs("agents");
+  assert.deepStrictEqual(await aria(), { role: "combobox", expanded: "true", controls: true, active: "agents", selected: ["agents"] });
+  await tab();
+  await lineIs("agent"); // round again
+  await key("x", { text: "x" });
+  assert.deepStrictEqual([await options(), await ev(`document.querySelector(${JSON.stringify(LINE)}).getAttribute("aria-expanded")`), await ev(`document.querySelector(${JSON.stringify(LINE)}).hasAttribute("aria-activedescendant")`)], [[], "false", false], "a key closes the list");
+  // A click on an option takes it.
+  await lists("ru", ["run", "runs"], "run"); // `ru` first completes to `run`
+  await ev(`[...document.querySelectorAll('output [role="option"]')].find((o) => o.textContent === "runs").click()`);
+  await lineIs("runs");
+  assert.deepStrictEqual(await options(), []);
+  await completes("hel", "help ");
+  await completes("help ru", "help run");
+  await lists("help ru", ["run", "runs"], "help run"); // `help ru` completed to `help run`, which two commands start with
+  // A subcommand, and the Agent or Run it takes beside it.
+  await completes("run ca", "run cancel ");
+  await lists("run ", ["cancel", "11", "12"]);
+  await completes("agent unp", "agent unpause ");
+  // A flag: its prefix, the list of all, and not one already given.
+  await completes("runs --st", "runs --state ");
+  await lists("runs --", ["--agent", "--state", "--repo", "--trigger", "--item", "--before"]);
+  await lists("runs --state failed --", ["--agent", "--repo", "--trigger", "--item", "--before"]);
+  await completes("chats ", "chats --agent ");
+  // Each kind of value. A state or trigger:
+  await completes("runs --state ru", "runs --state running ");
+  await lists("runs --state ", ["starting", "running", "succeeded", "failed", "timed_out", "cancelled", "interrupted"]);
+  await lists("runs --state s", ["starting", "succeeded"], "runs --state s");
+  await completes("runs --trigger rev", "runs --trigger review ");
+  await lists("runs --trigger ", ["issue", "review", "rework"]);
+  // An Agent: any for --agent; only the chatable ones for `chat` and `memory`; only the paused ones for `agent unpause`.
+  await completes("runs --agent n", "runs --agent nap ");
+  await lists("chats --agent ", ["boss", "dev", "pa", "nap", "sick", "ok", "constructor", "valueOf"]);
+  await lists("chat ", ["boss", "dev"]);
+  await completes("chat d", "chat dev ");
+  await lists("memory ", ["boss", "dev"]);
+  await completes("memory b", "memory boss ");
+  await completes("agent unpause ", "agent unpause nap ");
+  await completes("agent unpause n", "agent unpause nap ");
+  await lists("agent ", ["unpause", "boss", "dev", "pa", "nap", "sick", "ok", "constructor", "valueOf"]);
+  // A repository seen in recent Runs, for --repo and --item (which goes on to the number).
+  await completes("runs --repo f", "runs --repo ferro/r ");
+  await completes("runs --item f", "runs --item ferro/r#");
+  // A live Task Run id for `run cancel` (11 is live, 12 is not); the Run ids seen recently for `run`.
+  await completes("run cancel ", "run cancel 11 ");
+  await lists("run 1", ["11", "12"]);
+  // Nothing to offer: a message, an id, a second Agent. Tab does nothing, twice over.
+  for (const t of ["chat dev hello wor", "chat dev ", "run 11 ", "zzz ", "runs --bogus ", "runs --before "]) {
+    await typed(t); await tab(); await tab(); await sleep(100);
+    assert.deepStrictEqual([await lineValue(), await options()], [t, []], `${t}: Tab does nothing`);
+  }
+  // In the middle of the line the word under the caret is the one completed.
+  await typed("runs --st --agent dev");
+  await ev(`document.querySelector(${JSON.stringify(LINE)}).setSelectionRange(9, 9)`);
+  await tab();
+  await lineIs("runs --state --agent dev");
+  // Tab leaves the focus where it was.
+  assert.strictEqual(await ev(`document.activeElement === document.querySelector(${JSON.stringify(LINE)})`), true);
+
+  // History: ↑/↓ walk the commands run before without the same one twice running, bringing back what was being typed when they come back down, and it survives a reload.
+  await submit("agents");
+  await submit("home");
+  await submit("home");
+  await typed("dra");
+  await up(); await lineIs("home");
+  await up(); await lineIs("agents");
+  await down(); await lineIs("home");
+  await down(); await lineIs("dra");
+  await ready(); // a reload
+  await typed("");
+  await up(); await lineIs("home");
+  await up(); await lineIs("agents");
+  // The last 200 are kept, in local storage, and the oldest goes.
+  await ev(`localStorage.setItem("ferro.history", JSON.stringify(Array.from({ length: 200 }, (_, i) => "c" + i)))`);
+  await ready();
+  await submit("home");
+  assert.deepStrictEqual(await ev(`(h => [h.length, h[0], h.at(-1)])(JSON.parse(localStorage.getItem("ferro.history")))`), [200, "c1", "home"]);
+  // Storage that is not there (here: refusing every access) leaves the history in memory alone, for as long as the page lives.
+  const nostore = (await cdp("Page.addScriptToEvaluateOnNewDocument", { source: `Object.defineProperty(window, "localStorage", { get() { throw new Error("denied"); } })` })).result.identifier;
+  await ready();
+  await submit("agents");
+  await submit("home");
+  await typed("");
+  await up(); await lineIs("home");
+  await up(); await lineIs("agents");
+  await cdp("Page.removeScriptToEvaluateOnNewDocument", { identifier: nostore });
+  await ready();
+
+  // Ctrl-C clears the line (and the output with it); Esc clears the output and leaves the line, with what was typed still in it.
+  await submit("zzz");
+  await outputHas("no such command: zzz");
+  assert.strictEqual(await lineValue(), "zzz");
+  await ctrlC();
+  await lineIs("");
+  assert.strictEqual(await output(), "");
+  assert.strictEqual(await ev(`document.activeElement === document.querySelector(${JSON.stringify(LINE)})`), true, "Ctrl-C stays on the line");
+  await submit("zzz");
+  await outputHas("no such command: zzz");
+  await escape();
+  await until(`document.querySelector("output").innerText === "" && document.activeElement !== document.querySelector(${JSON.stringify(LINE)})`, "Esc to clear the output and leave the line");
+  assert.strictEqual(await lineValue(), "zzz");
+  // The output covers the lights under it until it is cleared: after `help` a click on a light lands on the output, and after Esc on the light.
+  await submit("help");
+  await outputHas("help [command]");
+  const where = await ev(`(() => { const r = document.querySelector(${JSON.stringify(light("boss"))}).querySelector(".dot").getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
+  const topAt = () => ev(`(e => e.closest("output") ? "output" : e.closest("a.node")?.getAttribute("aria-label"))(document.elementFromPoint(${where[0]}, ${where[1]}))`);
+  assert.strictEqual(await topAt(), "output", "help covers boss's light");
+  await escape();
+  await until(`document.querySelector("output").innerText === ""`, "the help cleared");
+  assert.strictEqual(await topAt(), "boss, Lead planner: working", "the light is under the pointer once the output is gone");
+  for (const type of ["mousePressed", "mouseReleased"]) await cdp("Input.dispatchMouseEvent", { type, x: where[0], y: where[1], button: "left", clickCount: 1 });
+  await until(`location.pathname === "/agents/boss"`, "a click on the light after Esc");
+  // Esc also withdraws a pending `[y/N]`: the next Enter is a command of its own, not the answer, and nothing was posted.
+  paused = true; // pa has to be paused to be asked about
+  const before = unpauses.length;
+  await submit("agent unpause pa");
+  await outputHas("unpause pa? It may spend up to its daily cost cap again from now. [y/N]");
+  await escape();
+  await until(`document.querySelector("output").innerText === ""`, "the question withdrawn");
+  await submit("y");
+  await outputHas("ferro: no such command: y");
+  assert.strictEqual(unpauses.length, before, "nothing posted");
+  await submit("agent unpause pa");
+  await outputHas("[y/N]");
+  await ctrlC();
+  await until(`document.querySelector("output").innerText === ""`, "the question withdrawn by Ctrl-C");
+  paused = false;
+
+  // Live hinting: the Agents the half-typed line names come up in the tree, with their link to their manager, and the rest dim. A line naming nobody changes nothing.
+  await ready();
+  const hinted = async (names) => until(`JSON.stringify([...document.querySelectorAll("a.node.hint")].map((a) => a.getAttribute("aria-label").split(",")[0]).sort()) === ${JSON.stringify(JSON.stringify(names))}`, `${names} lit by ${await lineValue()}`);
+  const looks = () => ev(`Object.fromEntries([...document.querySelectorAll("a.node")].map((a) => [a.getAttribute("aria-label").split(",")[0], getComputedStyle(a).opacity]))`);
+  const links = () => ev(`[...document.querySelectorAll(".canvas path")].map((p) => [p.classList.contains("hint"), getComputedStyle(p).opacity])`);
+  const nobody = async (t) => { await typed(t); await sleep(150); assert.strictEqual(await ev(`document.querySelectorAll("a.node.hint").length`), 0, `${t}: nobody lit`); assert(Object.values(await looks()).every((o) => o === "1"), `${t}: nothing dimmed`); };
+  await nobody("");
+  // An Agent argument.
+  await typed("agent dev");
+  await hinted(["dev"]);
+  const dim = await looks();
+  assert.deepStrictEqual(Object.entries(dim).filter(([, o]) => o === "1").map(([n]) => n), ["dev"], "the others dim");
+  assert(Object.entries(dim).filter(([n]) => n !== "dev").every(([, o]) => +o < 0.5));
+  const devLeft = await ev(`parseFloat(document.querySelector(${JSON.stringify(light("dev"))}).style.left)`);
+  assert.deepStrictEqual(await ev(`[...document.querySelectorAll(".canvas path.hint")].map((p) => p.getAttribute("d").includes("H" + ${devLeft} + " "))`), [true], "the link of dev to its manager");
+  const paths = await links();
+  assert(paths.filter(([h]) => !h).every(([, o]) => +o < 1) && paths.filter(([h]) => h).every(([, o]) => +o === 1) && paths.some(([h]) => h), "the other links dim");
+  await typed("chat boss hello there"); await hinted(["boss"]);
+  await typed("agent unpause nap"); await hinted(["nap"]);
+  await typed("runs --agent dev --state running"); await hinted(["boss", "dev"]); // dev by name, boss by the state its Run 11 is in
+  await typed("agent bo"); await sleep(150);
+  assert.strictEqual(await ev(`document.querySelectorAll("a.node.hint").length`), 0, "a half-typed name names nobody yet");
+  // A typed Run id's Agent (11 is boss's, 12 dev's).
+  await typed("run 11"); await hinted(["boss"]);
+  await typed("run cancel 12"); await hinted(["dev"]);
+  // The Agents with Runs in a typed state, or on a typed item.
+  await typed("runs --state running"); await hinted(["boss"]);
+  await typed("runs --state failed"); await hinted(["dev"]);
+  await typed("runs --item ferro/r#12"); await hinted(["dev"]);
+  await typed("runs --item ferro/r#11 --state failed"); await hinted(["boss", "dev"]);
+  await nobody("runs --state cancelled"); // a state no Run is in
+  await nobody("runs --state");
+  await nobody("zzz");
+  await nobody("home");
+  // Clearing the line puts the tree back.
+  await typed("agent dev"); await hinted(["dev"]);
+  await ctrlC();
+  await hinted([]);
+  assert(Object.values(await looks()).every((o) => o === "1"));
+
+  // On a coarse pointer a `⇥` button at the end of the line does what Tab does; on a fine one it is not there.
+  assert.strictEqual(await ev(`getComputedStyle(document.querySelector("button.tab")).display`), "none", "no ⇥ with a fine pointer");
+  await cdp("Emulation.setDeviceMetricsOverride", { width: 400, height: 800, deviceScaleFactor: 1, mobile: true });
+  await cdp("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+  await ready();
+  assert.strictEqual(await ev(`matchMedia("(pointer: coarse)").matches`), true);
+  assert.strictEqual(await ev(`document.querySelector("button.tab").innerText`), "⇥");
+  const tabAt = await ev(`(() => { const r = document.querySelector("button.tab").getBoundingClientRect(), l = document.querySelector(${JSON.stringify(LINE)}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, after: r.left >= l.right - 1 }; })()`);
+  assert.strictEqual(tabAt.after, true, "at the end of the line");
+  const tap = async () => { for (const type of ["mousePressed", "mouseReleased"]) await cdp("Input.dispatchMouseEvent", { type, x: tabAt.x, y: tabAt.y, button: "left", clickCount: 1 }); };
+  await typed("ag");
+  await tap();
+  await lineIs("agent");
+  assert.strictEqual(await ev(`document.activeElement === document.querySelector(${JSON.stringify(LINE)})`), true, "the line keeps the focus (and the phone its keyboard)");
+  await tap();
+  await listed(["agent", "agents"]);
+  await tap();
+  await lineIs("agent");
+  assert.strictEqual(await ev(`document.querySelector("button.tab").getAttribute("aria-label")`), "Complete (Tab)");
+  await cdp("Emulation.setTouchEmulationEnabled", { enabled: false });
+  await cdp("Emulation.clearDeviceMetricsOverride", {});
 
   // Under 760px: one column, the line, the tree (fitting), the answer, the ticker, and no sideways scroll of the page.
   await cdp("Emulation.setDeviceMetricsOverride", { width: 400, height: 800, deviceScaleFactor: 1, mobile: false });

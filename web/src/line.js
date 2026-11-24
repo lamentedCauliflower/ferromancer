@@ -1,14 +1,14 @@
 // The command line's grammar: line text plus the Ferro's data in, what to do out. No DOM, so nothing here needs a browser to run; the browser
 // check drives it through the line. The first word is the command; there are no aliases and no bare-word commands.
 //
-// COMMANDS is the one grammar. Parsing, `help`, and (tickets 05-09) confirmations, completion and live hinting all read it, so none has a grammar of its own.
+// COMMANDS is the one grammar. Parsing, `help`, confirmations, completion and live hinting all read it, so none has a grammar of its own.
 // A command or subcommand spec is
 //   { about, example, go(args, flags, ferro),   what `help` says, and what to do: print, open a view, or fail
 //     args?: [{ name, pattern?, from?, optional?, rest? }],   positionals, in order; `rest`: the raw remainder of the line, flags not looked for
 //     flags?: { name: { meta, values? | pattern? | from? } },  `--name value`, anywhere after the command; `meta` is the value as `help` shows it
 //     sub?: { verb: spec } }                    `run cancel 431`: the word after the command picks the spec that parses the rest
-// A value comes from `values` (a fixed list, checked), `pattern` (checked) or `from`, the Ferro data the completer offers it from
-// ("agents", "repos", "runs"); `from` alone is not checked, since the list may be stale or short.
+// A value comes from `values` (a fixed list, checked), `pattern` (checked) or `from`, the Ferro data the completer offers it from and the hinter reads the Agents it names
+// from (SOURCES below); `from` alone is not checked, since the list may be stale or short.
 //
 // parse(line, { agents, runs }) is one of
 //   { type: "empty" }                        a blank line: do nothing
@@ -21,6 +21,9 @@
 // and each carries `tokens`, the words of the line with their spans: { text, start, end, as, spec? }. `as` is "command", "sub", "flag", "value", "arg" or "rest" for
 // what the word was taken for (none for one that was not reached), `spec` the arg or flag spec it fills. They are there even for an error, so a half-typed line can be
 // completed and hinted.
+//
+// complete(line, caret, ferro) is { start, end, words, common }: the word under the caret (its span in the line), what can take its place, and their longest common prefix.
+// hint(line, ferro) is the names of the Agents the line names, none when it names nobody.
 
 export const ID = /^\d+$/;
 const NAME = /^\S+$/;
@@ -29,16 +32,35 @@ export const STATES = ["starting", "running", "succeeded", "failed", "timed_out"
 export const live = (r) => r.state === "starting" || r.state === "running";
 const TRIGGERS = ["issue", "review", "rework"];
 
+// Where a value comes from: `words(ferro)` what the completer offers, `hint(value, ferro)` the Agents the value names. Only what the latest 60 Runs and the Agents list hold is known.
+// ponytail: so a Run older than the latest 60 is not completed and names no Agent; the lights only know those Runs either.
+const taskRuns = ({ runs }) => runs.filter((r) => r.conversation == null);
+const agentsWhere = (f) => ({ words: ({ agents }) => agents.filter(f).map((a) => a.name), hint: (v, { agents }) => agents.filter((a) => a.name === v).map((a) => a.name) });
+const agentsOf = (f) => (v, ferro) => [...new Set(taskRuns(ferro).filter((r) => f(r, v)).map((r) => r.agent))];
+const ofRun = agentsOf((r, v) => String(r.id) === v);
+const repos = (ferro) => [...new Set(ferro.runs.map((r) => r.repo).filter(Boolean))];
+const SOURCES = {
+  agents: agentsWhere(() => true),
+  chatable: agentsWhere((a) => a.chatable),
+  paused: agentsWhere((a) => a.paused),
+  runs: { words: (ferro) => taskRuns(ferro).map((r) => String(r.id)), hint: ofRun },
+  live: { words: (ferro) => taskRuns(ferro).filter(live).map((r) => String(r.id)), hint: ofRun },
+  repos: { words: repos },
+  items: { words: (ferro) => repos(ferro).map((r) => `${r}#`), hint: agentsOf((r, v) => `${r.repo}#${r.issue}` === v) },
+  states: { hint: agentsOf((r, v) => r.state === v) },
+  commands: { words: () => Object.keys(COMMANDS).sort() },
+};
+
 const COMMANDS = {
   home: { about: "who is working, and what needs you", example: "home", go: () => ({ to: "/" }) },
   runs: {
     about: "Task Runs, 60 a page, newest first", example: "runs --agent tomas --state failed",
     flags: {
       agent: { meta: "A", from: "agents" },
-      state: { meta: "S", values: STATES },
+      state: { meta: "S", values: STATES, from: "states" },
       repo: { meta: "R", from: "repos" },
       trigger: { meta: "T", values: TRIGGERS },
-      item: { meta: "repo#N", pattern: ITEM },
+      item: { meta: "repo#N", pattern: ITEM, from: "items" },
       before: { meta: "ID", pattern: ID },
     },
     go: (_, flags) => {
@@ -52,7 +74,7 @@ const COMMANDS = {
     go: ([id]) => ({ to: `/runs/${id}`, check: { url: `/api/runs/${id}`, error: `run: no Task Run ${id}`, then: (r) => (r.conversation != null ? { to: `/chat/${r.conversation}` } : undefined) } }),
     sub: {
       cancel: {
-        args: [{ name: "id", pattern: ID, from: "runs" }], about: "stop a live Task Run, after asking", example: "run cancel 431",
+        args: [{ name: "id", pattern: ID, from: "live" }], about: "stop a live Task Run, after asking", example: "run cancel 431",
         go: ([id]) => ({
           confirm: cancelConfirm(id),
           check: {
@@ -69,7 +91,7 @@ const COMMANDS = {
     go: ([name]) => ({ to: `/agents/${encodeURIComponent(name)}`, check: { url: `/api/agents/${encodeURIComponent(name)}`, error: `agent: no Agent named ${name}` } }),
     sub: {
       unpause: {
-        args: [{ name: "name", pattern: NAME, from: "agents" }], about: "let a paused Agent spend again, after asking", example: "agent unpause tomas",
+        args: [{ name: "name", pattern: NAME, from: "paused" }], about: "let a paused Agent spend again, after asking", example: "agent unpause tomas",
         go: ([name]) => ({
           confirm: unpauseConfirm(name),
           check: { url: `/api/agents/${encodeURIComponent(name)}`, error: `agent unpause: no Agent named ${name}`, then: (a) => (a.paused ? undefined : { error: `agent unpause: ${name} is not paused` }) },
@@ -82,7 +104,7 @@ const COMMANDS = {
     go: (_, flags) => ({ to: flags.agent ? `/chat?agent=${encodeURIComponent(flags.agent)}` : "/chat" }),
   },
   chat: {
-    args: [{ name: "name|id", pattern: NAME, from: "agents" }, { name: "message…", optional: true, rest: true }],
+    args: [{ name: "name|id", pattern: NAME, from: "chatable" }, { name: "message…", optional: true, rest: true }],
     about: "start a Conversation with an Agent, sending the message if given, or open one by its id", example: "chat maren what broke last night?",
     // A number is a Conversation's id, anything else an Agent's name.
     go: ([who, message]) => !ID.test(who) ? { start: { agent: who, message } }
@@ -90,7 +112,7 @@ const COMMANDS = {
       : { to: `/chat/${who}`, check: { url: `/api/conversations/${who}`, error: `chat: no Conversation ${who}` } },
   },
   memory: {
-    args: [{ name: "name", pattern: NAME, from: "agents" }], about: "open an Agent's note at its Chat Memory editor", example: "memory maren",
+    args: [{ name: "name", pattern: NAME, from: "chatable" }], about: "open an Agent's note at its Chat Memory editor", example: "memory maren",
     go: ([name]) => ({
       to: `/agents/${encodeURIComponent(name)}?memory`,
       check: { url: `/api/agents/${encodeURIComponent(name)}`, error: `memory: no Agent named ${name}`, then: (a) => (a.chatable ? undefined : { error: `memory: ${name} is not chatable` }) },
@@ -194,4 +216,37 @@ function distance(a, b) {
     }
   }
   return row[b.length];
+}
+
+// The word under the caret and what can take its place, read from the tokens of the line before it: the grammar says what comes next (a subcommand, a positional's values,
+// a flag not given yet, or the value of the flag just typed). The word is replaced whole, but only its part before the caret says what it must start with.
+export function complete(line, caret, ferro) {
+  const under = [...line.matchAll(/\S+/g)].find((m) => m.index < caret && caret <= m.index + m[0].length);
+  const [start, end] = under ? [under.index, under.index + under[0].length] : [caret, caret];
+  const prefix = line.slice(start, caret);
+  const { tokens } = parse(line.slice(0, start), ferro);
+  const valuesOf = (s) => s.values ?? SOURCES[s.from]?.words?.(ferro) ?? [];
+  let words = [];
+  const [cmd, second] = tokens, last = tokens.at(-1);
+  if (!cmd) words = SOURCES.commands.words();
+  else if (cmd.as === "command" && last.as) {
+    const sub = second?.as === "sub";
+    const spec = sub ? COMMANDS[cmd.text].sub[second.text] : COMMANDS[cmd.text];
+    const rest = tokens.slice(sub ? 2 : 1);
+    const next = spec.args?.[rest.filter((t) => t.as === "arg").length]; // a flag awaits its value, or the next positional
+    if (last.as === "flag") words = valuesOf(last.spec);
+    else if (last.as !== "rest" && !next?.rest) {
+      const given = rest.filter((t) => t.as === "flag").map((t) => t.text);
+      words = [...(tokens.length === 1 ? Object.keys(spec.sub ?? {}) : []), ...(next ? valuesOf(next) : []), ...Object.keys(spec.flags ?? {}).map((f) => `--${f}`).filter((f) => !given.includes(f))];
+    }
+  }
+  words = [...new Set(words.filter((w) => w.startsWith(prefix)))];
+  const common = words.reduce((c, w) => { let i = 0; while (i < c.length && c[i] === w[i]) i++; return c.slice(0, i); }, words[0] ?? "");
+  return { start, end, words, common };
+}
+
+// The names of the Agents the line names: an Agent argument, the Agent of a typed Run id, the Agents with Runs in a typed state or on a typed item (each value's `from`).
+export function hint(line, ferro) {
+  const { tokens } = parse(line, ferro);
+  return [...new Set(tokens.flatMap((t) => (t.as === "arg" || t.as === "value" ? SOURCES[t.spec.from]?.hint?.(t.text, ferro) ?? [] : [])))];
 }
