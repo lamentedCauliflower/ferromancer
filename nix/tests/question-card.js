@@ -501,8 +501,13 @@ server.listen(0, "127.0.0.1", async () => {
   await noteIn("broken: no key");
   await open("/agents/boss");
   await noteIn("Lead planner (implementer) · m · reports to you");
-  assert.deepStrictEqual(await ev(`[...document.querySelectorAll(".note h2")].map((h) => h.innerText)`), ["Task Runs", "Conversations", "Chat Memory"]);
+  assert.deepStrictEqual(await ev(`[...document.querySelectorAll(".note h2")].map((h) => h.textContent)`), ["Task Runs", "Conversations", "Chat Memory"]);
   assert.deepStrictEqual(await ev(`[...document.querySelectorAll(".note .convs a.run")].map((a) => a.getAttribute("href"))`), ["/chat/42", "/chat/3"], "its Conversations, newest first, each a link");
+  // `new` beside Conversations starts one with the Agent and opens it, as `chat boss` does.
+  const madeBefore = created.length;
+  await ev(`[...document.querySelectorAll(".note button")].find((b) => b.textContent === "new").click()`);
+  await until(`location.pathname.startsWith("/chat/") && location.pathname !== "/chat/42" && !!document.querySelector(".pi textarea")`, "new: the new Conversation");
+  assert.deepStrictEqual(created.slice(madeBefore), ["boss"], "new: one Conversation, with boss");
   await open("/agents/nobody");
   await text("Could not load Agent: 404 no such Agent");
   // `agent unpause` on an Agent that is not paused, or not there, is an error line and asks nothing.
@@ -629,6 +634,12 @@ server.listen(0, "127.0.0.1", async () => {
     assert.deepStrictEqual(placed, first, `the line and the tree on ${p}`);
   }
   assert.strictEqual(await ev(`document.querySelector("output").getAttribute("aria-live")`), "polite");
+  // An empty line shows examples of what it takes, naming an Agent of this Ferro, and the row under it says how to use it (ticket command-line-ui/12).
+  assert.strictEqual(await ev(`document.querySelector(${JSON.stringify(LINE)}).placeholder`), "runs --state failed   agent boss   chat boss");
+  assert.strictEqual(await ev(`document.querySelector(".line .hint").innerText`), "/ to type · Tab completes · ↑↓ history · help lists what it takes");
+  // The top bar over the line: `ferro`, home; the clock in UTC; `sign out` (its click is with `logout`, below).
+  assert.deepStrictEqual(await ev(`[...document.querySelector("header.top").children].map((e) => [e.tagName, e.innerText, e.getAttribute("href")])`).then((r) => r.map(([t, x, h]) => [t, /^\d\d:\d\d UTC$/.test(x) ? "HH:MM UTC" : x, h])),
+    [["A", "ferro", "/"], ["SPAN", "HH:MM UTC", null], ["BUTTON", "sign out", null]]);
 
   // The lights: name and Title (the Role when there is none), state from the API, laid out as a tree under "you" (children by Role, a parent centred over its children).
   await open("/");
@@ -810,7 +821,7 @@ server.listen(0, "127.0.0.1", async () => {
   // The older line names the same command with the cursor, and clicking it shows the next tr, then the last, which has no older line.
   assert.deepStrictEqual(await older(), ["… older: runs --before 71", "/runs?before=71"]);
   await ev(`document.querySelector(".runs a.older").click()`);
-  await until(`location.search === "?before=71" && document.querySelector(".runs h1")?.innerText === "Task Runs older than #71" && document.querySelector(".runs a.run")?.innerText.includes("#70")`, "the next tr");
+  await until(`location.search === "?before=71" && document.querySelector(".runs h1")?.innerText === "Task Runs older than #71" && document.querySelector(".runs a.run .id")?.innerText === "70"`, "the next tr");
   tr = await rows();
   assert.deepStrictEqual([tr.length, tr[0].id, tr[59].id], [60, 70, 11]);
   assert.deepStrictEqual(await older(), ["… older: runs --before 11", "/runs?before=11"]);
@@ -856,7 +867,7 @@ server.listen(0, "127.0.0.1", async () => {
   await submit("runs --agent dev");
   await until(`location.search === "?agent=dev" && document.querySelector(".runs h1")?.innerText === "Task Runs by dev"`, "a filter again");
   await submit("runs");
-  await until(`location.pathname === "/runs" && location.search === "" && document.querySelector(".runs h1")?.innerText === "Task Runs" && document.querySelector(".runs a.run")?.innerText.includes("#130")`, "runs from a filtered list");
+  await until(`location.pathname === "/runs" && location.search === "" && document.querySelector(".runs h1")?.innerText === "Task Runs" && document.querySelector(".runs a.run .id")?.innerText === "130"`, "runs from a filtered list");
   assert.strictEqual(await ev("document.querySelectorAll('.runs a.run').length"), 60);
   // A list that is empty says so.
   tr = await list("runs --agent nobody", "?agent=nobody", "Task Runs by nobody");
@@ -1406,6 +1417,12 @@ server.listen(0, "127.0.0.1", async () => {
   await until(`location.pathname === "/gitea/user/logout"`, "Gitea's sign-out, after a poll's 401");
   assert.deepStrictEqual(left, ["POST /auth/logout", "GET /gitea/user/logout"], "no request for the login after the logout");
   leaveDelay = 0;
+  // `sign out` in the top bar does what `logout` does.
+  await open("/");
+  left.length = 0;
+  await ev(`[...document.querySelectorAll("header.top button")].find((b) => b.textContent === "sign out").click()`);
+  await until(`location.pathname === "/gitea/user/logout"`, "Gitea's sign-out, from the top bar");
+  assert.deepStrictEqual(left, ["POST /auth/logout", "GET /gitea/user/logout"], "sign out: the Ferro's logout, then Gitea's");
   await open("/");
   await submit("help");
   await outputHas("logout");

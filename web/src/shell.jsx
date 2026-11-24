@@ -1,4 +1,4 @@
-// The shell of the UI: one command line pinned in the same place on every view, the Agents as a tree of lights under "you" fixed beside it,
+// The shell of the UI: a thin top bar, one command line pinned in the same place on every view, the Agents as a tree of lights under "you" fixed beside it,
 // the answer (whatever view the URL names) next to the tree, and a ticker along the bottom. It is plain React and CSS.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { answer, ask, useAsking } from "./confirm.js";
@@ -9,7 +9,7 @@ import { complete, hint, live, parse } from "./line.js";
 import { runsApi } from "./runs.jsx";
 
 const ROLES = ["owner", "planner", "implementer", "reviewer"];
-const SX = 132, SY = 118; // the tree's spacing, in px
+const SX = 132, SY = 118; // the tree's spacing, in px at 1440×900, where it is the prototype's; the CSS zooms it by `--s` (Tree)
 
 // A tidy tree: leaves left to right, a parent centred over its children, children ordered by Role. The Nix assertions guarantee every `reportsTo`
 // names an Agent and there is no cycle, so this does not defend against either.
@@ -44,26 +44,29 @@ function Light({ a, p, state, need, here, flare, named }) {
 // `named` is the Agents the half-typed line names (null for none): they and their links to their manager stand out, and the rest dim.
 function Tree({ agents, runs, asks, esc, here, flare, named }) {
   const { pos, kids, w, h } = layout(agents);
-  // In the narrow single column the tree is zoomed by the ratio of its box to its canvas, measured at no zoom, so any number of Agents fits.
+  // The tree is zoomed (`--s`, main.css) with the viewport: from the prototype's size at 1440×900 up to filling its part of a large screen, as long as it fits its box.
+  // In the narrow single column it shrinks with the width as the prototype's did, and further by the ratio of its box to its canvas, measured at no zoom, so any number of Agents fits.
   const box = useRef();
   useLayoutEffect(() => {
     const fit = () => {
       const el = box.current;
-      el.style.zoom = "";
-      if (matchMedia("(max-width: 760px)").matches) el.style.zoom = Math.min(1, el.clientWidth / el.scrollWidth);
+      const narrow = matchMedia("(max-width: 760px)").matches;
+      el.style.setProperty("--s", 1);
+      const room = (narrow ? el.clientWidth : parseFloat(getComputedStyle(el).maxWidth)) / el.scrollWidth; // a wide screen's box is as wide as the tree, up to its max-width
+      el.style.setProperty("--s", narrow ? Math.min(1, innerWidth / 740, room) : Math.max(1, Math.min(innerWidth / 1440, (innerHeight - 270) / 630, room)));
     };
     fit();
     const watch = new ResizeObserver(fit); // the shell's width: a window resize, and a page scrollbar appearing, which no `resize` tells of
     watch.observe(box.current.parentElement);
     return () => watch.disconnect();
-  }, [w]);
+  }, [w, h]);
   // A line stops short of the child's name, which stands over its light.
   const lines = [...kids].flatMap(([p, cs]) => cs.map((c) => {
     const a = pos.get(p), b = pos.get(c);
     return <path key={c} className={named?.includes(c) ? "hint" : undefined} d={`M${a.x * SX},${a.y * SY + 8} V${a.y * SY + 34} H${b.x * SX} V${Math.max(a.y * SY + 34, b.y * SY - 16 - 9 * c.length)}`} />;
   }));
   return (
-    <div ref={box} className={named ? "tree hinting" : "tree"} role="group" aria-label="Agents">
+    <div ref={box} className={named ? "tree hinting" : "tree"} role="group" aria-label="Agents" style={{ "--h": h }}>
       <div className="canvas" style={{ width: w * SX, height: (h - 1) * SY }}>
         <svg>{lines}</svg>
         <span className="node you" role="img" aria-label="you, the Operator" style={{ left: pos.get("@op").x * SX, top: 0 }}>
@@ -106,6 +109,10 @@ function Line({ path, ferro, onHint }) {
     addEventListener("keydown", on);
     return () => removeEventListener("keydown", on);
   }, []);
+  const signOut = async () => {
+    const out = await logout();
+    return out.ok || setOut(`logout: ${out.status} ${await out.text()}`.trim());
+  };
   const busy = useRef(false); // a start or a check is on its way: another Enter would do it twice
   const enter = async () => {
     if (busy.current) return;
@@ -125,10 +132,7 @@ function Line({ path, ferro, onHint }) {
       setOut(started.error ?? "");
       return started.to && (setText(""), navigate(started.to));
     }
-    if (c.type === "logout") {
-      const out = await logout();
-      return out.ok || setOut(`logout: ${out.status} ${await out.text()}`.trim());
-    }
+    if (c.type === "logout") return signOut();
     if (c.check) {
       const found = await lookup(c.check.url).catch((e) => e); // a failure other than "not there" is told too, not taken for "there"
       if (found === null) return setOut(c.check.error);
@@ -180,24 +184,44 @@ function Line({ path, ferro, onHint }) {
       else setText("");
     } else if (e.key === "ArrowUp" || e.key === "ArrowDown") (e.preventDefault(), step(e.key === "ArrowUp" ? -1 : 1));
   };
+  const eg = ferro.agents.find((a) => a.chatable) ?? ferro.agents[0]; // the examples on the empty line name an Agent of this Ferro
   return (
-    <div className="line">
-      <label>
-        <span className="prompt">ferro:{path}$</span>
-        <input ref={input} aria-label="Command line" value={text} spellCheck={false} autoComplete="off" autoCapitalize="off"
-          role="combobox" aria-autocomplete="list" aria-expanded={!!list} aria-controls={list ? "completions" : undefined} aria-activedescendant={list?.active >= 0 ? `completion-${list.active}` : undefined}
-          onChange={(e) => (setText(e.target.value), (walking.current = null))} onKeyDown={keys} />
-        <button type="button" className="tab" aria-label="Complete (Tab)" onMouseDown={(e) => e.preventDefault()} onClick={() => (tab(), input.current.focus())}>⇥</button>
-      </label>
-      <output aria-live="polite">
-        {asking ? asking.question : list ? (
-          <ul id="completions" role="listbox" aria-label="Completions">
-            {list.words.map((w, i) => <li key={w} id={`completion-${i}`} role="option" aria-selected={i === list.active} onMouseDown={(e) => e.preventDefault()} onClick={() => (put(list, w), input.current.focus())}>{w}</li>)}
-          </ul>
-        ) : out}
-      </output>
-    </div>
+    <>
+      <header className="top">
+        <a href="/" onClick={click("/")}>ferro</a>
+        <Clock />
+        <button type="button" onClick={signOut}>sign out</button>
+      </header>
+      <div className="line">
+        <label>
+          <span className="prompt">ferro:{path}$</span>
+          <input ref={input} aria-label="Command line" value={text} spellCheck={false} autoComplete="off" autoCapitalize="off"
+            placeholder={["runs --state failed", eg && `agent ${eg.name}`, eg?.chatable && `chat ${eg.name}`].filter(Boolean).join("   ")}
+            role="combobox" aria-autocomplete="list" aria-expanded={!!list} aria-controls={list ? "completions" : undefined} aria-activedescendant={list?.active >= 0 ? `completion-${list.active}` : undefined}
+            onChange={(e) => (setText(e.target.value), (walking.current = null))} onKeyDown={keys} />
+          <button type="button" className="tab" aria-label="Complete (Tab)" onMouseDown={(e) => e.preventDefault()} onClick={() => (tab(), input.current.focus())}>⇥</button>
+        </label>
+        <p className="hint">/ to type · Tab completes · ↑↓ history · help lists what it takes</p>
+        <output aria-live="polite">
+          {asking ? asking.question : list ? (
+            <ul id="completions" role="listbox" aria-label="Completions">
+              {list.words.map((w, i) => <li key={w} id={`completion-${i}`} role="option" aria-selected={i === list.active} onMouseDown={(e) => e.preventDefault()} onClick={() => (put(list, w), input.current.focus())}>{w}</li>)}
+            </ul>
+          ) : out}
+        </output>
+      </div>
+    </>
   );
+}
+
+// The top bar's clock, in UTC as every time in the Ferro is.
+function Clock() {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 10000);
+    return () => clearInterval(t);
+  }, []);
+  return <span>{new Date(now).toISOString().slice(11, 16)} UTC</span>;
 }
 
 // What a view needs before it can draw without a blank frame.

@@ -11,7 +11,7 @@ export function ChatsView({ search }) {
       <h1>{agent ? `Conversations with ${agent}` : "Conversations"}</h1>
       {!chats ? <p>{loading("Conversations", error)}</p> : !chats.length ? <p>No Conversations.</p> : chats.map((c) => (
         <a key={c.id} href={`/chat/${c.id}`} onClick={click(`/chat/${c.id}`)} className="run">
-          <span className="id">#{c.id}</span>
+          <span className="id">{c.id}</span>
           <span className="agent">{c.agent}</span>
           <span className="item">{c.title ?? "nothing yet"}</span>
         </a>

@@ -2,7 +2,7 @@
 // editor. It asks on the line to unpause (confirm.js), like `agent unpause`. `focus` (`memory <name>`) puts the caret in the editor.
 import { useEffect, useRef, useState } from "react";
 import { ask } from "./confirm.js";
-import { api, click, failure, loading, refresh, useJSON } from "./data.js";
+import { api, click, failure, loading, navigate, refresh, startChat, useJSON } from "./data.js";
 import { runsLink, unpauseConfirm } from "./line.js";
 import { duration } from "./runs.jsx";
 
@@ -32,7 +32,7 @@ function Memory({ name, focus }) {
       <p className="quiet">
         {last ? <>last changed {utc(new Date(last.at * 1000).toISOString())} {last.conversation != null ? <>in <a href={`/chat/${last.conversation}`} onClick={click(`/chat/${last.conversation}`)}>Conversation #{last.conversation}</a></> : `by the Operator${last.actor ? ` (${last.actor})` : ""}`}</> : "never changed"}
       </p>
-      <textarea ref={box} rows={12} value={value} aria-label="Chat Memory (Markdown)" spellCheck={false} onChange={(e) => setText(e.target.value)} />
+      <textarea ref={box} rows={7} value={value} aria-label="Chat Memory (Markdown)" spellCheck={false} onChange={(e) => setText(e.target.value)} />
       <p className="quiet">
         {size} / {memory.max_bytes} bytes{dirty && <span className="bad"> · not saved yet</span>}{over && <span className="bad"> · Over the cap: shorten it. Nothing over the cap is saved.</span>}{" "}
         <button disabled={over || !dirty} onClick={save}>save</button>
@@ -45,6 +45,7 @@ function Memory({ name, focus }) {
 export function AgentNote({ name, focus }) {
   const [a, error] = useJSON(`/api/agents/${encodeURIComponent(name)}`, 5000);
   const convs = useJSON(a?.chatable ? "/api/conversations" : null)[0]?.filter((c) => c.agent === name) ?? [];
+  const [refused, setRefused] = useState(null); // why `new` started no Conversation
   if (!a) return <section className="runs note"><p>{loading("Agent", error)}</p></section>;
   const cap = a.limits.daily_cost_cap, all = runsLink({ agent: name });
   return (
@@ -61,19 +62,20 @@ export function AgentNote({ name, focus }) {
       {!a.healthy && <p className="bad">broken: {a.reason}</p>}
       <h2>Task Runs</h2>
       {a.runs.map((r) => (
-        <a key={r.id} href={`/runs/${r.id}`} onClick={click(`/runs/${r.id}`)} className="run">
-          <span className="id">#{r.id}</span>
+        <a key={r.id} href={`/runs/${r.id}`} onClick={click(`/runs/${r.id}`)} className={`run s-${r.state}`}>
+          <span className="id">{r.id}</span>
           <span className="item">{r.repo ? `${r.repo}#${r.issue}` : "-"}</span>
-          <span className={`state ${r.state}`}>{r.state}</span>
+          <span className={`state ${r.state}`}>{r.state.replace("_", " ")}</span>
           <span className="duration">{duration(r)}</span>
         </a>
       ))}
       <a className="older" href={all.to} onClick={click(all.to)}>… all: {all.command}</a>
       {a.chatable && (
         <>
-          <h2>Conversations</h2>
+          <div className="heading"><h2>Conversations</h2><button onClick={() => startChat({ agent: name }).then((s) => (s.to ? navigate(s.to) : setRefused(s.error)))}>new</button></div>
+          {refused && <p className="bad">{refused}</p>}
           <div className="convs">
-            {convs.map((c) => <a key={c.id} href={`/chat/${c.id}`} onClick={click(`/chat/${c.id}`)} className="run"><span className="id">#{c.id}</span><span className="item">{c.title ?? "nothing yet"}</span></a>)}
+            {convs.map((c) => <a key={c.id} href={`/chat/${c.id}`} onClick={click(`/chat/${c.id}`)} className="run"><span className="id">{c.id}</span><span className="item">{c.title ?? "nothing yet"}</span></a>)}
           </div>
           <h2>Chat Memory</h2>
           <Memory name={name} focus={focus} />

@@ -15,15 +15,30 @@
 :root { --field: #001c1f; --pane: #002931; --line: #003640; --dim: #0093a3; --bone: #d4e1e8; --glow: #f2f7f9; --clay: #d3464d; --ochre: #f3b863; --green: #63b784; --blue: #568ccf; }
 body { margin: 0; background: var(--field); color: var(--bone); }
 
-/* The line, the tree and the answer keep one place on every view: the page itself never scrolls (but under 760px). */
-.shell { height: 100vh; display: grid; grid-template: "line line" auto "tree answer" minmax(0, 1fr) "ticker ticker" auto / minmax(0, 1fr) minmax(0, 1fr); }
+/* The prototype's variant F (field.css and linefield.css at commit 657bb36), ported: a night field, the line across it under a thin top bar, the tree low on the left,
+   the note on the right, the ticker along the bottom, each placed in viewport units. The line, the tree and the answer keep one place on every view: the page itself never
+   scrolls (but under 760px). Words are proportional; the line, commands, `kbd`, tool calls and the Chat Memory editor are monospace. */
+.shell { position: relative; height: 100vh; overflow: hidden; color: var(--bone); font: 13px/1.5 "Iosevka Aile", "Inter", system-ui, sans-serif;
+  background:
+    radial-gradient(ellipse 60% 40% at 22% 62%, color-mix(in srgb, var(--ochre) 5%, transparent), transparent 70%),
+    radial-gradient(ellipse 90% 60% at 80% 110%, color-mix(in srgb, var(--ochre) 7%, transparent), transparent 70%),
+    var(--field); }
 .shell a { color: inherit; text-decoration: none; }
-.line { grid-area: line; position: relative; z-index: 2; border-bottom: 1px solid var(--line); }
-.line label { display: flex; align-items: baseline; gap: .4em; padding: 12px 24px; font: clamp(26px, 4.6vw, 64px)/1.25 ui-monospace, "DejaVu Sans Mono", monospace; }
+.shell a:hover { color: var(--ochre); }
+
+.top { position: absolute; top: 18px; left: 4vw; right: 4vw; display: flex; gap: 22px; font-size: 11px; letter-spacing: .12em; color: var(--dim); }
+.top button { all: unset; cursor: pointer; margin-left: auto; }
+.top button:hover { color: var(--bone); }
+
+.line { position: absolute; left: 0; right: 0; top: 56px; z-index: 4; }
+.line label { display: flex; align-items: baseline; gap: .4em; padding: 0 4vw; border-bottom: 1px solid color-mix(in srgb, var(--bone) 50%, transparent); font: clamp(26px, 4.6vw, 64px)/1.25 ui-monospace, "DejaVu Sans Mono", monospace; }
 .prompt { color: var(--dim); white-space: nowrap; }
-.line input { all: unset; flex: 1; min-width: 0; font: inherit; color: var(--bone); caret-color: var(--ochre); }
+.line input { all: unset; flex: 1; min-width: 0; font: inherit; color: var(--bone); caret-color: var(--ochre); text-overflow: ellipsis; }
+.line input::placeholder { color: var(--line); white-space: pre; }
+.hint { padding: 6px 4vw 0; font-size: 11px; color: var(--dim); letter-spacing: .04em; }
 /* What the line answers goes right under it, over the tree, so nothing moves. */
-.line output { position: absolute; left: 0; right: 0; top: 100%; box-sizing: border-box; padding: 10px 24px; background: var(--pane); border-bottom: 1px solid var(--line); font: 16px/1.5 ui-monospace, "DejaVu Sans Mono", monospace; white-space: pre-wrap; }
+.line output { position: absolute; left: 0; right: 0; top: 100%; margin-top: 6px; padding: 8px 4vw; background: color-mix(in srgb, var(--field) 96%, transparent); border-bottom: 1px solid color-mix(in srgb, var(--bone) 30%, transparent);
+  font: clamp(15px, 1.7vw, 21px)/1.3 ui-monospace, "DejaVu Sans Mono", monospace; white-space: pre-wrap; }
 .line output:empty { padding: 0; border: 0; }
 /* Tab's candidates, a row of options; the one walked to is ochre. */
 .line output ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0 2ch; }
@@ -33,13 +48,17 @@ body { margin: 0; background: var(--field); color: var(--bone); }
 .line .tab { all: unset; display: none; cursor: pointer; color: var(--dim); border: 1px solid var(--line); padding: 0 .4em; }
 @media (pointer: coarse) { .line .tab { display: block; } }
 
-.tree { grid-area: tree; overflow: auto; padding: 72px 16px 56px 32px; }
-.canvas { position: relative; }
+/* The tree, low and to the left, in a lot of night. Its box scrolls when the tree is wider than the room beside the pane; `--s` (shell.jsx) zooms the tree with the viewport and
+   `--h` is its depth. Its first light sits where the prototype's did; the padding holds the names and titles that stick out of the canvas. */
+.tree { --top: max(260px, min(46vh, 100vh - (var(--h) * 118px * var(--s) + 170px)));
+  position: absolute; left: calc(4vw - 16px * var(--s)); top: calc(var(--top) - 72px * var(--s)); max-width: calc(92vw - min(780px, 54vw) - 16px); overflow: auto; scrollbar-width: thin; scrollbar-color: var(--dim) transparent;
+  padding: calc(72px * var(--s)) calc(16px * var(--s)) calc(56px * var(--s)); }
+.canvas { position: relative; zoom: var(--s); }
 .canvas svg { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
 .canvas path { fill: none; stroke: var(--dim); stroke-width: 1; opacity: .45; }
 .node { position: absolute; width: 0; height: 0; }
 .dot { position: absolute; left: -4px; top: -4px; width: 8px; height: 8px; border-radius: 50%; background: var(--dim); opacity: .7; }
-.working .dot { background: var(--glow); opacity: 1; box-shadow: 0 0 14px 4px color-mix(in srgb, var(--ochre) 55%, transparent), 0 0 60px 20px color-mix(in srgb, var(--ochre) 8%, transparent); }
+.working .dot { background: var(--glow); opacity: 1; box-shadow: 0 0 18px 6px color-mix(in srgb, var(--ochre) 55%, transparent), 0 0 60px 20px color-mix(in srgb, var(--ochre) 8%, transparent); }
 .paused .dot { background: transparent; border: 1px solid var(--clay); opacity: 1; }
 .broken .dot { background: var(--clay); opacity: 1; }
 .you .dot { background: var(--bone); border-radius: 0; opacity: 1; }
@@ -51,59 +70,79 @@ body { margin: 0; background: var(--field); color: var(--bone); }
 .working .sub { color: var(--bone); }
 .node:hover .name { color: var(--ochre); }
 /* What the Agent needs of the Operator (clay means "needs you"), under its Title; on "you", the Escalation links. */
-.node .need { position: absolute; left: 14px; top: 6px; white-space: nowrap; font-size: 11px; letter-spacing: .06em; color: var(--clay); }
+.node .need { position: absolute; left: 14px; top: .75em; white-space: nowrap; font-size: 11px; letter-spacing: .06em; color: var(--clay); }
 .node .need a:hover { text-decoration: underline; }
-/* The Agents the half-typed line names (and their links to their manager) stand out; the rest dim. */
+/* The Agents the half-typed line names (and their links to their manager) come up; the rest of the family dims. */
 .hinting a.node:not(.hint), .hinting .canvas path:not(.hint) { opacity: .2; }
+.node.hint .name { color: var(--ochre); }
 .canvas path.hint { stroke: var(--ochre); opacity: 1; }
 
-.answer { grid-area: answer; min-width: 0; overflow: auto; }
-.ticker { grid-area: ticker; display: flex; gap: 18px; flex-wrap: wrap; padding: 10px 24px; font-size: 12px; color: var(--dim); }
+.ticker { position: absolute; left: 4vw; bottom: 70px; max-width: 50vw; display: flex; gap: 18px; flex-wrap: wrap; font-size: 11px; color: var(--dim); }
+.shell:has(.pi) .ticker { max-width: calc(100vw - min(780px, 54vw) - 12vw); }
 .ticker .failed, .ticker .timed_out, .ticker .interrupted { color: var(--clay); }
 
-/* The Task Run list: a row per Run, each a link. */
-.runs { padding: 16px 24px; font: 15px/1.6 ui-monospace, "DejaVu Sans Mono", monospace; }
-.runs h1 { margin: 0 0 12px; font-size: 18px; font-weight: normal; color: var(--dim); }
-.runs .run { display: flex; gap: 16px; padding: 2px 0; }
-.runs .run:hover { background: var(--line); }
-.runs .id { min-width: 5ch; }
-.runs .agent { min-width: 10ch; }
-.runs .item { flex: 1; color: var(--dim); }
-.runs .failed, .runs .timed_out { color: var(--clay); }
-.runs .need { color: var(--clay); }
-.runs .older { display: block; margin-top: 12px; color: var(--blue); }
-.note p { margin: 0 0 10px; }
-.note .quiet { color: var(--dim); }
+/* The note beside the tree: the home note, the Agent note and the lists. */
+.answer > .runs { position: absolute; right: 6vw; top: 31vh; width: min(440px, 40vw); max-height: 56vh; overflow-y: auto; padding-right: 8px; scrollbar-width: thin; scrollbar-color: var(--dim) transparent; }
+.runs h1 { font-size: 22px; font-weight: 400; margin: 0 0 6px; letter-spacing: .02em; }
+.runs h2 { font-size: 10px; font-weight: 600; letter-spacing: .2em; text-transform: uppercase; color: var(--dim); margin: 22px 0 6px; }
+.runs .heading { display: flex; gap: 10px; align-items: center; margin: 22px 0 6px; }
+.runs .heading h2 { margin: 0; }
+.note .heading button { font-weight: 600; letter-spacing: .2em; text-transform: uppercase; margin: 0; }
+.note .quiet { color: var(--dim); font-size: 12px; }
 .note .bad { color: var(--clay); }
-.note p a { color: var(--blue); }
-.note h2 { margin: 22px 0 6px; font-size: 13px; font-weight: 600; letter-spacing: .2em; color: var(--dim); }
-.note button { all: unset; cursor: pointer; border: 1px solid var(--clay); color: var(--clay); padding: 0 .6em; font-size: 12px; }
-.note button:hover { background: color-mix(in srgb, var(--clay) 15%, transparent); }
+.note p a, .home a { border-bottom: 1px solid color-mix(in srgb, var(--bone) 30%, transparent); }
+.home p { font-size: clamp(16px, 1.5vw, 21px); line-height: 1.4; margin: 0 0 .6em; }
+/* F's compact rows: dim, aligned, coloured by state. */
+.runs .run { display: grid; grid-template-columns: 4ch 1fr auto 7ch; gap: 10px; padding: 2px 0; font-size: 12px; font-variant-numeric: tabular-nums; }
+.runs .run span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.runs .run.s-succeeded { color: var(--dim); }
+.runs .run:is(.s-failed, .s-timed_out, .s-interrupted), .runs .need { color: var(--clay); }
+.runs .convs .run { grid-template-columns: 6ch 1fr; }
+.runs .older { display: block; margin-top: 6px; font: 12px ui-monospace, "DejaVu Sans Mono", monospace; color: var(--dim); }
+/* The Task Run list: the Agent and the item read as one, "tomas · vaktliste#27". */
+.runs:not(.note) .run { grid-template-columns: 4ch auto 1fr auto 7ch; }
+.runs:not(.note) .agent::after { content: " ·"; }
+.runs:not(.note) .run .item { margin-left: -6px; }
+.agents .run { grid-template-columns: 7ch 17ch 1fr auto; }
+.chats .run { grid-template-columns: 4ch 6ch 1fr; }
+.note button { all: unset; cursor: pointer; border: 1px solid var(--dim); color: var(--bone); padding: 1px 9px; font-size: 11px; margin: 2px 6px 2px 0; }
+.note button:hover { border-color: var(--ochre); color: var(--ochre); }
+.note .bad button { border-color: var(--clay); color: var(--clay); }
 .note button:disabled { opacity: .35; cursor: default; }
-.note textarea { display: block; width: 100%; box-sizing: border-box; background: transparent; border: 1px solid var(--line); color: var(--bone); font: 13px/1.45 ui-monospace, "DejaVu Sans Mono", monospace; padding: 8px; margin-bottom: 6px; caret-color: var(--ochre); }
+.note textarea { display: block; width: 100%; background: transparent; border: 1px solid var(--line); color: var(--bone); font: 12px/1.45 ui-monospace, "DejaVu Sans Mono", monospace; padding: 8px; outline: none; caret-color: var(--ochre); }
+/* The home note's command, a key cap as the prototype's `kbd`. */
+.note.home button { all: unset; cursor: pointer; font: .9em ui-monospace, "DejaVu Sans Mono", monospace; border: 1px solid var(--dim); padding: 0 .3em; }
 
-/* Narrow: one column, the line, then the tree (zoomed to fit), then the answer, then the ticker. */
+/* Narrow: one column, the top bar, the line, then the tree (zoomed to fit; first, so it never moves), then the answer, then the ticker. */
 @media (max-width: 760px) {
-  .shell { display: block; height: auto; min-height: 100vh; }
-  .tree { padding: 72px 16px 56px; } /* zoomed to fit by Tree (shell.jsx) */
-  .answer { overflow-x: auto; }
+  .shell { display: flex; flex-direction: column; height: auto; min-height: 100vh; overflow: visible; }
+  .top { left: 16px; right: 16px; flex-wrap: wrap; gap: 12px; }
+  .line { position: relative; top: auto; padding-top: 52px; }
+  .line label, .hint, .line output { padding-left: 16px; padding-right: 16px; }
+  .tree { position: relative; left: auto; top: auto; max-width: none; padding: calc(150px * var(--s)) calc(16px * var(--s)) calc(128px * var(--s)); }
+  .answer > .runs { position: static; width: auto; max-height: none; padding: 24px 16px 0; }
+  .ticker { position: static; max-width: none; padding: 16px 16px 90px; }
 }
 
-/* The Pi-style pane (pane.jsx), ported from the prototype's pichat.css: Pi's layout in the field's palette. It fills the answer area beside the tree. */
+/* The Pi-style pane (pane.jsx), ported from the prototype's pichat.css: Pi's layout in the field's palette, a lit card in the field beside the tree, its height its content's
+   up to the room between the line and the ticker. */
 .pi { --pi-user-bg: color-mix(in srgb, var(--blue) 18%, var(--pane)); --pi-custom-bg: color-mix(in srgb, var(--clay) 10%, var(--pane)); --pi-pending-bg: color-mix(in srgb, var(--dim) 14%, var(--pane));
   --pi-ok-bg: color-mix(in srgb, var(--green) 16%, var(--pane)); --pi-err-bg: color-mix(in srgb, var(--clay) 22%, var(--pane));
-  height: 100%; box-sizing: border-box; display: flex; flex-direction: column; background: var(--pane); color: var(--bone); font: 14px/1.5 "Iosevka Aile", "Inter", system-ui, sans-serif; }
+  position: absolute; right: 4vw; top: 196px; max-height: calc(100vh - 196px - 72px); width: min(780px, 54vw); z-index: 3;
+  display: flex; flex-direction: column; background: var(--pane); color: var(--bone); font: 14px/1.5 "Iosevka Aile", "Inter", system-ui, sans-serif;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, .5), 0 24px 90px rgba(0, 0, 0, .5), 0 0 160px color-mix(in srgb, var(--ochre) 7%, transparent); }
 .pi * { font-family: inherit; }
-.pi-log { flex: 1; overflow-y: auto; padding: 0 0 1.5em; scrollbar-width: thin; scrollbar-color: var(--dim) var(--pane); }
+.pi-log { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 0 0 1.5em; scrollbar-width: thin; scrollbar-color: var(--dim) var(--pane); }
 .pi-muted { color: var(--dim); }
 .pi-start { padding: 1.5em 1.2ch 0; color: var(--dim); display: flex; justify-content: space-between; gap: 2ch; }
-.pi-start a { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
+.pi-start a:not(.pi-close) { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
 .pi-start a:hover { color: var(--ochre); }
 .pi-user { background: var(--pi-user-bg); padding: 1em 1.2ch; margin-top: 1.5em; border-left: 2px solid var(--ochre); white-space: pre-wrap; word-break: break-word; }
 /* The Agent's Markdown, bare, in Pi's Markdown colours. */
 .pi-asst { padding: 0 1ch; margin-top: 1.5em; word-break: break-word; }
 .pi-asst > :first-child { margin-top: 0; }
 .pi-asst > :last-child { margin-bottom: 0; }
+.pi-asst :is(p, li, blockquote) { font-size: 14px; line-height: 1.55; }
 .pi-asst p { margin: 0 0 1.5em; }
 .pi-asst :is(h1, h2, h3, h4) { color: var(--ochre); font-size: 15px; margin: 0 0 .5em; }
 .pi-asst code { color: var(--ochre); background: color-mix(in srgb, var(--ochre) 8%, transparent); padding: 0 .3em; font: 12.5px ui-monospace, monospace; }
@@ -143,7 +182,7 @@ body { margin: 0; background: var(--field); color: var(--bone); }
 .pi-readonly { display: flex; justify-content: space-between; align-items: center; gap: 2ch; color: var(--dim); padding: 8px 1.2ch; }
 .pi-cancel { all: unset; cursor: pointer; color: var(--clay); border: 1px solid var(--clay); padding: 0 .6em; font-size: 12px; }
 /* `all: unset` above takes the browser's focus ring with it: these buttons show the keyboard where it is. */
-.note button:focus-visible, .pi-cancel:focus-visible, .line .tab:focus-visible { outline: 1px solid var(--ochre); outline-offset: 2px; }
+.note button:focus-visible, .pi-cancel:focus-visible, .line .tab:focus-visible, .top button:focus-visible { outline: 1px solid var(--ochre); outline-offset: 2px; }
 .pi-cancel:hover { background: color-mix(in srgb, var(--clay) 15%, transparent); }
 .pi-footer { color: var(--dim); padding: .3em 1.2ch .6em; font: 11.5px ui-monospace, monospace; }
 .pi-footer-row { display: flex; justify-content: space-between; gap: 2ch; }
@@ -151,4 +190,4 @@ body { margin: 0; background: var(--field); color: var(--bone); }
 /* The open Run's light flares on each step of its stream. */
 .dot.flare { animation: flare 1s ease-out; }
 @keyframes flare { from { box-shadow: 0 0 22px 10px var(--ochre); transform: scale(2); } }
-@media (max-width: 760px) { .pi { height: 80vh; } }
+@media (max-width: 760px) { .pi { position: relative; right: auto; top: auto; width: auto; height: 80vh; max-height: none; margin: 24px 16px 90px; } }

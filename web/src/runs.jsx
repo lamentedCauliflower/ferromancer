@@ -31,11 +31,11 @@ export function RunsView({ search }) {
     <section className="runs">
       <h1>{heading(f)}</h1>
       {!page ? <p>{loading("Task Runs", error)}</p> : !page.runs.length ? <p>No Task Runs.</p> : page.runs.map((r) => (
-        <a key={r.id} href={`/runs/${r.id}`} onClick={click(`/runs/${r.id}`)} className="run">
-          <span className="id">#{r.id}</span>
+        <a key={r.id} href={`/runs/${r.id}`} onClick={click(`/runs/${r.id}`)} className={`run s-${r.state}`}>
+          <span className="id">{r.id}</span>
           <span className="agent">{r.agent}</span>
           <span className="item">{r.repo ? `${r.repo}#${r.issue}` : "-"}</span>
-          <span className={`state ${r.state}`}>{r.state}</span>
+          <span className={`state ${r.state}`}>{r.state.replace("_", " ")}</span>
           <span className="duration">{duration(r)}</span>
         </a>
       ))}
