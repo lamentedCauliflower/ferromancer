@@ -96,9 +96,19 @@ gt pr view "$N" --repo "$REPO" --comments
 gt pr review comments "$N" --repo "$REPO"
 ```
 
-2. Fix each point test-first (the `tdd` skill, the environment of step 3), commit, run the full suite and push. The push goes to the same branch, never a new pull request.
+2. When the review names a conflict with the base, or `gt pr view "$N" --repo "$REPO" --json mergeable --jq .mergeable` reads `false`, merge the base into the branch first. `BASE` is the pull request's base, not assumed to be `main`:
 
-3. Request the review again. Gitea drops a reviewer's request once they review, so without this the pull request stalls. `AGAIN` is who asked for changes, `PENDING` who still waits behind them; Ferro starts reviewers in the order of their current requests, so withdraw the waiting ones and request all of them again, `AGAIN` first.
+```sh
+BASE=$(gt pr view "$N" --repo "$REPO" --json base --jq .base)
+git fetch origin
+git merge "origin/$BASE"
+```
+
+Resolve each conflict so both sides' intent survives, test-first where behaviour changed, then `git add` the files and `git commit --no-edit`. Never rebase or force-push: a rebase rewrites the commits the reviewer read, and the push below refuses it.
+
+3. Fix each point test-first (the `tdd` skill, the environment of step 3), commit, run the full suite and push. The push goes to the same branch, never a new pull request.
+
+4. Request the review again. Gitea drops a reviewer's request once they review, so without this the pull request stalls. `AGAIN` is who asked for changes, `PENDING` who still waits behind them; Ferro starts reviewers in the order of their current requests, so withdraw the waiting ones and request all of them again, `AGAIN` first.
 
 ```sh
 AGAIN=$(gt pr review list "$N" --repo "$REPO" --json author,state,dismissed --jq '[.[] | select(.dismissed | not)] | group_by(.author) | map(last) | map(select(.state == "REQUEST_CHANGES") | .author) | join(",")')
@@ -110,7 +120,7 @@ gt pr view "$N" --repo "$REPO" --json reviewers --jq '.reviewers | join(",")'
 
 Done when the last line lists `AGAIN` and `PENDING`. An empty `AGAIN` means the review changed since you read it: read it again.
 
-4. Comment what you changed for each point:
+5. Comment what you changed for each point:
 
 ```sh
 gt pr comment "$N" --repo "$REPO" --body-file - <<'EOF_REWORK'

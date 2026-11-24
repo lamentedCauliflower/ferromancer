@@ -62,6 +62,11 @@ if [ "$repo" = ferro/rw ] || [ "$repo" = ferro/rw2 ]; then  # a Rework: the deta
   echo again=\$AGAIN; echo pending=\$PENDING" && echo reworked
   exit 0
 fi
+if [ "$repo" = ferro/mg ]; then  # a Rework of a pull request that conflicts with its base (ticket 137): the implement skill's merge block as it stands, the conflict resolved, the plain push
+  REPO=$repo N=2 bash -ec "$(blk "$IMPLEMENT" 'git merge')" >/dev/null 2>&1; [ -e .git/MERGE_HEAD ] && echo merging
+  echo resolved > pr.txt && git add pr.txt && git commit -q --no-edit && git push -q origin HEAD:feat && echo reworked
+  exit 0
+fi
 if [ "$repo" = ferro/cap ] || [ "$repo" = ferro/capo ]; then  # (capo: the owner's pull request) a Rework that changes nothing but the head, and asks the reviewer again
   git commit -q --allow-empty -m again && git push -q origin HEAD:feat \
     && curl -sf -H "$h" -H 'Content-Type: application/json' $GITEA_CLI_HOST/api/v1/repos/$repo/pulls/2/requested_reviewers -d '{"reviewers":["rev"]}' >/dev/null && echo reworked

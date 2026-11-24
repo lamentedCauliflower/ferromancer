@@ -976,6 +976,63 @@ mod tests {
         eprintln!("two reviewers through a Rework took {:?}", started.elapsed());
     }
 
+    /// Ticket 137: two pull requests change `pr.txt`, one merges into their base (`trunk`, not `main`, so the Rework cannot assume it), and the other's Rework by the
+    /// implement skill's merge block (the fake Pi runs it as it stands) merges the base, resolves the conflict and pushes with the plain push the prompt gives:
+    /// the pull request is mergeable again. The same branch rebased is refused, plain and forced (the `**` rule has no force-push allowance, ticket 137).
+    #[tokio::test]
+    async fn a_rework_merges_the_base_into_a_conflicting_branch_and_a_rebase_is_refused() {
+        let started = std::time::Instant::now();
+        let mut ferro = Ferro::start(reviewing_agents(), task_script()).await;
+        unhealthy_ghoul(&mut ferro).await;
+        repo(&ferro, "mg").await;
+        ferro.api(Method::POST, "/repos/ferro/mg/branches", Some(json!({ "new_branch_name": "trunk", "old_branch_name": "main" }))).await;
+        ferro.api(Method::POST, "/repos/ferro/mg/branches", Some(json!({ "new_branch_name": "other", "old_branch_name": "trunk" }))).await;
+        // `ZnJvbS10aGUtb3RoZXIK` is `from-the-other`, and the pull request's own `pr.txt` says `from-the-pr`.
+        ferro.api(Method::POST, "/repos/ferro/mg/contents/pr.txt", Some(json!({ "content": "ZnJvbS10aGUtb3RoZXIK", "message": "other", "branch": "other" }))).await;
+        as_agent(&ferro, "dev", Method::POST, "/repos/ferro/mg/pulls", Some(json!({ "head": "other", "base": "trunk", "title": "other" }))).await;
+        let (number, head) = opened(&ferro, "mg", "dev", "feat", "trunk", "conflicts", "", &["dev"]).await;
+        assert_eq!(number, 2);
+        merge(&ferro, "mg", 1).await;
+        async fn mergeable(ferro: &Ferro) -> Option<bool> {
+            ferro.api(Method::GET, "/repos/ferro/mg/pulls/2", None).await["mergeable"].as_bool()
+        }
+        until!(30, 200, async { if mergeable(&ferro).await == Some(false) { Ok(()) } else { Err("not yet conflicted".to_string()) } });
+        as_agent(&ferro, "rev", Method::POST, "/repos/ferro/mg/pulls/2/reviews", Some(json!({ "event": "REQUEST_CHANGES", "body": "conflicts with trunk" }))).await;
+        let rework = "select count(*) from runs where repo = 'ferro/mg' and issue = 2 and trigger = 'rework' and state = 'succeeded'";
+        passes_until(&mut ferro, 0, rework, 1, 120).await;
+        assert_contains(&lines(&ferro, "mg", 2, "dev", "rework", 0).await, &["merging", "reworked"]);
+        until!(30, 200, async { if mergeable(&ferro).await == Some(true) { Ok(()) } else { Err("still conflicted".to_string()) } });
+        head_recorded(&ferro, "mg", 2, "feat").await;
+        let merged_head = ferro.api(Method::GET, "/repos/ferro/mg/branches/feat", None).await["commit"]["id"].clone();
+        assert_ne!(merged_head, json!(head), "the merge is a commit on the branch");
+        let parents = ferro.api(Method::GET, "/repos/ferro/mg/git/commits/feat", None).await["parents"].as_array().map(Vec::len);
+        assert_eq!(parents, Some(2), "a merge commit, with the reviewed commit under it");
+        // The rebase of the reviewed head onto the base, as a Rework would have made it without the skill: refused plain, and refused forced.
+        let token: String = sqlx::query_scalar("select token from agent_tokens where agent = 'dev'").fetch_one(&ferro.db).await.unwrap();
+        let url = ferro.gitea.root.replacen("http://", &format!("http://dev:{token}@"), 1) + "/ferro/mg.git";
+        let dir = ferro.dir.join("mg-rebase");
+        let git = |args: &[&str]| std::process::Command::new("git").args(["-c", "user.name=dev", "-c", "user.email=dev@bots.invalid"]).args(args).current_dir(&dir)
+            .env("GIT_TERMINAL_PROMPT", "0").env("GIT_EDITOR", "true").output().expect("git not on PATH");
+        let ok = |args: &[&str]| { let out = git(args); assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr)); };
+        let out = std::process::Command::new("git").args(["clone", "-q", &url, dir.to_str().unwrap()]).output().expect("git not on PATH");
+        assert!(out.status.success(), "git clone: {}", String::from_utf8_lossy(&out.stderr));
+        ok(&["checkout", "-q", "-b", "redo", &head]);
+        assert!(!git(&["rebase", "origin/trunk"]).status.success(), "the rebase conflicts on pr.txt");
+        std::fs::write(dir.join("pr.txt"), "rebased\n").unwrap();
+        ok(&["add", "pr.txt"]);
+        ok(&["rebase", "--continue"]);
+        // A repo protected while the rule allowed a force-push is converged by the next pass.
+        ferro.api(Method::PATCH, "/repos/ferro/mg/branch_protections/**", Some(json!({ "enable_force_push": true }))).await;
+        ferro.pass().await;
+        let plain = git(&["push", "-q", "origin", "HEAD:feat"]);
+        assert!(!plain.status.success(), "a rebase pushed plain is refused: {}", String::from_utf8_lossy(&plain.stderr));
+        let forced = git(&["push", "-q", "--force", "origin", "HEAD:feat"]);
+        assert!(!forced.status.success(), "and forced, since the rule allows no force-push: {}", String::from_utf8_lossy(&forced.stderr));
+        let after = ferro.api(Method::GET, "/repos/ferro/mg/branches/feat", None).await["commit"]["id"].clone();
+        assert_eq!(after, merged_head, "the branch is as the Rework left it");
+        eprintln!("a Rework merging the base took {:?}", started.elapsed());
+    }
+
     /// The `rework-cap` check (ticket 124), for an implementer's pull request.
     #[tokio::test]
     async fn the_rework_cap_for_an_implementers_pull_request() {
@@ -1425,7 +1482,7 @@ mod tests {
             assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
             String::from_utf8_lossy(&out.stdout).trim().to_string()
         };
-        in_dir(&["checkout", "-q", "-b", "ticket", base]);
+        in_dir(&["checkout", "-q", "-b", "ticket", &format!("origin/{base}")]);
         std::fs::write(dir.join("pr.txt"), "from-the-pr\n").unwrap();
         let id = [format!("user.name={who}"), format!("user.email={who}@bots.invalid")];
         in_dir(&["-c", &id[0], "-c", &id[1], "add", "pr.txt"]);

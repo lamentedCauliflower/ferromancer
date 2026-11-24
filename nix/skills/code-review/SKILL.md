@@ -59,7 +59,7 @@ Done when every acceptance criterion and every documented standard that touches 
 
 ## 3. Submit the review
 
-Fixes are the author's, made by their Rework (your token cannot push): a typo, a missing import or a formatting slip is a requested change like any other. Request changes for a documented standard broken, an acceptance criterion missing or wrong, a red check, or conflicts with the base branch; smells alone never block. Every requested change is specific and actionable (`file:line`, what is wrong, what to do), because the author reworks from your review alone. Otherwise approve. The body has the two passes under their headings.
+Fixes are the author's, made by their Rework (your token cannot push): a typo, a missing import or a formatting slip is a requested change like any other. Request changes for a documented standard broken, an acceptance criterion missing or wrong, a red check, or conflicts with the base branch (the author merges the base into the branch, never rebases); smells alone never block. Every requested change is specific and actionable (`file:line`, what is wrong, what to do), because the author reworks from your review alone. Otherwise approve. The body has the two passes under their headings.
 
 ```sh
 gt pr review "$N" --repo "$REPO" --approve --body-file - <<'EOF_APPROVE'
@@ -101,5 +101,5 @@ done
 
 - `merged`: done.
 - `others still review`: a reviewer still has to review, so the merge is theirs. Stop; your approval stands.
-- `Gitea is re-checking` after every try: read `gt pr view "$N" --repo "$REPO" --json mergeable --jq .mergeable`. `false` means the branch conflicts with its base: request changes as in step 3 and say so. Otherwise Escalate.
+- `Gitea is re-checking` after every try: read `gt pr view "$N" --repo "$REPO" --json mergeable --jq .mergeable`. `false` means the branch conflicts with its base: request changes as in step 3, say so and ask the author to merge the base. Otherwise Escalate.
 - Any other message, such as a head that moved since your review (exit code 6): read it. A moved head means new commits to review, so go back to step 1; anything else you Escalate.

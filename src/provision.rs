@@ -164,7 +164,8 @@ pub fn gitea(cfg: &Config) -> Result<Gitea> {
 /// The branch protection rules of an org repo. The Config Mirror has one on every branch that only the Operator may push to. Any other repo has the
 /// standard one on `main` and one on every other branch (`**`) that keeps the reviewers off every pull request branch (ticket 92): a reviewer needs
 /// `repo.code: write` to merge, because Gitea's merge is the doer's push to the base branch, so no unit permission can stop its pushes, but a push
-/// whitelist can. It names the Operator and the Roles that write code; a Rework may still force-push. A merge into a branch other than `main` is
+/// whitelist can. It names the Operator and the Roles that write code, and no one may force-push (a Rework merges the base and never rebases, ticket 137; the `false` is sent so that
+/// a repo protected before it converges, as `differs` reads only what is sent). A merge into a branch other than `main` is
 /// unchanged (the rule has no merge whitelist or required approvals), and no branch can be deleted, except the head branch of a merged pull request by
 /// the merge itself (`protect_repo` makes that the repo's default; the Gitea package is patched to let that cleanup past the rule).
 /// Gitea takes the first matching rule by `priority`, and a new rule gets the highest so far, so both are set: a `main` rule deleted and recreated
@@ -177,8 +178,7 @@ fn rules(cfg: &Config, repo: &str) -> Vec<Value> {
     // In the order Gitea answers a rule's teams (by name), so `differs` finds nothing to write.
     let writers = [team_name("implementer"), team_name("owner")];
     vec![main_rule(), json!({ "rule_name": "**", "priority": 2, "enable_push": true, "enable_push_whitelist": true,
-        "push_whitelist_usernames": [cfg.operator], "push_whitelist_teams": writers, "enable_force_push": true, "enable_force_push_allowlist": true,
-        "force_push_allowlist_usernames": [cfg.operator], "force_push_allowlist_teams": writers, "enable_merge_whitelist": false })]
+        "push_whitelist_usernames": [cfg.operator], "push_whitelist_teams": writers, "enable_force_push": false, "enable_merge_whitelist": false })]
 }
 
 fn main_rule() -> Value {
