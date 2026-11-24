@@ -41,9 +41,11 @@ pub struct Run {
     started_at: String,
     ended_at: Option<String>,
     exit_reason: Option<String>,
+    /// The Conversation a Chat Run serves; null for a Task Run.
+    conversation: Option<i64>,
 }
 
-const COLUMNS: &str = r#"id, agent, state, trigger, repo, issue,
+const COLUMNS: &str = r#"id, agent, state, trigger, repo, issue, conversation,
     to_char(started_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as started_at,
     to_char(ended_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as ended_at,
     exit_reason"#;
@@ -384,6 +386,24 @@ mod tests {
         assert_eq!(got(Filters { agent: Some("a".into()), state: Some("failed".into()), ..item() }).await.0, vec![ids[4], ids[0]]);
         assert_eq!(got(Filters { task: Some(true), ..item() }).await.0, vec![ids[5], ids[4], ids[1], ids[0]]);
         assert_eq!(got(Filters { issue: Some(6), ..Default::default() }).await.0, vec![ids[2]]);
+    }
+
+    /// `conversation` is on every list row and on the detail: null for a Task Run, the Conversation's id for a Chat Run.
+    #[tokio::test]
+    async fn runs_carry_their_conversation_in_the_list_and_the_detail() {
+        let (db, _pg) = crate::testdb::migrated().await;
+        let chat: i64 = sqlx::query_scalar("insert into conversations (agent) values ('a') returning id").fetch_one(&db).await.unwrap();
+        let mut ids = Vec::new();
+        for conversation in [None, Some(chat)] {
+            ids.push(sqlx::query_scalar::<_, i64>("insert into runs (agent, workspace_user, state, conversation) values ('a', 'pool1', 'running', $1) returning id").bind(conversation).fetch_one(&db).await.unwrap());
+        }
+        let page = serde_json::to_value(list(State(db.clone()), Query(Filters::default())).await.unwrap().0).unwrap();
+        let rows: Vec<_> = page["runs"].as_array().unwrap().iter().map(|r| (r["id"].clone(), r.get("conversation").cloned())).collect();
+        assert_eq!(rows, [(ids[1].into(), Some(chat.into())), (ids[0].into(), Some(Value::Null))]);
+        for (id, expected) in [(ids[0], Value::Null), (ids[1], chat.into())] {
+            let run = serde_json::to_value(detail(State((db.clone(), 30)), Path(id)).await.unwrap().0).unwrap();
+            assert_eq!(run.get("conversation"), Some(&expected), "Run {id}");
+        }
     }
 
     /// Only Runs that ended more than the period ago lose their file (a minute either side of the boundary), a live Run's stays however old it is, and every row stays.

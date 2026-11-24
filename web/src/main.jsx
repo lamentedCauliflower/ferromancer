@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { cached, click, getJSON, navigate, route } from "./data.js";
+import { TaskRun } from "./pane.jsx";
 import { RunsView, duration } from "./runs.jsx";
 import { Shell } from "./shell.jsx";
 import { createRoot } from "react-dom/client";
@@ -12,7 +13,6 @@ import { Link } from "@astryxdesign/core/Link";
 import { Table } from "@astryxdesign/core/Table";
 import { Banner } from "@astryxdesign/core/Banner";
 import { CodeBlock } from "@astryxdesign/core/CodeBlock";
-import { Collapsible } from "@astryxdesign/core/Collapsible";
 import { ChatComposer, ChatLayout, ChatMessage, ChatMessageBubble, ChatMessageList, ChatToolCalls } from "@astryxdesign/core/Chat";
 import { Markdown } from "@astryxdesign/core/Markdown";
 import { RadioList, RadioListItem } from "@astryxdesign/core/RadioList";
@@ -183,83 +183,6 @@ function MemoryEditor({ name }) {
             <Text>{size} / {memory.max_bytes} bytes</Text>
             <Button label="Save" isDisabled={over} onClick={save} />
           </HStack>
-        </>
-      )}
-    </VStack>
-  );
-}
-
-function Step({ item }) {
-  if (item.type === "message") {
-    return (
-      <VStack gap={1}>
-        <Text weight="bold">{item.role}</Text>
-        <Text as="div" style={{ whiteSpace: "pre-wrap" }}>{item.text}</Text>
-      </VStack>
-    );
-  }
-  return (
-    <Collapsible defaultIsOpen={false} trigger={<HStack gap={2}><Text weight="bold">{item.name}</Text>{item.is_error && <Badge variant="error" label="error" />}</HStack>}>
-      <VStack gap={2}>
-        <CodeBlock code={JSON.stringify(item.args, null, 2)} language="json" title="Arguments" />
-        {item.result != null && <CodeBlock code={item.result} title="Result" />}
-      </VStack>
-    </Collapsible>
-  );
-}
-
-function RunDetail({ id }) {
-  const [run, setRun] = useState(() => cached(`/api/runs/${id}`));
-  const [error, setError] = useState(null);
-  const [live, setLive] = useState([]);
-  const [cancelError, setCancelError] = useState(null);
-  const load = () => getJSON(`/api/runs/${id}`).then(setRun, (e) => setError(e.status === 404 ? "no such Run" : e.message));
-  useEffect(() => { load(); }, [id]);
-  // While the Run is live its transcript comes over SSE: each event upserts one entry by index, so a reconnect
-  // (the browser resumes with Last-Event-ID) cannot duplicate any. At the end the finished view replaces it.
-  const running = run?.state === "starting" || run?.state === "running";
-  useEffect(() => {
-    if (!running) return;
-    setLive([]);
-    const es = new EventSource(`/api/runs/${id}/events`);
-    es.addEventListener("item", (e) => {
-      const { index, item } = JSON.parse(e.data);
-      setLive((xs) => Object.assign([...xs], { [index]: item }));
-    });
-    es.addEventListener("end", () => (es.close(), load()));
-    return () => es.close();
-  }, [id, running]);
-  // The answer comes once the Run is recorded as cancelled (202: still stopping), so the reload shows the new state; a 409 means it ended first, and the reload shows how.
-  const cancel = () => {
-    if (!confirm(`Cancel Run #${id}? Its processes are stopped and it cannot be resumed.`)) return;
-    fetch(`/api/runs/${id}/cancel`, { method: "POST" })
-      .then((r) => (r.ok || r.status === 409 ? setCancelError(null) : failure(r)))
-      .catch((e) => setCancelError(e.message))
-      .finally(load);
-  };
-  return (
-    <VStack gap={4} padding={4}>
-      <Heading level={1}>Run #{id}</Heading>
-      <Nav to="/">All Runs</Nav>
-      {error && <Banner status="error" title={`Could not load Run: ${error}`} />}
-      {cancelError && <Banner status="error" title={`Could not cancel: ${cancelError}`} />}
-      {run && (
-        <>
-          {running && <Button label="Cancel Run" variant="secondary" onClick={cancel} />}
-          <VStack gap={1}>
-            <Text>Agent: {run.agent}</Text>
-            <HStack gap={2}><Text>State:</Text><Badge variant={VARIANT[run.state]} label={run.state} /></HStack>
-            <Text>Trigger: {run.trigger ?? "manual"}</Text>
-            <Text>Item: {run.item_url ? <Link href={run.item_url}>{run.repo}#{run.issue}</Link> : "-"}</Text>
-            <Text>Started: <Timestamp value={run.started_at} format="date_time" /></Text>
-            <Text>Ended: {run.ended_at ? <Timestamp value={run.ended_at} format="date_time" /> : "-"}</Text>
-            <Text>Duration: {duration(run)}</Text>
-            <Text>Exit reason: {run.exit_reason ?? "-"}</Text>
-            <Text>Tokens: {run.tokens ?? "-"}</Text>
-            <Text>Cost: {run.cost == null ? "-" : `$${run.cost.toFixed(4)}`}</Text>
-          </VStack>
-          {run.transcript_expired && <Banner status="warning" title={`Transcript expired after ${run.retention_days} days. The summary above is kept.`} />}
-          {(running ? live : run.transcript)?.map((item, i) => <Step key={i} item={item} />)}
         </>
       )}
     </VStack>
@@ -471,6 +394,7 @@ function OldViews({ at }) {
   const [out, setOut] = useState(false);
   const r = route(at.split("?")[0]);
   const signOut = () => fetch("/auth/logout", { method: "POST" }).then((r) => r.ok && setOut(true));
+  if (r.view === "run" && !out) return <TaskRun key={r.id} id={r.id} />; // the pane has its own look, not the design system's
   return (
     <Theme theme={neutralTheme} mode="dark">
       {out ? (
@@ -481,7 +405,7 @@ function OldViews({ at }) {
             <HStack gap={4}><Nav to="/">Runs</Nav><Nav to="/agents">Agents</Nav><Nav to="/chat">Chat</Nav><Escalations /></HStack>
             <Button label="Sign out" onClick={signOut} />
           </HStack>
-          {r.view === "run" ? <RunDetail key={r.id} id={r.id} /> : r.view === "chat" ? <Conversation key={r.id} id={r.id} /> : r.view === "chats" ? <ChatStart /> : r.view === "agent" ? <AgentDetail key={r.id} name={r.id} /> : r.view === "agents" ? <AgentList /> : <RunsView search={at.split("?")[1] ?? ""} />}
+          {r.view === "chat" ? <Conversation key={r.id} id={r.id} /> : r.view === "chats" ? <ChatStart /> : r.view === "agent" ? <AgentDetail key={r.id} name={r.id} /> : r.view === "agents" ? <AgentList /> : <RunsView search={at.split("?")[1] ?? ""} />}
         </>
       )}
     </Theme>

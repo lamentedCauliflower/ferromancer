@@ -1,7 +1,5 @@
 // The built SPA in headless Chromium (argv: chromium, the built web assets) against a mock API. The chat page: after a "reload" the Run
 // is found from the pending question and its stream replays the questions, and each kind of card is answered through the page itself.
-// The Run page (ticket 42): a live Run has a Cancel button that asks first (declining posts nothing, confirming POSTs to the Run's cancel URL
-// and the page then shows the state the API now reports); a finished Run has no button.
 // The Agent page (ticket 44): an unpaused Agent has no Unpause button; a paused one has it, declining the confirmation posts nothing, and confirming POSTs to
 // the Agent's unpause URL and the page then shows it unpaused, with the last unpause (who, when).
 // The header's Escalation count (ticket 45): the figures render and each links to its assigned-to-me view in Gitea.
@@ -14,6 +12,9 @@
 // navigation commands, the unknown-command and did-you-mean lines, a command's own failure, `help`, an empty Enter doing nothing; the tree of
 // lights (layout, state from polling, the viewed Agent marked, a click opens it); the old view held until the new one's data is in; the narrow
 // single column; the palette.
+// The Task Run pane (ticket command-line-ui/05, replacing the Run page and its cancel checks of ticket 42): live and finished Runs and an expired transcript, the
+// stream (only the open Run's, and only its Agent's light flares), a Chat Run going to its Conversation by command and by URL, `run cancel` (declined by default
+// and by any other answer, acted on with `y`, refused for a finished Run) and the pane's cancel control asking on the line, never with confirm().
 // The Task Run lists (ticket command-line-ui/04): `runs` and each flag, in any order, the error lines, the heading in words, the 60-a-page paging, an item older
 // than the latest 60, no Chat Run, the URL holding the filters (a reload reopens the list, and a command from a filtered list unfilters it).
 const http = require("http"), fs = require("fs"), os = require("os"), path = require("path"), assert = require("assert"), { spawn } = require("child_process");
@@ -36,13 +37,25 @@ const memContent = "# Notes\ntabs, not spaces";
 let memory = { content: memContent, max_bytes: 16384, last_change: { at: 1767225600, conversation: 2, actor: null } };
 const memPuts = [];
 const posts = {}; // question id to the bodies posted for it
-const cancels = []; // every POST to a Run's cancel URL
-let run8 = "running"; // the mock Run 8's state, which the cancel POST changes
-const detail = (id, state) => ({ id, agent: "dev", state, trigger: "issue", repo: "ferro/r", issue: 1, started_at: "2026-01-01T00:00:00Z", ended_at: state === "running" ? null : "2026-01-01T00:01:00Z", exit_reason: null, item_url: "http://x/i", tokens: null, cost: null, transcript: [], transcript_expired: false, retention_days: 30 });
+const cancels = [], cancelAt = []; // every POST to a Run's cancel URL, and when
+// The Task Run pane (ticket command-line-ui/05). Runs 8 and 13 are live until cancelled (by `run cancel` and by the pane's control), 9 is finished with a
+// transcript, 10 has an expired one, 20 is a Chat Run of Conversation 1. `paneRuns` puts Run 8 in the latest Runs, so dev's light is lit until it is cancelled.
+let paneRuns = false, run9Chat = false;
+const runState = { 8: "running", 13: "running" };
+const eventRequests = [], openStreams = new Set(), streamsOf = { 8: [], 13: [] }, listPolls = []; // every /events request, the open ones, and each live Run's
+const tool = (id, command, result, is_error = false) => ({ type: "tool_call", id, name: "bash", args: { command }, result, is_error });
+const say = (role, text) => ({ type: "message", role, text });
+const lines8 = Array.from({ length: 8 }, (_, i) => `line ${i + 1}`).join("\n");
+const streamed8 = [say("user", "fix the bug in x"), say("assistant", "Reading the code."), tool("t1", "ls", null)]; // what Run 8's stream says on connect
+const emit = (id, index, item) => streamsOf[id].filter((r) => openStreams.has(r)).forEach((r) => r.write(`event: item\nid: ${index + 1}\ndata: ${JSON.stringify({ index, item })}\n\n`));
+const detail = (id, state) => ({ id, agent: "dev", state, trigger: "issue", repo: "ferro/r", issue: 1, started_at: "2026-01-01T00:00:00Z", ended_at: state === "running" ? null : "2026-01-01T00:01:00Z", exit_reason: null, conversation: null, item_url: "http://x/i", tokens: null, cost: null, transcript: [], transcript_expired: false, retention_days: 30 });
 const unpauses = []; // every POST to an Agent's unpause URL
 let paused = true; // the mock Agent "pa"'s pause, which the unpause POST lifts
 const agent = (name, p, last) => ({ name, role: "implementer", description: "d", reports_to: null, model: "m", chatable: false, healthy: true, reason: null, paused: p, paused_until: p ? "2099-01-01T00:00:00Z" : null, limits: { daily_cost_cap: 1, run_timeout: 60, max_concurrent_runs: null }, spent_today: 2, cap_spent: last ? 0 : 2, last_unpause: last, runs: [] });
-const expired = { ...detail(10, "succeeded"), transcript: null, transcript_expired: true, retention_days: 45 };
+const expired = { ...detail(10, "succeeded"), exit_reason: "completed", transcript: null, transcript_expired: true, retention_days: 45 };
+const liveRun = (id) => ({ ...detail(id, runState[id]), exit_reason: runState[id] === "cancelled" ? "cancelled by the Operator" : null, transcript: [say("user", "the saved prompt")] });
+const run9 = () => ({ ...detail(9, "succeeded"), exit_reason: "completed", cost: 0.0123, conversation: run9Chat ? 1 : null, transcript: [say("user", "fix the bug in x"), say("assistant", "Fixed it.\nSecond line"), tool("t1", "ls", "a\nb"), tool("t2", "make", lines8), tool("t3", "false", "boom", true), tool("t4", "sleep 9", null)] });
+const chatRun = { ...detail(20, "running"), trigger: null, repo: null, issue: null, item_url: null, conversation: 1 };
 // The command line (ticket command-line-ui/02): the Agents as the tree draws them (boss over nap, sick, dev and pa; ok under "you"), the latest Runs
 // (boss has a live one until `liveBoss` is cleared), and a slow Agent page (`slowOk` ms) for the old-view-held check.
 let liveBoss = true, slowOk = 0, slowList = false, bigTree = false;
@@ -50,12 +63,12 @@ const summary = (name, role, reports_to, extra = {}) => ({ ...agent(name, false,
 // bigTree: the 15 Agents the layout is for: boss over three leads, each over four implementers.
 const bigList = () => [summary("boss", "owner", null), ...[1, 2, 3].flatMap((l) => [summary(`lead${l}`, "planner", "boss"), ...[1, 2, 3, 4].map((i) => summary(`dev${l}${i}`, "implementer", `lead${l}`))])];
 const agentList = () => bigTree ? bigList() : [
-  summary("boss", "owner", null, { chatable: true, title: "Lead planner" }), summary("dev", "implementer", "boss", { chatable: true }), summary("pa", "reviewer", "boss", { paused: paused, paused_until: paused ? "2099-01-01T00:00:00Z" : null }),
+  summary("boss", "owner", null, { chatable: true, title: "Lead planner" }), summary("dev", "implementer", "boss", { chatable: true, model: "acme/mk1" }), summary("pa", "reviewer", "boss", { paused: paused, paused_until: paused ? "2099-01-01T00:00:00Z" : null }),
   summary("nap", "planner", "boss", { paused: true, paused_until: "2099-01-01T00:00:00Z" }), summary("sick", "planner", "boss", { healthy: false, reason: "no key" }), summary("ok", "implementer", null),
   summary("constructor", "implementer", "ok"), summary("valueOf", "implementer", "constructor"), // names like Object.prototype's members are valid Agent names, as a leaf and as a manager
 ];
 const row = (id, agent, state, trigger) => ({ id, agent, state, trigger, repo: "ferro/r", issue: id, started_at: "2026-01-01T00:00:00Z", ended_at: ["running", "starting"].includes(state) ? null : "2026-01-01T00:01:00Z" });
-const runList = () => ({ runs: [row(11, "boss", liveBoss ? "running" : "succeeded", "issue"), row(12, "dev", "failed", "issue")], next: null });
+const runList = () => ({ runs: [row(11, "boss", liveBoss ? "running" : "succeeded", "issue"), row(12, "dev", "failed", "issue"), ...(paneRuns && runState[8] === "running" ? [row(8, "dev", "running", "issue")] : [])], next: null });
 // The Task Runs of the lists (ticket command-line-ui/04): 130 of them, and a Chat Run (200) that `task=true` leaves out. Ferro/r#14 is the item whose Runs lie
 // beyond the latest 60 (125, 70 and 3), and every request of a list is recorded.
 const taskRun = (id) => {
@@ -76,6 +89,8 @@ const server = http.createServer((req, res) => {
   req.on("data", d => (body += d));
   req.on("end", () => {
     const [, , , , , qid] = req.url.split("/");
+    if (req.url.endsWith("/events")) eventRequests.push(req.url);
+    if (req.url === "/api/runs?limit=60") listPolls.push(Date.now());
     if (req.url === "/api/conversations") return res.end(JSON.stringify(conversations));
     if (req.url === "/api/conversations/1") return res.end(JSON.stringify({ ...conversations[0], run: 7, history }));
     if (req.url === "/api/agents" && slowList) return setTimeout(() => res.end(JSON.stringify(agentList())), 1500);
@@ -92,9 +107,15 @@ const server = http.createServer((req, res) => {
       return items.forEach((item, index) => res.write(`event: item\nid: ${index + 1}\ndata: ${JSON.stringify({ index, item })}\n\n`)); // left open, like a live Run
     }
     if (req.url === "/api/runs/10") return res.end(JSON.stringify(expired));
-    if (req.url === "/api/runs/9") return res.end(JSON.stringify(detail(9, "succeeded")));
-    if (req.url === "/api/runs/8") return res.end(JSON.stringify(detail(8, run8)));
-    if (req.url === "/api/runs/8/events") return res.writeHead(200, { "content-type": "text/event-stream" }).write(": live\n\n"); // left open
+    if (req.url === "/api/runs/9") return res.end(JSON.stringify(run9()));
+    if (req.url === "/api/runs/20") return res.end(JSON.stringify(chatRun));
+    if (req.url === "/api/runs/8" || req.url === "/api/runs/13") return res.end(JSON.stringify(liveRun(+req.url.split("/")[3])));
+    if (req.url === "/api/runs/8/events" || req.url === "/api/runs/13/events") {
+      const id = +req.url.split("/")[3];
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      openStreams.add(res), streamsOf[id].push(res), res.on("close", () => openStreams.delete(res));
+      return (id === 8 ? streamed8 : []).forEach((item, index) => emit(id, index, item)); // left open, like a live Run
+    }
     if (req.url === "/api/agents/pa") return res.end(JSON.stringify(agent("pa", paused, paused ? null : { by: "op", at: "2026-01-01T00:00:00Z" })));
     if (req.url === "/api/agents/ok") return res.end(JSON.stringify(agent("ok", false, null)));
     if (req.url === "/api/agents/boss") return res.end(JSON.stringify({ ...agent("boss", false, null), chatable: true }));
@@ -110,10 +131,12 @@ const server = http.createServer((req, res) => {
       paused = false;
       return res.writeHead(204).end();
     }
-    if (req.method === "POST" && req.url === "/api/runs/8/cancel") {
-      cancels.push(req.url);
-      run8 = "cancelled";
-      return res.end(JSON.stringify({ state: run8 }));
+    if (req.method === "POST" && /^\/api\/runs\/(8|13)\/cancel$/.test(req.url)) {
+      const id = +req.url.split("/")[3];
+      cancels.push(req.url), cancelAt.push(Date.now());
+      runState[id] = "cancelled";
+      if (id === 13) streamsOf[13].filter((r) => openStreams.has(r)).forEach((r) => r.write("event: end\ndata: cancelled\n\n")); // 13's stream ends, 8's stays open: the page has to ask again
+      return res.end(JSON.stringify({ state: "cancelled" }));
     }
     if (req.method === "POST") {
       (posts[qid] ??= []).push(JSON.parse(body));
@@ -206,27 +229,6 @@ server.listen(0, "127.0.0.1", async () => {
   assert.deepStrictEqual(posts.q5, [{ cancelled: true }]);
   assert(!posts.q4, "an answered card posts nothing");
 
-  // A finished Run has no Cancel button.
-  await cdp("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/runs/9` });
-  await text("succeeded");
-  assert.strictEqual(await ev(`[...document.querySelectorAll("button")].some(b => b.textContent === "Cancel Run")`), false);
-  // An expired transcript (ticket 36) is a notice with the retention period, not an error; the metadata is still shown.
-  await cdp("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/runs/10` });
-  await text("Transcript expired after 45 days");
-  assert((await ev("document.body.innerText")).includes("Agent: dev") && !/Could not load/.test(await ev("document.body.innerText")));
-  // A live one has it. Declining the confirmation posts nothing; confirming POSTs to its cancel URL, and the page shows the new state with no button.
-  await cdp("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/runs/8` });
-  const cancel = `[...document.querySelectorAll("button")].find(b => b.textContent === "Cancel Run")`;
-  await until(`!!(${cancel})`, "Cancel Run");
-  await ev(`${cancel}.click()`);
-  assert.strictEqual(dialogs.length, 1);
-  assert.deepStrictEqual(cancels, [], "declined: nothing posted");
-  accept = true;
-  await ev(`${cancel}.click()`);
-  await text("cancelled");
-  await until(`!(${cancel})`, "the button gone");
-  assert.strictEqual(dialogs.length, 2);
-  assert.deepStrictEqual(cancels, ["/api/runs/8/cancel"]);
   // The Agent page: no button unless paused; declining posts nothing; confirming POSTs and the page shows it unpaused with who unpaused it.
   await cdp("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/agents/ok` });
   await text("Last unpause: -");
@@ -236,13 +238,13 @@ server.listen(0, "127.0.0.1", async () => {
   await until(`!!(${unpause})`, "Unpause");
   accept = false;
   await ev(`${unpause}.click()`);
-  assert.strictEqual(dialogs.length, 3);
+  assert.strictEqual(dialogs.length, 1);
   assert.deepStrictEqual(unpauses, [], "declined: nothing posted");
   accept = true;
   await ev(`${unpause}.click()`);
   await text("Last unpause: op,");
   await until(`!(${unpause})`, "the button gone");
-  assert.strictEqual(dialogs.length, 4);
+  assert.strictEqual(dialogs.length, 2);
   assert.deepStrictEqual(unpauses, ["/api/agents/pa/unpause"]);
   // The Chat Memory editor (ticket 58) on a chatable Agent's page: the file as it stands, the counter in bytes, and where and when it last
   // changed. A save PUTs the whole text, and the page then shows the Operator as the last change.
@@ -543,6 +545,173 @@ server.listen(0, "127.0.0.1", async () => {
   }
   await submit("help runs");
   for (const f of ["--agent A", "--state S", "--repo R", "--trigger T", "--item repo#N", "--before ID", "example: runs --agent tomas --state failed"]) await outputHas(f);
+
+  // The Task Run pane (ticket command-line-ui/05). Every Run in the lights is live or not by the latest Runs; only the open one has a stream.
+  paneRuns = true;
+  const paneText = () => ev(`document.querySelector(".pi")?.innerText ?? ""`);
+  const paneIn = (t) => until(`document.querySelector(".pi")?.innerText.includes(${JSON.stringify(t)})`, `${t} in the pane`);
+  const footer = () => ev(`[...document.querySelectorAll(".pi-footer-row span")].map((s) => s.innerText)`);
+  const flaring = () => ev(`Object.fromEntries([...document.querySelectorAll("a.node")].map((a) => [a.getAttribute("aria-label").split(",")[0], a.querySelector(".dot").getAnimations().length]))`);
+  const background = (sel) => ev(`getComputedStyle(document.querySelector(${JSON.stringify(sel)})).backgroundColor`);
+  const noDialogs = () => assert.strictEqual(dialogs.length, 2, "no browser confirm() beyond the Agent page's");
+  eventRequests.length = 0;
+  await open("/runs/8");
+  await paneIn("Reading the code.");
+  // The header: the Agent with its Role, the Run, the item in Gitea, the trigger; and `close`.
+  assert.strictEqual(await ev(`document.querySelector(".pi-start span").innerText`), "dev, implementer · Task Run 8 · ferro/r#1 · issue");
+  assert.strictEqual(await ev(`document.querySelector(".pi-start span a").getAttribute("href")`), "http://x/i");
+  assert.strictEqual(await ev(`document.querySelector(".pi-start a.pi-close").innerText`), "close");
+  // The first prompt is the task; the Agent's text is plain (no Markdown renderer yet); a tool call is a box, pending while it has no result.
+  assert.strictEqual(await ev(`document.querySelector(".pi-custom").innerText`), "the task fix the bug in x");
+  assert.strictEqual(await ev(`document.querySelector(".pi-asst").textContent`), "Reading the code.");
+  assert.strictEqual(await ev(`document.querySelector(".pi-tool.pending .pi-tool-title").innerText`), "$ ls");
+  // Read only: where a Conversation has its composer, it says so, and offers cancel while live. The footer: state, duration, cost, model.
+  assert.strictEqual(await ev(`document.querySelector(".pi textarea")`), null);
+  assert.strictEqual(await ev(`document.querySelector(".pi-readonly").innerText.includes("A Task Run takes no messages")`), true);
+  assert.strictEqual(await ev(`document.querySelector(".pi-readonly button.pi-cancel")?.innerText`), "cancel");
+  const [state, model] = await footer();
+  assert(/^running · \S+( \S+)? · -$/.test(state) && model === "acme/mk1", `the footer: ${state} | ${model}`);
+  assert.strictEqual(await ev(`document.querySelector(${JSON.stringify(light("dev"))}).getAttribute("aria-current")`), "page");
+  // One stream, the open Run's, though two Agents show lit: after a poll of the lights it is still the only one.
+  assert.deepStrictEqual([eventRequests, openStreams.size], [["/api/runs/8/events"], 1]);
+  const polls = listPolls.length;
+  for (let i = 0; i < 80 && listPolls.length === polls; i++) await sleep(100);
+  assert(listPolls.length > polls, "the lights polled");
+  assert.deepStrictEqual([eventRequests, openStreams.size], [["/api/runs/8/events"], 1], "no light opens a stream");
+  // Each step flares the open Run's Agent's light, and no other: still before a step, then lit on dev only. The steps also show in the pane, boxes shaded by how they went.
+  await sleep(1300);
+  assert.deepStrictEqual(Object.values(await flaring()).filter(Boolean), [], "no flare without a step");
+  emit(8, 3, tool("t2", "make", lines8));
+  await until(`document.querySelector('a[aria-label^="dev,"] .dot').getAnimations().length > 0`, "dev's light flaring");
+  assert.deepStrictEqual(Object.entries(await flaring()).filter(([, n]) => n).map(([a]) => a), ["dev"], "only the open Run's Agent flares");
+  emit(8, 4, tool("t3", "false", "boom", true));
+  await until(`!!document.querySelector(".pi-tool.err")`, "an error box");
+  const shades = [await background(".pi-tool.pending"), await background(".pi-tool.ok"), await background(".pi-tool.err")];
+  assert(new Set(shades).size === 3 && !shades.includes("rgba(0, 0, 0, 0)"), `a shade each: ${shades}`);
+  // The last 5 lines of output, all of them once clicked.
+  const out = () => ev(`document.querySelector(".pi-tool.ok .pi-out").innerText`);
+  assert.strictEqual(await out(), `... (3 earlier lines, click to expand)\n${lines8.split("\n").slice(3).join("\n")}`);
+  await ev(`document.querySelector(".pi-tool.ok").click()`);
+  await until(`document.querySelector(".pi-tool.ok .pi-out").innerText === ${JSON.stringify(lines8)}`, "the whole output");
+  // Leaving the Run (on the line: a page load would leave closing to the browser) closes its stream.
+  await submit("run 9");
+  await until(`location.pathname === "/runs/9"`, "run 9");
+  for (let i = 0; i < 50 && openStreams.size; i++) await sleep(100);
+  assert.strictEqual(openStreams.size, 0, "the stream closed with the pane");
+
+  // A finished Run: no stream, no cancel; its saved transcript, the exit reason and the cost.
+  await paneIn("Fixed it.");
+  assert.deepStrictEqual(eventRequests, ["/api/runs/8/events"], "no stream for a finished Run");
+  assert.strictEqual(await ev(`document.querySelector(".pi-asst").textContent`), "Fixed it.\nSecond line");
+  assert.deepStrictEqual(await ev(`[...document.querySelectorAll(".pi-tool")].map((t) => t.className.replace("pi-tool ", ""))`), ["ok", "ok", "err", "pending"]);
+  assert.strictEqual(await ev(`document.querySelector(".pi-readonly button")`), null, "no cancel on a finished Run");
+  assert.strictEqual(await ev(`document.querySelector(".pi-readonly").innerText`), "Finished. A Task Run takes no messages.");
+  assert((await paneText()).includes("ended completed"), "the exit reason");
+  assert.strictEqual((await footer())[0].replace(/ · \S+( \S+)? · /, " · D · "), "succeeded · D · $0.0123");
+  // An expired transcript says so (ticket 36), and the exit reason is still there.
+  await open("/runs/10");
+  await paneIn("Transcript expired after 45 days.");
+  assert.strictEqual(await ev(`document.querySelectorAll(".pi-tool").length`), 0);
+  assert((await paneText()).includes("ended completed"));
+  // A Run there is none of is said so, and `close` goes to the Runs.
+  await open("/runs/9999");
+  await paneIn("No Task Run #9999 in this Ferro.");
+  await open("/runs/9");
+  await paneIn("Fixed it.");
+  await ev(`document.querySelector(".pi-close").click()`);
+  await until(`location.pathname === "/" && !!document.querySelector(".runs h1")`, "close to the Runs");
+
+  // A Chat Run is only ever its Conversation: its id on the line, and an old /runs/<id> link, both end at /chat/1; the URL is replaced (one history entry), and
+  // no stream opens for the Run (the Conversation has its own). The command asks the API, not the cache: Run 9, seen already, is now a Chat Run.
+  await open("/agents/pa");
+  await submit("run 20");
+  await until(`location.pathname === "/chat/1"`, "run 20 to its Conversation");
+  await text("earlier reply");
+  await open("/chat/1");
+  await cdp("Page.resetNavigationHistory", {}); // the browser keeps at most 50 entries, so a count would stop moving
+  const entries = await ev("history.length");
+  await cdp("Page.navigate", { url: `${base}/runs/20` });
+  await until(`location.pathname === "/chat/1" && document.body.innerText.includes("earlier reply")`, "the old link to the Conversation");
+  assert.strictEqual(await ev("history.length"), entries + 1, "the URL was replaced, not added to");
+  assert(!eventRequests.includes("/api/runs/20/events"), "no stream for a Chat Run");
+  await open("/agents/pa");
+  run9Chat = true;
+  await submit("run 9");
+  await until(`location.pathname === "/chat/1"`, "run 9, now a Chat Run, to its Conversation");
+  run9Chat = false;
+
+  // `run cancel`: asks on the line, in the output area, and the line is then in a [y/N] state. The default declines, and so does any other answer, or none.
+  const question = (id) => `cancel Task Run ${id}? Its processes stop and it cannot be resumed. [y/N]`;
+  await open("/runs/8");
+  await paneIn("Reading the code.");
+  await submit("run cancel 8");
+  await outputHas(question(8));
+  assert.strictEqual(await lineValue(), "", "the line is clear for the answer");
+  await key("n", { text: "n" });
+  assert((await output()).includes("[y/N]"), "the question stays while the answer is typed");
+  await enter();
+  await outputHas("declined");
+  assert(!(await output()).includes("[y/N]"));
+  for (const answer of ["yes", "home", "ye"]) {
+    await submit("run cancel 8");
+    await outputHas("[y/N]");
+    await submit(answer);
+    await outputHas("declined");
+    assert.strictEqual(await pathname(), "/runs/8", `${answer} declines and goes nowhere`);
+  }
+  await submit("run cancel 8");
+  await outputHas("[y/N]");
+  await enter();
+  await outputHas("declined");
+  await enter(); // nothing is asked now: an Enter on its own does nothing
+  await sleep(200);
+  assert.deepStrictEqual(cancels, [], "declined: nothing posted");
+  noDialogs();
+  // Only `y`, then Enter, POSTs. Everything shown is refreshed at once: the Run's state, and dev's light, without waiting for the next poll (synced to just after one).
+  const polled = listPolls.length;
+  for (let i = 0; i < 80 && listPolls.length === polled; i++) await sleep(100);
+  await submit("run cancel 8");
+  await outputHas("[y/N]");
+  await submit("y");
+  await outputHas("cancelled Task Run 8");
+  assert.deepStrictEqual(cancels, ["/api/runs/8/cancel"]);
+  await paneIn("cancelled · ");
+  assert.strictEqual(await ev(`document.querySelector(".pi-readonly button")`), null, "no cancel control once it ended");
+  assert((await paneText()).includes("ended cancelled by the Operator"));
+  await until(`!!document.querySelector('a[aria-label="dev, implementer: idle"]')`, "dev's light idle");
+  assert(listPolls.some((t) => t > cancelAt[0] && t - cancelAt[0] < 1500), "the lights were refreshed right after the cancel");
+  for (let i = 0; i < 50 && openStreams.size; i++) await sleep(100);
+  assert.strictEqual(openStreams.size, 0, "its stream closed");
+  // Refused, with nothing asked: a finished Run, one that is not there, a Chat Run, no id. An Enter after it posts nothing.
+  for (const [command, error] of [["run cancel 9", "run cancel: Task Run 9 is succeeded"], ["run cancel 8", "run cancel: Task Run 8 is cancelled"], ["run cancel 9999", "run cancel: no Task Run 9999"],
+    ["run cancel 20", "run cancel: Run 20 is a Chat Run, not a Task Run"], ["run cancel", "run cancel: usage: run cancel <id>"]]) {
+    await submit(command);
+    await outputHas(error);
+    assert(!(await output()).includes("[y/N]"), `${command} asks nothing`);
+    await submit("y");
+    await sleep(100);
+  }
+  assert.deepStrictEqual(cancels, ["/api/runs/8/cancel"], "nothing more was posted");
+  await submit("help");
+  await outputHas("run cancel <id>");
+  // The pane's cancel control puts the same question on the line (and the line has focus for the answer); declining posts nothing, `y` cancels. No dialog opens.
+  await open("/runs/13");
+  await until(`!!document.querySelector(".pi-cancel")`, "the cancel control");
+  await ev(`document.querySelector(".pi-cancel").click()`);
+  await outputHas(question(13));
+  assert.strictEqual(await ev(`document.activeElement === document.querySelector(${JSON.stringify(LINE)})`), true, "the line is focused");
+  await enter();
+  await outputHas("declined");
+  assert.deepStrictEqual(cancels, ["/api/runs/8/cancel"]);
+  await ev(`document.querySelector(".pi-cancel").click()`);
+  await outputHas(question(13));
+  await submit("y");
+  await outputHas("cancelled Task Run 13");
+  assert.deepStrictEqual(cancels, ["/api/runs/8/cancel", "/api/runs/13/cancel"]);
+  await paneIn("cancelled · ");
+  assert.strictEqual(await ev(`document.querySelector(".pi-cancel")`), null);
+  noDialogs();
+  paneRuns = false;
 
   // Under 760px: one column, the line, the tree (fitting), the answer, the ticker, and no sideways scroll of the page.
   await cdp("Emulation.setDeviceMetricsOverride", { width: 400, height: 800, deviceScaleFactor: 1, mobile: false });

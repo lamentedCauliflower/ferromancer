@@ -1,13 +1,13 @@
 // The shell of the UI: one command line pinned in the same place on every view, the Agents as a tree of lights under "you" fixed beside it,
 // the answer (whatever view the URL names) next to the tree, and a ticker along the bottom. It is plain React and CSS.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { click, navigate, prefetch, route, useJSON, useRoute } from "./data.js";
-import { parse } from "./line.js";
+import { answer, ask, useAsking } from "./confirm.js";
+import { click, lookup, navigate, prefetch, route, useJSON, useRoute } from "./data.js";
+import { live, parse } from "./line.js";
 import { runsApi } from "./runs.jsx";
 
 const ROLES = ["owner", "planner", "implementer", "reviewer"];
 const SX = 132, SY = 118; // the tree's spacing, in px
-const live = (r) => r.state === "starting" || r.state === "running";
 
 // A tidy tree: leaves left to right, a parent centred over its children, children ordered by Role. The Nix assertions guarantee every `reportsTo`
 // names an Agent and there is no cycle, so this does not defend against either.
@@ -28,18 +28,19 @@ function layout(agents) {
 // Lit while the Agent has a live Run, dim when idle, a ring when paused, clay red when unhealthy.
 const stateOf = (a, runs) => (!a.healthy ? "broken" : a.paused ? "paused" : runs.some((r) => r.agent === a.name && live(r)) ? "working" : "idle");
 
-function Light({ a, p, state, here }) {
+// `flare` counts the steps of the open Run, for its Agent's light only; each lights the dot afresh (the key restarts the animation).
+function Light({ a, p, state, here, flare }) {
   const to = `/agents/${encodeURIComponent(a.name)}`;
   return (
     <a href={to} onClick={click(to)} className={`node ${state}`} style={{ left: p.x * SX, top: p.y * SY }} aria-current={here ? "page" : undefined} aria-label={`${a.name}, ${a.title ?? a.role}: ${state}`}>
       <span className="name">{a.name}</span>
       <span className="sub">{a.title ?? a.role}</span>
-      <span className="dot" />
+      <span key={flare} className={flare ? "dot flare" : "dot"} />
     </a>
   );
 }
 
-function Tree({ agents, runs, here }) {
+function Tree({ agents, runs, here, flare }) {
   const { pos, kids, w, h } = layout(agents);
   // In the narrow single column the tree is zoomed by the ratio of its box to its canvas, measured at no zoom, so any number of Agents fits.
   const box = useRef();
@@ -66,18 +67,21 @@ function Tree({ agents, runs, here }) {
           <span className="name">you</span>
           <span className="dot" />
         </span>
-        {agents.map((a) => <Light key={a.name} a={a} p={pos.get(a.name)} state={stateOf(a, runs)} here={here === a.name} />)}
+        {agents.map((a) => <Light key={a.name} a={a} p={pos.get(a.name)} state={stateOf(a, runs)} here={here === a.name} flare={here === a.name ? flare : 0} />)}
       </div>
     </div>
   );
 }
 
-// What the line says to do: print, or open a view. A view of a numbered thing is looked up first, so a Run or Conversation that is not there
-// is told on the line rather than shown as an error page.
+// What the line says to do: print, open a view, or ask. A view of a numbered thing is looked up first (fresh, never from the cache), so a Run or Conversation
+// that is not there is told on the line rather than shown as an error page, and a Chat Run goes to its Conversation. While a question is asked (confirm.js) the
+// next Enter answers it, whatever the line holds.
 function Line({ path, ferro }) {
   const [text, setText] = useState("");
   const [out, setOut] = useState("");
+  const asking = useAsking();
   const input = useRef();
+  useEffect(() => { if (asking) input.current.focus(); }, [asking]);
   useEffect(() => {
     const on = (e) => {
       if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey || e.target.closest("textarea, input, select, [contenteditable]")) return;
@@ -88,16 +92,21 @@ function Line({ path, ferro }) {
     return () => removeEventListener("keydown", on);
   }, []);
   const enter = async () => {
-    const c = parse(text, ferro);
+    if (asking) return (setText(""), setOut(await answer(text)));
+    let c = parse(text, ferro);
     if (c.type === "empty") return;
     if (c.type === "error") return setOut([c.message, c.suggestion && `did you mean "${c.suggestion}"?`].filter(Boolean).join("\n"));
-    if (c.type === "go" && c.check) {
-      const found = await prefetch(c.check.url).catch((e) => e); // a failure other than "not there" is told too, not taken for "there"
+    if (c.check) {
+      const found = await lookup(c.check.url).catch((e) => e); // a failure other than "not there" is told too, not taken for "there"
       if (found === null) return setOut(c.check.error);
       if (found instanceof Error) return setOut(`${text.trim().split(/\s+/)[0]}: ${found.message}`);
+      const then = c.check.then?.(found);
+      if (then?.error) return setOut(then.error);
+      if (then?.to) c = { ...c, to: then.to };
     }
     setText("");
     if (c.type === "print") setOut(c.lines.join("\n"));
+    else if (c.type === "confirm") ask(c.confirm);
     else navigate(c.to);
   };
   return (
@@ -108,7 +117,7 @@ function Line({ path, ferro }) {
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => (e.key === "Enter" ? enter() : setOut(""))} />
       </label>
-      <output aria-live="polite">{out}</output>
+      <output aria-live="polite">{asking ? asking.question : out}</output>
     </div>
   );
 }
@@ -149,10 +158,18 @@ export function Shell({ children }) {
   // The Agent being viewed: the Agent page's own, or the Agent of the open Run or Conversation.
   const open = useJSON(r.view === "run" ? `/api/runs/${r.id}` : r.view === "chat" ? `/api/conversations/${r.id}` : null);
   const here = r.view === "agent" ? r.id : open?.agent;
+  // Each step of the open Run's stream (data.js) flares its Agent's light; a view of its own starts from none.
+  const [steps, setSteps] = useState(0);
+  useEffect(() => {
+    const on = () => setSteps((n) => n + 1);
+    addEventListener("step", on);
+    return () => removeEventListener("step", on);
+  }, []);
+  useEffect(() => setSteps(0), [shown]);
   return (
     <div className="shell">
       <Line path={wanted.split("?")[0]} ferro={{ agents, runs }} />
-      <Tree agents={agents} runs={runs} here={here} />
+      <Tree agents={agents} runs={runs} here={here} flare={steps} />
       <main className="answer">{children(shown)}</main>
       <footer className="ticker">
         {runs.filter((x) => x.trigger && !live(x)).slice(0, 6).map((x) => <a key={x.id} href={`/runs/${x.id}`} onClick={click(`/runs/${x.id}`)} className={x.state}>{x.id} {x.agent} {x.state.replace("_", " ")}</a>)}

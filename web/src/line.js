@@ -12,7 +12,9 @@
 //
 // parse(line, { agents, runs }) is one of
 //   { type: "empty" }                        a blank line: do nothing
-//   { type: "go", to, check? }               open `to`; first GET `check.url`, and if there is no such thing print `check.error` instead
+//   { type: "go", to, check? }               open `to`; first GET `check.url`, and if there is no such thing print `check.error` instead; `check.then(found)` may
+//                                            answer { error } (print it, open nothing) or { to } (open that instead), or nothing (go on)
+//   { type: "confirm", confirm, check? }     ask `confirm` on the line (confirm.js); `check` as above, which says whether to ask at all
 //   { type: "print", lines }                 a block for the output area
 //   { type: "error", message, suggestion? }  one line for the output area, and a command to offer ("did you mean")
 // and each carries `tokens`, the words of the line with their spans: { text, start, end, as, spec? }. `as` is "command", "sub", "flag", "value", "arg" or "rest" for
@@ -23,6 +25,7 @@ export const ID = /^\d+$/;
 const NAME = /^\S+$/;
 export const ITEM = /^(.+)#(\d+)$/; // repo#N
 export const STATES = ["starting", "running", "succeeded", "failed", "timed_out", "cancelled", "interrupted"];
+export const live = (r) => r.state === "starting" || r.state === "running";
 const TRIGGERS = ["issue", "review", "rework"];
 
 const COMMANDS = {
@@ -44,7 +47,20 @@ const COMMANDS = {
   },
   run: {
     args: [{ name: "id", pattern: ID, from: "runs" }], about: "open a Task Run", example: "run 431",
-    go: ([id]) => ({ to: `/runs/${id}`, check: { url: `/api/runs/${id}`, error: `run: no Task Run ${id}` } }),
+    // A Chat Run is only ever shown as its Conversation.
+    go: ([id]) => ({ to: `/runs/${id}`, check: { url: `/api/runs/${id}`, error: `run: no Task Run ${id}`, then: (r) => (r.conversation != null ? { to: `/chat/${r.conversation}` } : undefined) } }),
+    sub: {
+      cancel: {
+        args: [{ name: "id", pattern: ID, from: "runs" }], about: "stop a live Task Run, after asking", example: "run cancel 431",
+        go: ([id]) => ({
+          confirm: cancelConfirm(id),
+          check: {
+            url: `/api/runs/${id}`, error: `run cancel: no Task Run ${id}`,
+            then: (r) => (r.conversation != null ? { error: `run cancel: Run ${id} is a Chat Run, not a Task Run` } : !live(r) ? { error: `run cancel: Task Run ${id} is ${r.state}` } : undefined),
+          },
+        }),
+      },
+    },
   },
   agents: { about: "every Agent", example: "agents", go: () => ({ to: "/agents" }) },
   agent: {
@@ -62,16 +78,22 @@ const COMMANDS = {
   },
 };
 
+// What the line asks before it stops a Task Run, for the command and for the pane's cancel control alike.
+export const cancelConfirm = (id) => ({
+  question: `cancel Task Run ${id}? Its processes stop and it cannot be resumed. [y/N]`, post: `/api/runs/${id}/cancel`, done: `cancelled Task Run ${id}`, name: "run cancel",
+});
+
 const own = (o, k) => Object.hasOwn(o, k);
 const usage = (name, c) => [name, ...(c.args ?? []).map((a) => (a.optional ? `[${a.name}]` : `<${a.name}>`)), ...Object.entries(c.flags ?? {}).map(([f, s]) => `[--${f} ${s.meta}]`)].join(" ");
+const withSubs = ([name, c]) => [[name, c], ...Object.entries(c.sub ?? {}).map(([verb, s]) => [`${name} ${verb}`, s])];
 const helpAll = () => {
-  const rows = Object.entries(COMMANDS).map(([name, c]) => [usage(name, c), c.about]);
+  const rows = Object.entries(COMMANDS).flatMap(withSubs).map(([name, c]) => [usage(name, c), c.about]);
   const width = Math.max(...rows.map(([u]) => u.length)) + 2;
   return rows.map(([u, about]) => u.padEnd(width) + about);
 };
 const helpFor = (name) => {
   const c = own(COMMANDS, name) && COMMANDS[name];
-  return c ? { lines: [usage(name, c), c.about, `example: ${c.example}`] } : { error: `help: no such command: ${name}` };
+  return c ? { lines: [...withSubs([name, c]).map(([n, s]) => usage(n, s)), c.about, `example: ${c.example}`] } : { error: `help: no such command: ${name}` };
 };
 
 // The URL of the `runs` list with these filters (the flags' own names are its query's, in the table's order), and the command that says the same.
@@ -119,7 +141,7 @@ export function parse(line, ferro) {
   }
   if (args.length < (spec.args ?? []).filter((a) => !a.optional).length) return fail(`usage: ${usage(name, spec)}`);
   const r = spec.go(args, flags, ferro);
-  return r.error ? { type: "error", tokens, message: r.error } : r.lines ? { type: "print", tokens, lines: r.lines } : { type: "go", tokens, ...r };
+  return r.error ? { type: "error", tokens, message: r.error } : r.lines ? { type: "print", tokens, lines: r.lines } : { type: r.confirm ? "confirm" : "go", tokens, ...r };
 }
 
 // The Agent or Run the word names, else the command it is a typo of.

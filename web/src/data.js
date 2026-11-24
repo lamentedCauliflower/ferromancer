@@ -23,6 +23,12 @@ export function useRoute() {
   return at;
 }
 
+// Replaces the URL in the history instead of adding to it (a Run that is a Conversation, say), and shows it.
+export const redirect = (to) => {
+  history.replaceState(null, "", to);
+  dispatchEvent(new PopStateEvent("popstate"));
+};
+
 export const navigate = (to) => {
   if (to !== location.pathname + location.search) history.pushState(null, "", to);
   dispatchEvent(new PopStateEvent("popstate"));
@@ -45,8 +51,14 @@ export const getJSON = (url) =>
     cache.set(url, data);
     return data;
   });
-// What a view needs before it can draw: from the cache if it is there (the view refreshes it itself), else fetched. null when there is no such thing.
-export const prefetch = (url) => (cache.has(url) ? Promise.resolve(cache.get(url)) : getJSON(url).catch((e) => (e.status === 404 ? null : Promise.reject(e))));
+// Asks the API, never the cache. null when there is no such thing.
+export const lookup = (url) => getJSON(url).catch((e) => (e.status === 404 ? null : Promise.reject(e)));
+// What a view needs before it can draw: from the cache if it is there (the view refreshes it itself), else fetched.
+export const prefetch = (url) => (cache.has(url) ? Promise.resolve(cache.get(url)) : lookup(url));
+
+// Every GET a mounted `useJSON` is showing, so that a mutation (cancel, unpause, save, send) can refresh everything shown, not only what polls next.
+const loaders = new Set();
+export const refresh = () => loaders.forEach((load) => load());
 
 // `url` polled every `every` ms when given; null for no request. Never shows another URL's data.
 export function useJSON(url, every) {
@@ -57,8 +69,28 @@ export function useJSON(url, every) {
     let stale = false;
     const load = () => getJSON(url).then((data) => !stale && setState({ data, url }), () => {});
     load();
+    loaders.add(load);
     const t = every && setInterval(load, every);
-    return () => { stale = true; clearInterval(t); };
+    return () => { stale = true; clearInterval(t); loaders.delete(load); };
   }, [url, every]);
   return state.data;
+}
+
+// A live Run's transcript over SSE: each event upserts one entry by index, so a reconnect (the browser resumes with Last-Event-ID) cannot duplicate any.
+// null for no stream. Every step also tells the shell (a "step" event on the window), which flares the open Run's light; `onEnd` runs when the Run is over.
+export function useStream(runId, onEnd) {
+  const [state, setState] = useState({ runId, items: [] });
+  if (state.runId !== runId) setState({ runId, items: [] });
+  useEffect(() => {
+    if (runId == null) return;
+    const es = new EventSource(`/api/runs/${runId}/events`);
+    es.addEventListener("item", (e) => {
+      const { index, item } = JSON.parse(e.data);
+      setState((s) => ({ ...s, items: Object.assign([...s.items], { [index]: item }) }));
+      dispatchEvent(new Event("step"));
+    });
+    es.addEventListener("end", () => (es.close(), onEnd?.()));
+    return () => es.close();
+  }, [runId]);
+  return state.runId === runId ? state.items : [];
 }
