@@ -46,7 +46,7 @@ const expired = { ...detail(10, "succeeded"), transcript: null, transcript_expir
 let liveBoss = true, slowOk = false;
 const summary = (name, role, reports_to, extra = {}) => ({ ...agent(name, false, null), role, reports_to, ...extra });
 const agentList = () => [
-  summary("boss", "owner", null, { chatable: true }), summary("dev", "implementer", "boss", { chatable: true }), summary("pa", "reviewer", "boss", { paused: paused, paused_until: paused ? "2099-01-01T00:00:00Z" : null }),
+  summary("boss", "owner", null, { chatable: true, title: "Lead planner" }), summary("dev", "implementer", "boss", { chatable: true }), summary("pa", "reviewer", "boss", { paused: paused, paused_until: paused ? "2099-01-01T00:00:00Z" : null }),
   summary("nap", "planner", "boss", { paused: true, paused_until: "2099-01-01T00:00:00Z" }), summary("sick", "planner", "boss", { healthy: false, reason: "no key" }), summary("ok", "implementer", null),
 ];
 const row = (id, agent, state, trigger) => ({ id, agent, state, trigger, repo: "ferro/r", issue: id, started_at: "2026-01-01T00:00:00Z", ended_at: ["running", "starting"].includes(state) ? null : "2026-01-01T00:01:00Z" });
@@ -275,13 +275,14 @@ server.listen(0, "127.0.0.1", async () => {
   }
   assert.strictEqual(await ev(`document.querySelector("output").getAttribute("aria-live")`), "polite");
 
-  // The lights: name and Role, state from the API, laid out as a tree under "you" (children by Role, a parent centred over its children).
+  // The lights: name and Title (the Role when there is none), state from the API, laid out as a tree under "you" (children by Role, a parent centred over its children).
   await open("/");
-  for (const l of ["boss, owner: working", "dev, implementer: idle", "pa, reviewer: idle", "nap, planner: paused", "sick, planner: broken", "ok, implementer: idle"]) {
+  for (const l of ["boss, Lead planner: working", "dev, implementer: idle", "pa, reviewer: idle", "nap, planner: paused", "sick, planner: broken", "ok, implementer: idle"]) {
     await until(`!!document.querySelector('a[aria-label="${l}"]')`, `the light ${l}`);
   }
   const [name, role] = await ev(`document.querySelector(${JSON.stringify(light("boss"))}).innerText.split("\\n")`);
-  assert.deepStrictEqual([name, role], ["boss", "owner"]);
+  assert.deepStrictEqual([name, role], ["boss", "Lead planner"]);
+  assert.deepStrictEqual(await ev(`document.querySelector(${JSON.stringify(light("dev"))}).innerText.split("\\n")`).then((t) => t.slice(0, 2)), ["dev", "implementer"], "no Title: the Role");
   const at = async (sel) => (([x, y]) => ({ x, y }))(await rect(sel));
   const [you, boss, ok, nap, sick, dev, pa] = await Promise.all(['[aria-label="you, the Operator"]', ...["boss", "ok", "nap", "sick", "dev", "pa"].map(light)].map(at));
   assert(you.y < boss.y && boss.y === ok.y && boss.y < nap.y && nap.y === pa.y, "depth follows reportsTo");
@@ -293,7 +294,14 @@ server.listen(0, "127.0.0.1", async () => {
   assert.strictEqual(await ev(`document.querySelector('footer a[href="/runs/12"]')?.textContent ?? null`).then((t) => t?.includes("dev")), true);
   // The state comes from polling: when boss's Run ends its light dims, with nobody reloading.
   liveBoss = false;
-  await until(`!!document.querySelector('a[aria-label="boss, owner: idle"]')`, "boss idle after the next poll");
+  await until(`!!document.querySelector('a[aria-label="boss, Lead planner: idle"]')`, "boss idle after the next poll");
+
+  // The `agents` list shows the Title too, or the Role when there is none.
+  await open("/agents");
+  await until(`[...document.querySelectorAll("tr")].some((r) => r.innerText.includes("boss"))`, "the agents table");
+  const cells = (n) => ev(`[...document.querySelectorAll("tr")].find((r) => r.innerText.startsWith(${JSON.stringify(n)})).innerText.split("\\t").map((c) => c.trim())`);
+  assert.deepStrictEqual((await cells("boss")).slice(0, 3), ["boss", "Lead planner", "owner"]);
+  assert.deepStrictEqual((await cells("dev")).slice(0, 3), ["dev", "implementer", "implementer"]);
 
   // The viewed Agent's light is marked, and a click on a light opens its Agent. The old view stays until the new one's data is in (here 400 ms
   // late): no frame of the page without one of the two Agent pages, and the prompt already names the new path.

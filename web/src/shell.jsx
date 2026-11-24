@@ -30,9 +30,9 @@ const stateOf = (a, runs) => (!a.healthy ? "broken" : a.paused ? "paused" : runs
 function Light({ a, p, state, here }) {
   const to = `/agents/${encodeURIComponent(a.name)}`;
   return (
-    <a href={to} onClick={click(to)} className={`node ${state}`} style={{ left: p.x * SX, top: p.y * SY }} aria-current={here ? "page" : undefined} aria-label={`${a.name}, ${a.role}: ${state}`}>
+    <a href={to} onClick={click(to)} className={`node ${state}`} style={{ left: p.x * SX, top: p.y * SY }} aria-current={here ? "page" : undefined} aria-label={`${a.name}, ${a.title ?? a.role}: ${state}`}>
       <span className="name">{a.name}</span>
-      <span className="role">{a.role}</span>
+      <span className="role">{a.title ?? a.role}</span>
       <span className="dot" />
     </a>
   );

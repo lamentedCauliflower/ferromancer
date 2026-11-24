@@ -648,6 +648,27 @@ null
 
 
 
+## services\.ferromancer\.agents\.\<name>\.title
+
+
+
+The Agent’s job name, such as “Lead planner”, shown under its name in the web interface and in the Config Mirror\. It is display-only and grants nothing: it is not the Role and has no effect on permissions or on which Agent acts\. Null, the default, shows the Role instead\.
+
+
+
+*Type:*
+null or string
+
+
+
+*Default:*
+
+```nix
+null
+```
+
+
+
 ## services\.ferromancer\.agents\.\<name>\.tools\.exclude
 
 

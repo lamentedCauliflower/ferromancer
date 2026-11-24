@@ -40,6 +40,7 @@ let
 
     - Role: ${a.role}
     - Description: ${a.description}
+    - Title: ${if a.title == null then "none" else a.title}
     - Reports to: ${if a.reportsTo == null then "none" else a.reportsTo}
     - Model: ${a.model}
     - Thinking: ${if a.thinking == null then "Pi's default" else a.thinking}

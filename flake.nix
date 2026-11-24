@@ -202,7 +202,7 @@ ${failures ./nix/dev-vm-example.nix}";
               webSearch.apiKeyFile = "/run/secrets/brave";
               org = "acme"; port = 8080; runRetentionDays = 7;
               vm = { maxConcurrentRuns = 3; chatIdleSeconds = 600; stateSize = 11; workspacesSize = 41; nixStoreSize = 21; };
-              agents.capped = agent // { thinking = "high"; dailyCostCap = 2.5; runTimeout = 600; maxConcurrentRuns = 2; chat.enable = true; };
+              agents.capped = agent // { title = "Lead planner"; thinking = "high"; dailyCostCap = 2.5; runTimeout = 600; maxConcurrentRuns = 2; chat.enable = true; };
               agents.loose = agent // { dailyCostCap = null; };
             }; };
             inherit (sample.config.microvm.vms.ferro.config.config.ferromancer) mirror;
@@ -218,11 +218,11 @@ ${failures ./nix/dev-vm-example.nix}";
                 "- Transcript retention: 7 days" "- State volume: 11 GiB" "- Workspaces volume: 41 GiB" "- Nix store volume: 21 GiB"
               ]
               && has "agents/capped.md" [
-                "- Model: anthropic/m" "- Thinking: high" "- Daily cost cap: 2.5 USD" "- Run timeout: 600 seconds"
+                "- Title: Lead planner" "- Model: anthropic/m" "- Thinking: high" "- Daily cost cap: 2.5 USD" "- Run timeout: 600 seconds"
                 "- Concurrency: 2 Runs of this Agent" "- Chat: yes"
               ]
               && has "agents/loose.md" [
-                "- Thinking: Pi's default" "- Daily cost cap: none" "- Run timeout: 7200 seconds"
+                "- Title: none" "- Thinking: Pi's default" "- Daily cost cap: none" "- Run timeout: 7200 seconds"
                 "- Concurrency: none of its own, only the global cap of 3 Runs" "- Chat: no"
               ]
               && lib.all (f: lib.all (p: lib.assertMsg (!lib.hasInfix p mirror.${f}) "${f} holds the secret path ${p}") secretPaths) (lib.attrNames mirror);
@@ -290,6 +290,7 @@ ${failures ./nix/dev-vm-example.nix}";
           in
           assert lib.assertMsg (failures { } == "") "zero agents must be valid";
           assert lib.assertMsg (failures (agents { dev = agent; reviewer = agent // { role = "reviewer"; reportsTo = "dev"; }; }) == "") "valid agents rejected";
+          assert lib.assertMsg (failures (agents { dev = agent // { title = "Lead planner"; }; rev = agent // { title = null; }; }) == "") "a Title, set or null, must be valid";
           assert expect "bad username" (agents { "bad name" = agent; }) "not a valid Gitea username";
           assert expect "case clash" (agents { Dev = agent; dev = agent; }) "unique ignoring case";
           assert expect "operator clash" (agents { op = agent; }) "clashes with the Operator";

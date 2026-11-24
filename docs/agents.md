@@ -82,6 +82,8 @@ changes nothing, and Gitea's refusal is the edge of the Role, where the Agent Es
 - A Ferro with no reviewer merges nothing, and one with no owner can create no repository. Declare an Agent of each Role the work needs.
 - `reportsTo` names another Agent for display, in the Config Mirror and the web interface. It grants nothing: it changes no Role and
   no Agent's work. It must name a declared Agent and form no cycle, or the build fails.
+- `title` is an optional job name such as "Lead planner", shown under the Agent's name in the web interface (the Role when there is none). It is display-only
+  and grants nothing: it is not a Role.
 
 ## Prompts: three layers
 

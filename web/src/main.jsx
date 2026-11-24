@@ -110,6 +110,7 @@ function AgentList() {
   }, []);
   const agentColumns = [
     { key: "name", header: "Agent", renderCell: (a) => <Nav to={`/agents/${a.name}`}>{a.name}</Nav> },
+    { key: "title", header: "Title", renderCell: (a) => a.title ?? a.role },
     { key: "role", header: "Role" },
     { key: "description", header: "Description" },
     { key: "reports_to", header: "Reports to", renderCell: (a) => a.reports_to ?? "-" },

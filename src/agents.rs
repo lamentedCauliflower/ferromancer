@@ -51,6 +51,7 @@ struct Summary {
     role: String,
     description: String,
     reports_to: Option<String>,
+    title: Option<String>,
     model: String,
     chatable: bool,
     healthy: bool,
@@ -63,7 +64,7 @@ struct Summary {
 fn summary(name: &str, a: &Agent, h: Option<Health>) -> Summary {
     // No row yet: provisioning has not reached this Agent.
     let (healthy, reason, paused, paused_until) = h.map_or((false, Some("not provisioned yet".into()), false, None), |h| (h.healthy, h.reason, h.paused, h.paused_until));
-    Summary { name: name.into(), role: a.role.clone(), description: a.description.clone(), reports_to: a.reports_to.clone(), model: a.model.clone(), chatable: a.chat.enable, healthy, reason, paused, paused_until }
+    Summary { name: name.into(), role: a.role.clone(), description: a.description.clone(), reports_to: a.reports_to.clone(), title: a.title.clone(), model: a.model.clone(), chatable: a.chat.enable, healthy, reason, paused, paused_until }
 }
 
 async fn health(db: &PgPool) -> Result<HashMap<String, Health>, Failure> {
@@ -191,6 +192,7 @@ async fn unpaused(db: &PgPool, agent: &str, actor: &str) -> sqlx::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{json, Value};
 
     async fn run(db: &PgPool, cost: f64) {
         sqlx::query("insert into runs (agent, workspace_user, state, started_at, cost) values ('a', 'u', 'succeeded', now(), $1)").bind(cost).execute(db).await.unwrap();
@@ -215,5 +217,35 @@ mod tests {
         sqlx::query("update agents_state set paused_until = now() + interval '1 hour' where agent = 'a'").execute(&db).await.unwrap();
         assert!(unpaused(&db, "a", "op").await.unwrap());
         assert!(cap_spent(&db, "a").await.unwrap().abs() < 1e-9);
+    }
+
+    /// `GET /api/agents` and `/api/agents/{name}` carry the Title: the string when set, null when not.
+    #[tokio::test]
+    async fn both_agent_responses_carry_the_title() {
+        use tower::ServiceExt;
+        let (db, _pg) = crate::testdb::migrated().await;
+        let agent = |extra: Value| {
+            let mut a = json!({ "role": "planner", "description": "d", "model": "anthropic/m", "runTimeout": 60 });
+            a.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            a
+        };
+        let cfg = Config::from_value(json!({
+            "operator": "op", "org": "o", "maxConcurrentRuns": 2, "chatIdleSeconds": 30, "runRetentionDays": 30, "piCommand": ["pi"], "modelsFile": "/m", "mirror": {},
+            "agents": { "lead": agent(json!({ "title": "Lead planner" })), "plain": agent(json!({})) },
+        })).unwrap();
+        let app = router(db, Arc::new(cfg), Arc::new(Notify::new()), std::env::temp_dir());
+        let get = |path: &'static str| {
+            let app = app.clone();
+            async move {
+                let response = app.oneshot(axum::http::Request::get(path).body(axum::body::Body::empty()).unwrap()).await.unwrap();
+                assert_eq!(response.status(), StatusCode::OK, "{path}");
+                serde_json::from_slice::<Value>(&axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap()
+            }
+        };
+        let list = get("/api/agents").await;
+        let title = |name: &str| list.as_array().unwrap().iter().find(|a| a["name"] == name).unwrap().as_object().unwrap().get("title").cloned();
+        assert_eq!((title("lead"), title("plain")), (Some(json!("Lead planner")), Some(Value::Null)), "the list: set, then null rather than absent");
+        let (lead, plain) = (get("/api/agents/lead").await, get("/api/agents/plain").await);
+        assert_eq!((lead.get("title"), plain.get("title")), (Some(&json!("Lead planner")), Some(&Value::Null)), "the detail");
     }
 }

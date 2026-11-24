@@ -47,6 +47,8 @@ pub struct Agent {
     pub description: String,
     /// Display-only: another Agent's name.
     pub reports_to: Option<String>,
+    /// Display-only job name, such as "Lead planner".
+    pub title: Option<String>,
     /// `<provider>/<model id>`.
     pub model: String,
     /// USD per UTC day; none when null.
