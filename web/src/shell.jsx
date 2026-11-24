@@ -139,7 +139,7 @@ function needs(key) {
   const r = route(path), enc = encodeURIComponent;
   if (r.view === "run") return prefetch(`/api/runs/${r.id}`);
   if (r.view === "chat") return prefetch(`/api/conversations/${r.id}`);
-  if (r.view === "agent") return prefetch(`/api/agents/${enc(r.id)}`).then((a) => a?.chatable && prefetch(`/api/agents/${enc(r.id)}/memory`));
+  if (r.view === "agent") return prefetch(`/api/agents/${enc(r.id)}`).then((a) => a?.chatable && Promise.all([prefetch(`/api/agents/${enc(r.id)}/memory`), prefetch("/api/conversations")]));
   if (r.view === "agents") return prefetch("/api/agents");
   if (r.view === "chats") return prefetch("/api/conversations");
   return prefetch(runsApi(search));
@@ -163,10 +163,11 @@ function useShown(wanted) {
 export function Shell({ children }) {
   const wanted = useRoute();
   const shown = useShown(wanted);
+  useEffect(() => ask(null), [wanted]); // a question on the line is about the view the Operator left
   const r = route(shown.split("?")[0]);
   const agents = useJSON("/api/agents", 5000)[0] ?? [];
   const runs = useJSON("/api/runs?limit=60", 5000)[0]?.runs ?? [];
-  // The Agent being viewed: the Agent page's own, or the Agent of the open Run or Conversation.
+  // The Agent being viewed: the Agent note's own, or the Agent of the open Run or Conversation.
   const [open] = useJSON(r.view === "run" ? `/api/runs/${r.id}` : r.view === "chat" ? `/api/conversations/${r.id}` : null);
   const here = r.view === "agent" ? r.id : open?.agent;
   // Each step of the open Run's stream (data.js) flares its Agent's light; a view of its own starts from none.

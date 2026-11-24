@@ -1,5 +1,6 @@
-// The line's one way to confirm (`run cancel`, and from ticket 07 `agent unpause`): a question in the output area and the line in a `[y/N]` state. It is asked
-// by the parser's `confirm` result or by a click (the pane's cancel control), and answered by the next Enter on the line: `y` POSTs, anything else declines.
+// The line's one way to confirm (`run cancel` and `agent unpause`): a question in the output area and the line in a `[y/N]` state. It is asked
+// by the parser's `confirm` result or by a click (the pane's cancel control, the note's unpause), and answered by the next Enter on the line: `y` POSTs, anything else
+// declines. A navigation drops it (`ask(null)`, shell.jsx), so an Enter after it never answers a question about something no longer in view.
 // One question at a time; asking again replaces it. There is no browser confirm().
 import { useSyncExternalStore } from "react";
 import { refresh } from "./data.js";

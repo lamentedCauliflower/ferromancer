@@ -50,6 +50,15 @@ body { margin: 0; background: var(--field); color: var(--bone); }
 .runs .item { flex: 1; color: var(--dim); }
 .runs .failed, .runs .timed_out { color: var(--clay); }
 .runs .older { display: block; margin-top: 12px; color: var(--blue); }
+.note p { margin: 0 0 10px; }
+.note .quiet { color: var(--dim); }
+.note .bad { color: var(--clay); }
+.note p a { color: var(--blue); }
+.note h2 { margin: 22px 0 6px; font-size: 13px; font-weight: 600; letter-spacing: .2em; color: var(--dim); }
+.note button { all: unset; cursor: pointer; border: 1px solid var(--clay); color: var(--clay); padding: 0 .6em; font-size: 12px; }
+.note button:hover { background: color-mix(in srgb, var(--clay) 15%, transparent); }
+.note button:disabled { opacity: .35; cursor: default; }
+.note textarea { display: block; width: 100%; box-sizing: border-box; background: transparent; border: 1px solid var(--line); color: var(--bone); font: 13px/1.45 ui-monospace, "DejaVu Sans Mono", monospace; padding: 8px; margin-bottom: 6px; caret-color: var(--ochre); }
 
 /* Narrow: one column, the line, then the tree (zoomed to fit), then the answer, then the ticker. */
 @media (max-width: 760px) {

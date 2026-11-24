@@ -84,7 +84,7 @@ export function Item({ it, task, conv }) {
   }
   if (it.type === "question") return <Ask q={it} conv={conv} />;
   // A Chat Memory change is an event of its own, not one more tool call: the memory becomes part of every later Chat Run's prompt, so it must be seen.
-  // ponytail: the outcome, not the new memory itself, which the Agent page shows in full.
+  // ponytail: the outcome, not the new memory itself, which the Agent's note shows in full.
   if (it.name === "memory") return <div className="pi-custom pi-memory"><span className="pi-label">{it.is_error ? "Chat Memory not saved" : "Chat Memory updated"}</span> {it.result ?? "..."}</div>;
   return <Tool it={it} />;
 }

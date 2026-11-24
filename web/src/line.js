@@ -67,6 +67,15 @@ const COMMANDS = {
   agent: {
     args: [{ name: "name", pattern: NAME, from: "agents" }], about: "open an Agent", example: "agent tomas",
     go: ([name]) => ({ to: `/agents/${encodeURIComponent(name)}`, check: { url: `/api/agents/${encodeURIComponent(name)}`, error: `agent: no Agent named ${name}` } }),
+    sub: {
+      unpause: {
+        args: [{ name: "name", pattern: NAME, from: "agents" }], about: "let a paused Agent spend again, after asking", example: "agent unpause tomas",
+        go: ([name]) => ({
+          confirm: unpauseConfirm(name),
+          check: { url: `/api/agents/${encodeURIComponent(name)}`, error: `agent unpause: no Agent named ${name}`, then: (a) => (a.paused ? undefined : { error: `agent unpause: ${name} is not paused` }) },
+        }),
+      },
+    },
   },
   chats: {
     about: "every Conversation, newest first", example: "chats --agent maren", flags: { agent: { meta: "A", from: "agents" } },
@@ -80,6 +89,13 @@ const COMMANDS = {
       : message ? { error: "chat: an id takes no message" }
       : { to: `/chat/${who}`, check: { url: `/api/conversations/${who}`, error: `chat: no Conversation ${who}` } },
   },
+  memory: {
+    args: [{ name: "name", pattern: NAME, from: "agents" }], about: "open an Agent's note at its Chat Memory editor", example: "memory maren",
+    go: ([name]) => ({
+      to: `/agents/${encodeURIComponent(name)}?memory`,
+      check: { url: `/api/agents/${encodeURIComponent(name)}`, error: `memory: no Agent named ${name}`, then: (a) => (a.chatable ? undefined : { error: `memory: ${name} is not chatable` }) },
+    }),
+  },
   help: {
     args: [{ name: "command", pattern: NAME, from: "commands", optional: true }], about: "every command, or one command's usage and an example", example: "help run",
     go: ([name]) => (name === undefined ? { lines: helpAll() } : helpFor(name)),
@@ -89,6 +105,11 @@ const COMMANDS = {
 // What the line asks before it stops a Task Run, for the command and for the pane's cancel control alike.
 export const cancelConfirm = (id) => ({
   question: `cancel Task Run ${id}? Its processes stop and it cannot be resumed. [y/N]`, post: `/api/runs/${id}/cancel`, done: `cancelled Task Run ${id}`, name: "run cancel",
+});
+
+// What the line asks before it lets a paused Agent spend again, for the command and for the note's unpause control alike.
+export const unpauseConfirm = (name) => ({
+  question: `unpause ${name}? It may spend up to its daily cost cap again from now. [y/N]`, post: `/api/agents/${encodeURIComponent(name)}/unpause`, done: `unpaused ${name}`, name: "agent unpause",
 });
 
 const own = (o, k) => Object.hasOwn(o, k);

@@ -1,13 +1,15 @@
 // The built SPA in headless Chromium (argv: chromium, the built web assets) against a mock API. The Conversation pane (ticket command-line-ui/06, replacing the chat page):
 // after a reload the live Run is found from the Conversation, its saved transcript is drawn until its stream replays the questions, and each kind of question is answered
 // in the pane (keys, click, typed text, Esc); the composer's keys; `chat <name> [message]`, `chat <id>` and `chats [--agent A]`; Markdown, with HTML in it never an element.
-// The Agent page (ticket 44): an unpaused Agent has no Unpause button; a paused one has it, declining the confirmation posts nothing, and confirming POSTs to
-// the Agent's unpause URL and the page then shows it unpaused, with the last unpause (who, when).
+// The Agent note (ticket command-line-ui/07, replacing the Agent page of ticket 44): everything about an Agent beside the tree; `agent unpause` and the note's
+// own control ask `[y/N]` on the line (declined by default, never a browser dialog, cleared by a navigation), a not-paused Agent is an error line, and the last
+// unpause (who, when) is shown.
 // The Escalation count (ticket 45, still the old header's until ticket 08): the figures render and each links to its assigned-to-me view in Gitea.
 // The Conversation list and history (ticket 54, now `chats` and the pane): every Conversation, newest first with its title, and opening one shows its session's
 // messages and tool calls rendered as the live chat renders them.
-// The Chat Memory editor (ticket 58): the Agent page loads a chatable Agent's memory with its byte counter and when and in which Conversation it last
-// changed, a save PUTs the whole text and the last change then names the Operator, and over the cap the counter says so and Save sends nothing.
+// The Chat Memory editor (ticket 58, now in the note): a chatable Agent's memory with its byte counter, "not saved yet" while edited, and when and in which
+// Conversation it last changed; a save PUTs the whole text and the last change then names the Operator, and over the cap the counter says so and Save sends
+// nothing. `memory <name>` opens the note with the editor focused, and a non-chatable or unknown Agent is an error line.
 // A `memory` tool call in a Conversation shows as a Chat Memory event of its own, not as an ordinary tool call.
 // The command line over the field (ticket command-line-ui/02): one line in the same place on every view, whose prompt is the URL's path; the
 // navigation commands, the unknown-command and did-you-mean lines, a command's own failure, `help`, an empty Enter doing nothing; the tree of
@@ -67,7 +69,7 @@ const emit = (id, index, item) => streamsOf[id].filter((r) => openStreams.has(r)
 const detail = (id, state) => ({ id, agent: "dev", state, trigger: "issue", repo: "ferro/r", issue: 1, started_at: "2026-01-01T00:00:00Z", ended_at: state === "running" ? null : "2026-01-01T00:01:00Z", exit_reason: null, conversation: null, item_url: "http://x/i", tokens: null, cost: null, transcript: [], transcript_expired: false, retention_days: 30 });
 const unpauses = []; // every POST to an Agent's unpause URL
 let paused = true; // the mock Agent "pa"'s pause, which the unpause POST lifts
-const agent = (name, p, last) => ({ name, role: "implementer", description: "d", reports_to: null, model: "m", chatable: false, healthy: true, reason: null, paused: p, paused_until: p ? "2099-01-01T00:00:00Z" : null, limits: { daily_cost_cap: 1, run_timeout: 60, max_concurrent_runs: null }, spent_today: 2, cap_spent: last ? 0 : 2, last_unpause: last, runs: [] });
+const agent = (name, p, last) => ({ name, role: "implementer", description: "d", reports_to: null, model: "m", chatable: false, healthy: true, reason: null, paused: p, paused_until: p ? "2099-01-01T00:00:00Z" : null, limits: { daily_cost_cap: 1, run_timeout: 60, max_concurrent_runs: null }, spent_today: 2, cap_spent: last ? 0 : 2, last_unpause: last, runs: [{ ...row(31, name, "failed", "issue"), conversation: null }, { ...row(32, name, "running", null), conversation: 1 }] });
 const expired = { ...detail(10, "succeeded"), exit_reason: "completed", transcript: null, transcript_expired: true, retention_days: 45 };
 const liveRun = (id) => ({ ...detail(id, runState[id]), cost: id === 8 ? cost8 : null, exit_reason: runState[id] === "cancelled" ? "cancelled by the Operator" : null, transcript: [say("user", "the saved prompt")] });
 const run9 = () => ({ ...detail(9, "succeeded"), exit_reason: "completed", cost: 0.0123, conversation: run9Chat ? 1 : null, transcript: [say("user", "fix the bug in x"), say("assistant", "**Fixed** it.\nSecond line\n\n<img src=x onerror=\"window.pwned=4\">"), tool("t1", "ls", "a\nb"), tool("t2", "make", lines8), tool("t3", "false", "boom", true), tool("t4", "sleep 9", null)] });
@@ -159,7 +161,8 @@ const server = http.createServer((req, res) => {
     }
     if (req.url === "/api/agents/pa") return res.end(JSON.stringify(agent("pa", paused, paused ? null : { by: "op", at: "2026-01-01T00:00:00Z" })));
     if (req.url === "/api/agents/ok") return res.end(JSON.stringify(agent("ok", false, null)));
-    if (req.url === "/api/agents/boss") return res.end(JSON.stringify({ ...agent("boss", false, null), chatable: true }));
+    if (req.url === "/api/agents/boss") return res.end(JSON.stringify({ ...agent("boss", false, null), chatable: true, title: "Lead planner" }));
+    if (req.url === "/api/agents/sick") return res.end(JSON.stringify({ ...agent("sick", false, null), healthy: false, reason: "no key" }));
     if (req.url === "/api/agents/boss/memory" && req.method === "GET") return res.end(JSON.stringify(memory));
     if (req.url === "/api/agents/boss/memory" && req.method === "PUT") {
       const given = JSON.parse(body);
@@ -220,9 +223,10 @@ server.listen(0, "127.0.0.1", async () => {
   const button = (t, label) => `[...${card(t)}.querySelectorAll("button")].find(b => b.textContent === ${JSON.stringify(label)})`;
   const click = async (t, label) => (await until(`${button(t, label)} && !${disabled(button(t, label))}`, `${label} on ${t}`), ev(`${button(t, label)}.click()`));
 
-  // confirm() blocks the page until the dialog is answered: record the question and answer as `accept` says.
-  const dialogs = []; let accept = false;
-  ws.addEventListener("message", m => { const r = JSON.parse(m.data); if (r.method === "Page.javascriptDialogOpening") { dialogs.push(r.params.message); cdp("Page.handleJavaScriptDialog", { accept }); } });
+  // A confirm() blocks the page until the dialog is answered: record it, and decline. The line asks everything, so there are none.
+  const dialogs = [];
+  ws.addEventListener("message", m => { const r = JSON.parse(m.data); if (r.method === "Page.javascriptDialogOpening") { dialogs.push(r.params.message); cdp("Page.handleJavaScriptDialog", { accept: false }); } });
+  const noDialogs = () => assert.strictEqual(dialogs.length, 0, "no browser confirm()");
   await cdp("Page.enable", {});
   // The command line over the field (ticket command-line-ui/02).
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -273,7 +277,7 @@ server.listen(0, "127.0.0.1", async () => {
   assert.strictEqual(await ev(`document.querySelector(".chats p").innerText`), "No Conversations.");
   assert.deepStrictEqual(await chatList("chats", "", "Conversations", 3), all3);
   await ev(`document.querySelector('.chats a[href="/chat/2"]').click()`);
-  await until(`location.pathname === "/chat/2"`, "a click on a Conversation");
+  await until(`location.pathname === "/chat/2" && document.activeElement === document.querySelector(".pi textarea")`, "a click on a Conversation, its composer focused"); // typing before it is would go into it
   // `close` goes back to the list the pane was opened from, filters and all, and to the plain list when there was none (a fresh load).
   await chatList("chats --agent boss", "?agent=boss", "Conversations with boss", 1);
   await ev(`document.querySelector('.chats a[href="/chat/3"]').click()`);
@@ -456,55 +460,135 @@ server.listen(0, "127.0.0.1", async () => {
   await sleep(1200);
   assert.deepStrictEqual([created.length - made, messages.length - sentBefore, Object.keys(convs).length - convsBefore], [1, 1, 1], "one Conversation, one message");
   slowStart = 0;
-  // The Agent page: no button unless paused; declining posts nothing; confirming POSTs and the page shows it unpaused with who unpaused it.
-  await cdp("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/agents/ok` });
-  await text("Last unpause: -");
-  // The Escalation count (ticket 45, still the old header's until ticket 08): the open items assigned to the Operator, each figure linking to its assigned-to-me view in Gitea.
+  // The Agent note (ticket command-line-ui/07): the Agent's own facts, its Task Runs (each a link, no Chat Run) and, when chatable, its Conversations; an unpaused
+  // Agent has no unpause control. The Escalation count (ticket 45, still the old header's until ticket 08): the open items assigned to the Operator, each figure
+  // linking to its assigned-to-me view in Gitea.
+  const never = "last unpause: never", by = "last unpause: op,";
+  const note = () => ev(`document.querySelector(".note")?.innerText ?? ""`);
+  const noteIn = (t) => until(`document.querySelector(".note")?.innerText.includes(${JSON.stringify(t)})`, `${t} in the note`);
+  const control = `[...document.querySelectorAll(".note button")].find((b) => b.textContent === "unpause")`;
+  await open("/agents/ok");
+  await noteIn(never);
   const href = async (t) => ev(`(() => { const a = [...document.querySelectorAll("a")].find(a => a.textContent.trim() === ${JSON.stringify(t)}); return a?.getAttribute("href") ?? null; })()`);
   await until(`[...document.querySelectorAll("a")].some(a => a.textContent.trim() === "Escalated issues: 2")`, "the Escalation count");
   assert.strictEqual(await href("Escalated issues: 2"), "/gitea/issues?type=assigned&state=open");
   assert.strictEqual(await href("Escalated pull requests: 1"), "/gitea/pulls?type=assigned&state=open");
-  assert.strictEqual(await ev(`[...document.querySelectorAll("button")].some(b => b.textContent === "Unpause")`), false);
-  await cdp("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/agents/pa` });
-  const unpause = `[...document.querySelectorAll("button")].find(b => b.textContent === "Unpause")`;
-  await until(`!!(${unpause})`, "Unpause");
-  accept = false;
-  await ev(`${unpause}.click()`);
-  assert.strictEqual(dialogs.length, 1);
+  assert.strictEqual(await ev(`!!(${control})`), false, "no unpause control for an Agent that is not paused");
+  for (const t of ["ok", "d", "implementer · m · reports to you · $2.0000 of $1.0000 today · timeout 60 s · Runs at once up to the Ferro's cap"]) assert((await note()).includes(t), `the note says ${t}: ${await note()}`);
+  assert.deepStrictEqual(await ev(`[...document.querySelectorAll(".note a.run")].map((a) => a.getAttribute("href"))`), ["/runs/31"], "its Task Runs, each a link, and no Chat Run");
+  assert((await note()).includes("runs --agent ok"), "and where the rest are");
+  assert(!(await note()).includes("Conversations") && !(await note()).includes("Chat Memory"), "no Conversations or Chat Memory for an Agent that is not chatable");
+  // A Title shows with the Role, a manager is a link, and a broken Agent says why.
+  await open("/agents/sick");
+  await noteIn("broken: no key");
+  await open("/agents/boss");
+  await noteIn("Lead planner (implementer) · m · reports to you");
+  assert.deepStrictEqual(await ev(`[...document.querySelectorAll(".note h2")].map((h) => h.innerText)`), ["Task Runs", "Conversations", "Chat Memory"]);
+  assert.deepStrictEqual(await ev(`[...document.querySelectorAll(".note .convs a.run")].map((a) => a.getAttribute("href"))`), ["/chat/42", "/chat/3"], "its Conversations, newest first, each a link");
+  await open("/agents/nobody");
+  await text("Could not load Agent: 404 no such Agent");
+  // `agent unpause` on an Agent that is not paused, or not there, is an error line and asks nothing.
+  await submit("agent unpause ok");
+  await outputHas("agent unpause: ok is not paused");
+  assert(!(await output()).includes("[y/N]"));
+  await submit("y");
+  await submit("agent unpause nobody");
+  await outputHas("agent unpause: no Agent named nobody");
+  await submit("agent unpause");
+  await outputHas("agent unpause: usage: agent unpause <name>");
+  assert.deepStrictEqual(unpauses, []);
+  // A paused Agent says until when and has the control. `agent unpause` asks on the line and Enter on its own declines; the control asks the same question, and only `y` POSTs.
+  const sure = "unpause pa? It may spend up to its daily cost cap again from now. [y/N]";
+  await open("/agents/pa");
+  await noteIn("paused until 2099-01-01 00:00 UTC");
+  await noteIn(never);
+  await submit("agent unpause pa");
+  await outputHas(sure);
+  assert.strictEqual(await pathname(), "/agents/pa");
+  await enter();
+  await outputHas("declined");
   assert.deepStrictEqual(unpauses, [], "declined: nothing posted");
-  accept = true;
-  await ev(`${unpause}.click()`);
-  await text("Last unpause: op,");
-  await until(`!(${unpause})`, "the button gone");
-  assert.strictEqual(dialogs.length, 2);
+  await ev(`${control}.click()`);
+  await outputHas(sure);
+  assert.strictEqual(await ev(`document.activeElement === document.querySelector(${JSON.stringify(LINE)})`), true, "the line is focused for the answer");
+  await submit("n");
+  await outputHas("declined");
+  await ev(`${control}.click()`);
+  await outputHas(sure);
+  assert.deepStrictEqual(unpauses, []);
+  await submit("y");
+  await outputHas("unpaused pa");
+  await noteIn(by);
+  await until(`!(${control})`, "the control gone");
   assert.deepStrictEqual(unpauses, ["/api/agents/pa/unpause"]);
-  // The Chat Memory editor (ticket 58) on a chatable Agent's page: the file as it stands, the counter in bytes, and where and when it last
-  // changed. A save PUTs the whole text, and the page then shows the Operator as the last change.
-  await cdp("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/agents/boss` });
-  await text("Chat Memory");
-  await text(`${Buffer.byteLength(memContent)} / 16384 bytes`);
-  await text("Last changed:");
-  await text("Conversation #2");
-  assert.strictEqual(await ev(`document.querySelector("textarea").value`), memContent);
+  noDialogs();
+  // A question left on the line does not outlive a navigation: the next Enter does the Operator's new command.
+  paused = true;
+  await open("/agents/pa");
+  await submit("agent unpause pa");
+  await outputHas(sure);
+  await ev(`document.querySelector(${JSON.stringify(light("boss"))}).click()`);
+  await until(`location.pathname === "/agents/boss" && !document.querySelector("output").innerText.includes("[y/N]")`, "the question cleared by the navigation");
+  await submit("home");
+  await until(`location.pathname === "/"`, "home after the question");
+  assert(!(await output()).includes("declined"), "the Enter answered nothing");
+  assert.deepStrictEqual(unpauses, ["/api/agents/pa/unpause"]);
+  // And by the line, with `y`.
+  await open("/agents/pa");
+  await submit("agent unpause pa");
+  await outputHas(sure);
+  await submit("y");
+  await outputHas("unpaused pa");
+  await noteIn(by);
+  assert.deepStrictEqual(unpauses, ["/api/agents/pa/unpause", "/api/agents/pa/unpause"]);
+  noDialogs();
+  // The Chat Memory editor in the note of a chatable Agent: the file as it stands, the counter in bytes, and where and when it last changed. `memory <name>` opens the
+  // note with the editor focused; a non-chatable or unknown Agent is an error line, and nothing opens.
+  await submit("memory boss");
+  await until(`location.pathname === "/agents/boss" && document.activeElement === document.querySelector(".note textarea")`, "memory boss: the editor focused");
+  await noteIn(`${Buffer.byteLength(memContent)} / 16384 bytes`);
+  await noteIn("last changed 2026-01-01 00:00 UTC in Conversation #2");
+  assert.strictEqual(await ev(`document.querySelector('.note a[href="/chat/2"]')?.innerText`), "Conversation #2");
+  assert.strictEqual(await ev(`document.querySelector(".note textarea").value`), memContent);
+  assert(!(await note()).includes("not saved yet"));
+  for (const [command, error] of [["memory pa", "memory: pa is not chatable"], ["memory nobody", "memory: no Agent named nobody"], ["memory", "memory: usage: memory <name>"]]) {
+    await submit(command);
+    await outputHas(error);
+    assert.strictEqual(await pathname(), "/agents/boss", `${command} goes nowhere`);
+  }
+  await submit("agent boss");
+  await until(`location.search === ""`, "the plain note");
+  await ev(`document.activeElement.blur()`);
+  await submit("memory boss");
+  await until(`location.search === "?memory" && document.activeElement === document.querySelector(".note textarea")`, "memory boss from the plain note");
   const setMemory = (t) => ev(`(() => { const a = document.querySelector("textarea"); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(a, ${JSON.stringify(t)}); a.dispatchEvent(new Event("input", { bubbles: true })); })()`);
-  const save = `[...document.querySelectorAll("button")].find(b => b.textContent === "Save")`;
-  // Over the cap: the counter says so by how much, Save is refused, and nothing reaches the API.
+  const save = `[...document.querySelectorAll(".note button")].find(b => b.textContent === "save")`;
+  await until(disabled(save), "save disabled while nothing is edited");
+  // Over the cap: the counter says so, "not saved yet" is shown, save is refused, and nothing reaches the API.
   await setMemory("z".repeat(16385));
-  await text("16385 / 16384 bytes");
-  await text("Over the cap");
-  await until(disabled(save), "Save disabled over the cap");
+  await noteIn("16385 / 16384 bytes");
+  await noteIn("not saved yet");
+  await noteIn("Over the cap");
+  await until(disabled(save), "save disabled over the cap");
   await ev(`${save}.click()`);
   await sleep(200);
-  assert.deepStrictEqual(memPuts, [], "over the cap: nothing posted");
-  // Within it: Save PUTs the whole memory and the page reloads the record, which now names the Operator (and no Conversation).
+  assert.deepStrictEqual(memPuts, [], "over the cap: nothing sent");
+  // Within it: save PUTs the whole memory and the note reloads the record, which now names the Operator (and no Conversation); "not saved yet" is gone.
   const edited = "# Notes\nprefers tabs";
   await setMemory(edited);
-  await text(`${Buffer.byteLength(edited)} / 16384 bytes`);
-  await until(`!${disabled(save)}`, "Save enabled under the cap");
+  await noteIn(`${Buffer.byteLength(edited)} / 16384 bytes`);
+  assert(!(await note()).includes("Over the cap") && (await note()).includes("not saved yet"));
+  await until(`!${disabled(save)}`, "save enabled under the cap");
   await ev(`${save}.click()`);
-  await until(`!document.body.innerText.includes("Conversation #2")`, "the last change replaced");
-  await text("by the Operator (op)");
+  await until(`!document.querySelector(".note").innerText.includes("Conversation #2")`, "the last change replaced");
+  await noteIn("by the Operator (op)");
+  assert(!(await note()).includes("not saved yet"));
   assert.deepStrictEqual(memPuts, [{ content: edited }]);
+  assert.strictEqual(await ev(`document.querySelector(".note textarea").value`), edited);
+  // A memory nobody has changed says so.
+  memory = { ...memory, last_change: null };
+  await open("/agents/boss");
+  await noteIn("never changed");
 
   // The line and the tree sit in the same place and at the same size on every view, and the prompt is the URL's path.
   let first;
@@ -554,16 +638,16 @@ server.listen(0, "127.0.0.1", async () => {
   // The viewed Agent's light is marked, and a click on a light opens its Agent. The old view stays until the new one's data is in (here 400 ms
   // late): no frame of the page without one of the two Agent pages, and the prompt already names the new path.
   await open("/agents/pa");
-  await text("Last unpause: op,");
+  await noteIn(by);
   assert.strictEqual(await ev(`document.querySelector(${JSON.stringify(light("pa"))}).getAttribute("aria-current")`), "page");
   assert.strictEqual(await ev(`document.querySelector(${JSON.stringify(light("ok"))}).getAttribute("aria-current")`), null);
   slowOk = 400;
   await ev(`document.querySelector(${JSON.stringify(light("ok"))}).click()`);
   let held = null, last = "";
-  for (let i = 0; i < 80 && !last.includes("Last unpause: -"); i++) {
+  for (let i = 0; i < 80 && !last.includes(never); i++) {
     last = await ev("document.body.innerText");
-    assert(last.includes("Last unpause: op,") || last.includes("Last unpause: -"), `a blank frame: ${last}`);
-    held ??= last.includes("Last unpause: op,") && last.includes("ferro:/agents/ok$");
+    assert(last.includes(by) || last.includes(never), `a blank frame: ${last}`);
+    held ??= last.includes(by) && last.includes("ferro:/agents/ok$");
     await sleep(25);
   }
   slowOk = 0;
@@ -571,16 +655,16 @@ server.listen(0, "127.0.0.1", async () => {
   assert.strictEqual(await pathname(), "/agents/ok");
   // A page that is later than 600 ms does not hold the old one longer: by about a second the new view is up (and its own data, 2 s late, is not).
   await open("/agents/pa");
-  await text("Last unpause: op,");
+  await noteIn(by);
   slowOk = 2000;
   await ev(`document.querySelector(${JSON.stringify(light("ok"))}).click()`);
   await sleep(300);
-  assert((await ev("document.body.innerText")).includes("Last unpause: op,"), "still the old view at 300 ms");
+  assert((await ev("document.body.innerText")).includes(by), "still the old view at 300 ms");
   await sleep(700);
   const late = await ev("document.body.innerText");
-  assert(!late.includes("Last unpause: op,") && late.includes("ferro:/agents/ok$"), `the new view by about 1 s: ${late}`);
+  assert(!late.includes(by) && late.includes("ferro:/agents/ok$"), `the new view by about 1 s: ${late}`);
   slowOk = 0;
-  await text("Last unpause: -");
+  await noteIn(never);
 
   // `/` outside a text box focuses the line; inside one it is just a character.
   await ev("document.activeElement.blur()");
@@ -764,7 +848,6 @@ server.listen(0, "127.0.0.1", async () => {
 
   // The Task Run pane (ticket command-line-ui/05). Every Run in the lights is live or not by the latest Runs; only the open one has a stream.
   paneRuns = true;
-  const noDialogs = () => assert.strictEqual(dialogs.length, 2, "no browser confirm() beyond the Agent page's");
   eventRequests.length = 0;
   await open("/runs/8");
   await paneIn("Reading the code.");
