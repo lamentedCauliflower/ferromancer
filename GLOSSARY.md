@@ -26,7 +26,11 @@ _Avoid_: bot, worker, employee
 
 **Role**:
 One of exactly four permission levels an Agent holds (owner, planner, implementer, reviewer), enforced by Gitea itself rather than by prompts.
-_Avoid_: permission, rank, title
+_Avoid_: permission, rank, title (a Title is something else)
+
+**Title**:
+An Agent's optional, display-only job name (for example "Lead planner"); it grants nothing and is never a Role.
+_Avoid_: job, position
 
 **Owner**:
 The Role that creates repositories and turns discussed ideas into PRDs; typically one per Ferro.
