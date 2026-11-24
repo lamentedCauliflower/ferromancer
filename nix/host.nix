@@ -218,6 +218,10 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    # The host's own store: weekly GC, plus one when free space drops below 20 GiB (up to 60 GiB free). Defaults the Operator can override.
+    nix.gc = lib.mapAttrs (_: lib.mkDefault) { automatic = true; dates = "weekly"; options = "--delete-older-than 14d"; };
+    nix.settings = lib.mapAttrs (_: lib.mkDefault) { min-free = 20 * 1024 * 1024 * 1024; max-free = 60 * 1024 * 1024 * 1024; };
+
     microvm.vms.ferro.config = { config, pkgs, ... }: {
       imports = [ self.nixosModules.guest ];
       ferromancer.package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
