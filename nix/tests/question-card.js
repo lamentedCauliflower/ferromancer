@@ -1,6 +1,7 @@
 // The built SPA in headless Chromium (argv: chromium, the built web assets) against a mock API. The Conversation pane (ticket command-line-ui/06, replacing the chat page):
 // after a reload the live Run is found from the Conversation, its saved transcript is drawn until its stream replays the questions, and each kind of question is answered
 // in the pane (keys, click, typed text, Esc); the composer's keys; `chat <name> [message]`, `chat <id>` and `chats [--agent A]`; Markdown, with HTML in it never an element.
+// Sign-in and `logout` (ticket command-line-ui/10): a 401 from any API call, a poll or a POST, sends the page to /auth/login; `logout` POSTs /auth/logout, then goes to Gitea's sign-out.
 // The shell keys (ticket command-line-ui/09): Tab completes a command, subcommand, flag or value (Agent, state, trigger, repository, live Run id), a second Tab lists the
 // candidates as a listbox and further ones walk it; ↑/↓ history, across a reload, capped at 200 and in memory when storage is refused; Ctrl-C and Esc (which also withdraws a
 // `[y/N]` and frees the lights the output covered); the `⇥` button on a coarse pointer; the lights the half-typed line names, and the dimming of the rest.
@@ -47,6 +48,8 @@ const posts = {}; // question id to the bodies posted for it
 const cancels = [], cancelAt = []; // every POST to a Run's cancel URL, and when
 let broken = false; // the lists answer 500 while it is set; Run 14 and Conversation 5 always do (ticket command-line-ui/06a)
 let slowStart = 0, cost8 = null; // ms a POST /api/conversations waits to answer; Run 8's cost, which the Run's poll has to show
+let lapsed = null; // the method whose API calls answer 401, as a session that has expired does
+const left = []; // every request for the Gitea login, the Ferro's logout and Gitea's sign-out, in order (ticket command-line-ui/10)
 const evil = []; // every request for the image an Agent's Markdown names
 // The Task Run pane (ticket command-line-ui/05). Runs 8 and 13 are live until cancelled (by `run cancel` and by the pane's control), 9 is finished with a
 // transcript, 10 has an expired one, 20 is a Chat Run of Conversation 1. `paneRuns` puts Run 8 in the latest Runs, so dev's light is lit until it is cancelled.
@@ -120,6 +123,8 @@ const server = http.createServer((req, res) => {
   req.on("end", () => {
     const [, , , , , qid] = req.url.split("/");
     if (req.url.endsWith("/events")) eventRequests.push(req.url);
+    if (lapsed === req.method && req.url.startsWith("/api/")) return res.writeHead(401).end();
+    if (["/auth/login", "/auth/logout", "/gitea/user/logout"].includes(req.url)) return left.push(`${req.method} ${req.url}`), res.writeHead(req.method === "POST" ? 204 : 200, { "content-type": "text/html" }).end("<title>elsewhere</title>");
     if (req.url.startsWith("/evil")) return evil.push(req.url), res.writeHead(404).end();
     if (req.url === "/api/runs/14" || req.url === "/api/conversations/5" || (broken && (req.url === "/api/conversations" || req.url === "/api/questions" || (req.url.startsWith("/api/runs?") && req.url.includes("task=true"))))) return res.writeHead(500).end("boom");
     if (req.url === "/api/runs?limit=60") listPolls.push(Date.now());
@@ -1359,6 +1364,26 @@ server.listen(0, "127.0.0.1", async () => {
   assert.strictEqual(await ev(`(e => e.scrollWidth <= e.clientWidth)(document.querySelector('[aria-label="Agents"]'))`), true, "15 Agents: the tree fits its box beside the page's scrollbar");
   bigTree = false;
   await cdp("Emulation.clearDeviceMetricsOverride", {});
+
+  // A lapsed session (ticket command-line-ui/10): a 401 from any API call, a poll or a POST, sends the page to the Gitea login. `logout` ends the Ferro's session with a POST,
+  // then goes to Gitea's sign-out; there is no signed-out page.
+  for (const [method, go] of [["GET", async () => {}], ["POST", () => submit("chat dev hello")]]) {
+    await open("/");
+    left.length = 0;
+    lapsed = method;
+    await go();
+    await until(`location.pathname === "/auth/login"`, `${method} 401 to the login`);
+    lapsed = null;
+    assert(left.includes("GET /auth/login"), `${method}: the login was asked for`);
+  }
+  await open("/");
+  left.length = 0;
+  await submit("logout");
+  await until(`location.pathname === "/gitea/user/logout"`, "Gitea's sign-out");
+  assert.deepStrictEqual(left, ["POST /auth/logout", "GET /gitea/user/logout"], "the Ferro's logout, then Gitea's");
+  await open("/");
+  await submit("help");
+  await outputHas("logout");
 
   // The palette: base16 Deep Oceanic Next tokens on the root and an explicit background.
   assert.strictEqual(await ev(`getComputedStyle(document.documentElement).getPropertyValue("--field").trim()`), "#001c1f");

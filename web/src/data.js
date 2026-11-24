@@ -49,10 +49,13 @@ export const close = (plain) => (e) => {
   else click(plain)(e);
 };
 
+// Every API call goes through here: a session that has lapsed answers 401, and the page goes to the Gitea login whichever call found out.
+export const api = (url, init) => fetch(url, init).then((r) => (r.status === 401 && location.assign("/auth/login"), r));
+
 export const failure = (r) => r.text().then((t) => Promise.reject(new Error(`${r.status} ${t}`)));
 // A POST (with a JSON body when given) that answers with the response, or a failed one standing for a network error.
 export const post = (url, body) =>
-  fetch(url, { method: "POST", ...(body && { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }) })
+  api(url, { method: "POST", ...(body && { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }) })
     .catch((e) => ({ ok: false, status: 0, text: async () => e.message }));
 
 // `chat <name> [message]`: a new Conversation with the Agent, the message sent into it, and where to go ({ to }). { error } is what the line says: the API's own reason when it
@@ -69,7 +72,7 @@ export async function startChat({ agent, message }) {
 const cache = new Map();
 export const cached = (url) => cache.get(url) ?? null;
 export const getJSON = (url) =>
-  fetch(url).then(async (r) => {
+  api(url).then(async (r) => {
     if (!r.ok) throw Object.assign(new Error(`${r.status} ${await r.text()}`.trim()), { status: r.status });
     const data = await r.json();
     cache.set(url, data);

@@ -16,6 +16,7 @@
 //                                            answer { error } (print it, open nothing) or { to } (open that instead), or nothing (go on)
 //   { type: "confirm", confirm, check? }     ask `confirm` on the line (confirm.js); `check` as above, which says whether to ask at all
 //   { type: "start", start }                 `startChat(start)` (data.js): a new Conversation with start.agent, start.message sent into it, and open it
+//   { type: "logout" }                       POST the Ferro's logout, then go to Gitea's sign-out
 //   { type: "print", lines }                 a block for the output area
 //   { type: "error", message, suggestion? }  one line for the output area, and a command to offer ("did you mean")
 // and each carries `tokens`, the words of the line with their spans: { text, start, end, as, spec? }. `as` is "command", "sub", "flag", "value", "arg" or "rest" for
@@ -118,6 +119,9 @@ const COMMANDS = {
       check: { url: `/api/agents/${encodeURIComponent(name)}`, error: `memory: no Agent named ${name}`, then: (a) => (a.chatable ? undefined : { error: `memory: ${name} is not chatable` }) },
     }),
   },
+  logout: {
+    about: "sign out of the Ferro and Gitea", example: "logout", go: () => ({ logout: true }),
+  },
   help: {
     args: [{ name: "command", pattern: NAME, from: "commands", optional: true }], about: "every command, or one command's usage and an example", example: "help run",
     go: ([name]) => (name === undefined ? { lines: helpAll() } : helpFor(name)),
@@ -192,7 +196,7 @@ export function parse(line, ferro) {
   }
   if (args.length < (spec.args ?? []).filter((a) => !a.optional).length) return fail(`usage: ${usage(name, spec)}`);
   const r = spec.go(args, flags, ferro);
-  return r.error ? { type: "error", tokens, message: r.error } : r.lines ? { type: "print", tokens, lines: r.lines } : { type: r.confirm ? "confirm" : r.start ? "start" : "go", tokens, ...r };
+  return r.error ? { type: "error", tokens, message: r.error } : r.lines ? { type: "print", tokens, lines: r.lines } : { type: r.confirm ? "confirm" : r.start ? "start" : r.logout ? "logout" : "go", tokens, ...r };
 }
 
 // The Agent or Run the word names, else the command it is a typo of.

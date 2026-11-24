@@ -2,7 +2,7 @@
 // editor. It asks on the line to unpause (confirm.js), like `agent unpause`. `focus` (`memory <name>`) puts the caret in the editor.
 import { useEffect, useRef, useState } from "react";
 import { ask } from "./confirm.js";
-import { click, failure, loading, refresh, useJSON } from "./data.js";
+import { api, click, failure, loading, refresh, useJSON } from "./data.js";
 import { runsLink, unpauseConfirm } from "./line.js";
 import { duration } from "./runs.jsx";
 
@@ -24,7 +24,7 @@ function Memory({ name, focus }) {
   if (!memory) return <p>{loading("Chat Memory", error)}</p>;
   const value = text ?? memory.content, size = bytes(value), over = size > memory.max_bytes, dirty = value !== memory.content, last = memory.last_change;
   const save = () =>
-    fetch(url, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: value }) })
+    api(url, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: value }) })
       .then((r) => (r.ok ? (setFailed(null), refresh()) : failure(r)))
       .catch((e) => setFailed(e.message));
   return (

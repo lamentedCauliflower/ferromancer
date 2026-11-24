@@ -2,7 +2,7 @@
 // the answer (whatever view the URL names) next to the tree, and a ticker along the bottom. It is plain React and CSS.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { answer, ask, useAsking } from "./confirm.js";
-import { click, lookup, navigate, prefetch, route, startChat, useJSON, useRoute } from "./data.js";
+import { click, lookup, navigate, post, prefetch, route, startChat, useJSON, useRoute } from "./data.js";
 import { Escalations, needOf, stateOf } from "./home.jsx";
 import { past, remember } from "./history.js";
 import { complete, hint, live, parse } from "./line.js";
@@ -124,6 +124,10 @@ function Line({ path, ferro, onHint }) {
       const started = await startChat(c.start);
       setOut(started.error ?? "");
       return started.to && (setText(""), navigate(started.to));
+    }
+    if (c.type === "logout") { // Gitea has a session of its own, which would sign the Operator straight back in
+      const out = await post("/auth/logout");
+      return out.ok ? location.assign("/gitea/user/logout") : setOut(`logout: ${out.status} ${await out.text()}`.trim());
     }
     if (c.check) {
       const found = await lookup(c.check.url).catch((e) => e); // a failure other than "not there" is told too, not taken for "there"

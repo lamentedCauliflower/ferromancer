@@ -3,7 +3,7 @@
 // declines. A navigation drops it (`ask(null)`, shell.jsx), so an Enter after it never answers a question about something no longer in view.
 // One question at a time; asking again replaces it. There is no browser confirm().
 import { useSyncExternalStore } from "react";
-import { refresh } from "./data.js";
+import { api, refresh } from "./data.js";
 
 let asking = null; // { question, post, done, name } of the `confirm` result, or null
 const listeners = new Set();
@@ -17,7 +17,7 @@ export async function answer(text) {
   const c = asking;
   set(null);
   if (!/^y$/i.test(text.trim())) return "declined";
-  const r = await fetch(c.post, { method: "POST" }).catch((e) => ({ ok: false, status: 0, text: async () => e.message }));
+  const r = await api(c.post, { method: "POST" }).catch((e) => ({ ok: false, status: 0, text: async () => e.message }));
   const said = r.ok ? c.done : `${c.name}: ${r.status} ${await r.text()}`.trim();
   refresh();
   return said;
