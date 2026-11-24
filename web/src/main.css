@@ -1,3 +1,50 @@
 @import '@astryxdesign/core/reset.css';
 @import '@astryxdesign/core/astryx.css';
 @import '@astryxdesign/theme-neutral/theme.css';
+
+/* The shell (shell.jsx): base16 Deep Oceanic Next, from the Operator's own palette. field base00, pane base01, line base02, dim base04
+   (base03 is too dark to read on base00), bone base05, glow base07, clay base08, ochre base0A. */
+:root { --field: #001c1f; --pane: #002931; --line: #003640; --dim: #0093a3; --bone: #d4e1e8; --glow: #f2f7f9; --clay: #d3464d; --ochre: #f3b863; --green: #63b784; --blue: #568ccf; }
+body { margin: 0; background: var(--field); color: var(--bone); }
+
+/* The line, the tree and the answer keep one place on every view: the page itself never scrolls (but under 760px). */
+.shell { height: 100vh; display: grid; grid-template: "line line" auto "tree answer" minmax(0, 1fr) "ticker ticker" auto / minmax(0, 1fr) minmax(0, 1fr); }
+.shell a { color: inherit; text-decoration: none; }
+.line { grid-area: line; position: relative; z-index: 2; border-bottom: 1px solid var(--line); }
+.line label { display: flex; align-items: baseline; gap: .4em; padding: 12px 24px; font: clamp(26px, 4.6vw, 64px)/1.25 ui-monospace, "DejaVu Sans Mono", monospace; }
+.prompt { color: var(--dim); white-space: nowrap; }
+.line input { all: unset; flex: 1; min-width: 0; font: inherit; color: var(--bone); caret-color: var(--ochre); }
+/* What the line answers goes right under it, over the tree, so nothing moves. */
+.line output { position: absolute; left: 0; right: 0; top: 100%; box-sizing: border-box; padding: 10px 24px; background: var(--pane); border-bottom: 1px solid var(--line); font: 16px/1.5 ui-monospace, "DejaVu Sans Mono", monospace; white-space: pre-wrap; }
+.line output:empty { padding: 0; border: 0; }
+
+.tree { grid-area: tree; overflow: auto; padding: 72px 16px 56px 32px; }
+.canvas { position: relative; }
+.canvas svg { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.canvas path { fill: none; stroke: var(--dim); stroke-width: 1; opacity: .45; }
+.node { position: absolute; width: 0; height: 0; }
+.dot { position: absolute; left: -4px; top: -4px; width: 8px; height: 8px; border-radius: 50%; background: var(--dim); opacity: .7; }
+.working .dot { background: var(--glow); opacity: 1; box-shadow: 0 0 14px 4px color-mix(in srgb, var(--ochre) 55%, transparent), 0 0 60px 20px color-mix(in srgb, var(--ochre) 8%, transparent); }
+.paused .dot { background: transparent; border: 1px solid var(--clay); opacity: 1; }
+.broken .dot { background: var(--clay); opacity: 1; }
+.you .dot { background: var(--bone); border-radius: 0; opacity: 1; }
+.node .name { position: absolute; bottom: 12px; left: -.6em; writing-mode: vertical-rl; transform: rotate(180deg); font-size: 12px; letter-spacing: .14em; white-space: nowrap; }
+.working .name { color: var(--ochre); }
+.idle .name { color: var(--dim); }
+.node[aria-current] .name { color: var(--bone); text-decoration: underline; text-underline-offset: 4px; }
+.node .role { position: absolute; left: 14px; top: -.8em; white-space: nowrap; font-size: 11px; color: var(--dim); letter-spacing: .04em; }
+.working .role { color: var(--bone); }
+.node:hover .name { color: var(--ochre); }
+
+.answer { grid-area: answer; min-width: 0; overflow: auto; }
+.ticker { grid-area: ticker; display: flex; gap: 18px; flex-wrap: wrap; padding: 10px 24px; font-size: 12px; color: var(--dim); }
+.ticker .failed, .ticker .timed_out { color: var(--clay); }
+
+/* Narrow: one column, the line, then the tree (zoomed to fit), then the answer, then the ticker. */
+@media (max-width: 760px) {
+  .shell { display: block; height: auto; min-height: 100vh; }
+  .tree { padding: 72px 16px 56px; zoom: .8; }
+  .answer { overflow-x: auto; }
+}
+@media (max-width: 560px) { .tree { zoom: .62; } }
+@media (max-width: 420px) { .tree { zoom: .54; } }

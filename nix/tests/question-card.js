@@ -10,6 +10,10 @@
 // The Chat Memory editor (ticket 58): the Agent page loads a chatable Agent's memory with its byte counter and when and in which Conversation it last
 // changed, a save PUTs the whole text and the last change then names the Operator, and over the cap the counter says so and Save sends nothing.
 // A `memory` tool call in a Conversation shows as a Chat Memory event of its own, not as an ordinary tool call.
+// The command line over the field (ticket command-line-ui/02): one line in the same place on every view, whose prompt is the URL's path; the
+// navigation commands, the unknown-command and did-you-mean lines, a command's own failure, `help`, an empty Enter doing nothing; the tree of
+// lights (layout, state from polling, the viewed Agent marked, a click opens it); the old view held until the new one's data is in; the narrow
+// single column; the palette.
 const http = require("http"), fs = require("fs"), os = require("os"), path = require("path"), assert = require("assert"), { spawn } = require("child_process");
 const [chromium, dist] = process.argv.slice(2);
 const q = (id, kind, title, options = [], answer = null) => ({ type: "question", id, kind, title, options, answer });
@@ -37,6 +41,16 @@ const unpauses = []; // every POST to an Agent's unpause URL
 let paused = true; // the mock Agent "pa"'s pause, which the unpause POST lifts
 const agent = (name, p, last) => ({ name, role: "implementer", description: "d", reports_to: null, model: "m", chatable: false, healthy: true, reason: null, paused: p, paused_until: p ? "2099-01-01T00:00:00Z" : null, limits: { daily_cost_cap: 1, run_timeout: 60, max_concurrent_runs: null }, spent_today: 2, cap_spent: last ? 0 : 2, last_unpause: last, runs: [] });
 const expired = { ...detail(10, "succeeded"), transcript: null, transcript_expired: true, retention_days: 45 };
+// The command line (ticket command-line-ui/02): the Agents as the tree draws them (boss over nap, sick, dev and pa; ok under "you"), the latest Runs
+// (boss has a live one until `liveBoss` is cleared), and a slow Agent page for the old-view-held check.
+let liveBoss = true, slowOk = false;
+const summary = (name, role, reports_to, extra = {}) => ({ ...agent(name, false, null), role, reports_to, ...extra });
+const agentList = () => [
+  summary("boss", "owner", null, { chatable: true }), summary("dev", "implementer", "boss", { chatable: true }), summary("pa", "reviewer", "boss", { paused: paused, paused_until: paused ? "2099-01-01T00:00:00Z" : null }),
+  summary("nap", "planner", "boss", { paused: true, paused_until: "2099-01-01T00:00:00Z" }), summary("sick", "planner", "boss", { healthy: false, reason: "no key" }), summary("ok", "implementer", null),
+];
+const row = (id, agent, state, trigger) => ({ id, agent, state, trigger, repo: "ferro/r", issue: id, started_at: "2026-01-01T00:00:00Z", ended_at: ["running", "starting"].includes(state) ? null : "2026-01-01T00:01:00Z" });
+const runList = () => ({ runs: [row(11, "boss", liveBoss ? "running" : "succeeded", "issue"), row(12, "dev", "failed", "issue")], next: null });
 const server = http.createServer((req, res) => {
   let body = "";
   req.on("data", d => (body += d));
@@ -44,7 +58,10 @@ const server = http.createServer((req, res) => {
     const [, , , , , qid] = req.url.split("/");
     if (req.url === "/api/conversations") return res.end(JSON.stringify(conversations));
     if (req.url === "/api/conversations/1") return res.end(JSON.stringify({ ...conversations[0], run: 7, history }));
-    if (req.url === "/api/agents") return res.end(JSON.stringify([{ ...agent("dev", false, null), chatable: true }]));
+    if (req.url === "/api/agents") return res.end(JSON.stringify(agentList()));
+    if (req.url === "/api/runs" || req.url.startsWith("/api/runs?")) return res.end(JSON.stringify(runList()));
+    if (req.url === "/api/runs/9999") return res.writeHead(404).end("no such Run");
+    if (req.url === "/api/agents/ok" && slowOk) return setTimeout(() => res.end(JSON.stringify(agent("ok", false, null))), 400);
     if (req.url === "/api/escalations") return res.end(JSON.stringify({ issues: 2, pulls: 1 }));
     if (req.url === "/api/runs/7/events") {
       res.writeHead(200, { "content-type": "text/event-stream" });
@@ -230,6 +247,144 @@ server.listen(0, "127.0.0.1", async () => {
   await until(`!document.body.innerText.includes("Conversation #2")`, "the last change replaced");
   await text("by the Operator (op)");
   assert.deepStrictEqual(memPuts, [{ content: edited }]);
+
+  // The command line over the field (ticket command-line-ui/02).
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const open = async (p) => (await cdp("Page.navigate", { url: base + p }), await text(`ferro:${p}$`));
+  const LINE = `input[aria-label="Command line"]`;
+  const light = (name) => `a[aria-label^="${name},"]`;
+  const rect = (sel) => ev(`(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; })()`);
+  const key = async (k, extra = {}) => { await cdp("Input.dispatchKeyEvent", { type: "keyDown", key: k, ...extra }); await cdp("Input.dispatchKeyEvent", { type: "keyUp", key: k }); };
+  const enter = () => key("Enter", { code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
+  // Typed key by key, over whatever the line holds, as the Operator would.
+  const typed = async (s) => { await ev(`(() => { const l = document.querySelector(${JSON.stringify(LINE)}); l.focus(); l.select(); })()`); for (const c of s) await key(c, { text: c }); };
+  const submit = async (s) => (await typed(s), await enter());
+  const output = () => ev(`document.querySelector("output")?.innerText ?? ""`);
+  const lineValue = () => ev(`document.querySelector(${JSON.stringify(LINE)}).value`);
+  const pathname = () => ev("location.pathname");
+  const outputHas = (t) => until(`document.querySelector("output")?.innerText.includes(${JSON.stringify(t)})`, `${t} in the output area`);
+
+  // The line and the tree sit in the same place and at the same size on every view, and the prompt is the URL's path.
+  let first;
+  for (const p of ["/", "/runs/9", "/agents/pa", "/chat/1", "/agents/ok"]) {
+    await open(p);
+    await until(`!!document.querySelector('[aria-label="you, the Operator"]')`, "the tree");
+    const placed = [await ev(`(() => { const r = document.querySelector(${JSON.stringify(LINE)}).closest("label").getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; })()`), await rect('[aria-label="you, the Operator"]'), await rect('[aria-label="Agents"]')];
+    first ??= placed;
+    assert.deepStrictEqual(placed, first, `the line and the tree on ${p}`);
+  }
+  assert.strictEqual(await ev(`document.querySelector("output").getAttribute("aria-live")`), "polite");
+
+  // The lights: name and Role, state from the API, laid out as a tree under "you" (children by Role, a parent centred over its children).
+  await open("/");
+  for (const l of ["boss, owner: working", "dev, implementer: idle", "pa, reviewer: idle", "nap, planner: paused", "sick, planner: broken", "ok, implementer: idle"]) {
+    await until(`!!document.querySelector('a[aria-label="${l}"]')`, `the light ${l}`);
+  }
+  const [name, role] = await ev(`document.querySelector(${JSON.stringify(light("boss"))}).innerText.split("\\n")`);
+  assert.deepStrictEqual([name, role], ["boss", "owner"]);
+  const at = async (sel) => (([x, y]) => ({ x, y }))(await rect(sel));
+  const [you, boss, ok, nap, sick, dev, pa] = await Promise.all(['[aria-label="you, the Operator"]', ...["boss", "ok", "nap", "sick", "dev", "pa"].map(light)].map(at));
+  assert(you.y < boss.y && boss.y === ok.y && boss.y < nap.y && nap.y === pa.y, "depth follows reportsTo");
+  assert(nap.x < sick.x && sick.x < dev.x && dev.x < pa.x && boss.x < ok.x, "children are ordered by Role");
+  assert(Math.abs(boss.x - (nap.x + pa.x) / 2) < 1, "a parent is centred over its children");
+  assert(Math.abs(you.x - (boss.x + ok.x) / 2) < 1);
+  assert.strictEqual(await ev(`getComputedStyle(document.querySelector('[aria-label="Agents"]')).overflowX`), "auto");
+  // The ticker: the finished Task Runs, each a link.
+  assert.strictEqual(await ev(`document.querySelector('footer a[href="/runs/12"]')?.textContent ?? null`).then((t) => t?.includes("dev")), true);
+  // The state comes from polling: when boss's Run ends its light dims, with nobody reloading.
+  liveBoss = false;
+  await until(`!!document.querySelector('a[aria-label="boss, owner: idle"]')`, "boss idle after the next poll");
+
+  // The viewed Agent's light is marked, and a click on a light opens its Agent. The old view stays until the new one's data is in (here 400 ms
+  // late): no frame of the page without one of the two Agent pages, and the prompt already names the new path.
+  await open("/agents/pa");
+  await text("Last unpause: op,");
+  assert.strictEqual(await ev(`document.querySelector(${JSON.stringify(light("pa"))}).getAttribute("aria-current")`), "page");
+  assert.strictEqual(await ev(`document.querySelector(${JSON.stringify(light("ok"))}).getAttribute("aria-current")`), null);
+  slowOk = true;
+  await ev(`document.querySelector(${JSON.stringify(light("ok"))}).click()`);
+  let held = null, last = "";
+  for (let i = 0; i < 80 && !last.includes("Last unpause: -"); i++) {
+    last = await ev("document.body.innerText");
+    assert(last.includes("Last unpause: op,") || last.includes("Last unpause: -"), `a blank frame: ${last}`);
+    held ??= last.includes("Last unpause: op,") && last.includes("ferro:/agents/ok$");
+    await sleep(25);
+  }
+  slowOk = false;
+  assert(held, "the old view stayed up while the new one loaded");
+  assert.strictEqual(await pathname(), "/agents/ok");
+
+  // `/` outside a text box focuses the line; inside one it is just a character.
+  await ev("document.activeElement.blur()");
+  await key("/", { code: "Slash", text: "/" });
+  assert.strictEqual(await ev(`document.activeElement === document.querySelector(${JSON.stringify(LINE)})`), true);
+  assert.strictEqual(await lineValue(), "");
+  await submit("agent boss");
+  await until(`!!document.querySelector("textarea")`, "the Chat Memory editor");
+  await ev(`document.querySelector("textarea").focus()`);
+  await key("/", { code: "Slash", text: "/" });
+  assert.strictEqual(await ev("document.activeElement.tagName"), "TEXTAREA");
+
+  // Each navigation command lands on today's URL for its view, and the line clears.
+  for (const [command, to] of [["home", "/"], ["agents", "/agents"], ["runs", "/"], ["run 9", "/runs/9"], ["agent pa", "/agents/pa"], ["chats", "/chat"], ["chat 1", "/chat/1"]]) {
+    await submit(command);
+    await until(`location.pathname === ${JSON.stringify(to)}`, `${command} to ${to}`);
+    await until(`document.querySelector(${JSON.stringify(LINE)}).value === ""`, `the line cleared after ${command}`);
+    await text(`ferro:${to}$`);
+  }
+  // Enter on an empty (or blank) line does nothing.
+  const steps = await ev("history.length");
+  await ev(`document.querySelector(${JSON.stringify(LINE)}).focus()`);
+  await enter();
+  await typed("  "); await enter();
+  await sleep(200);
+  assert.deepStrictEqual([await pathname(), await ev("history.length"), await output()], ["/chat/1", steps, ""]);
+
+  // An unknown first word says so, and offers the command, Agent or Run it is close to or is the name of; it clears on the next keystroke.
+  await submit("zzz");
+  await outputHas("ferro: no such command: zzz");
+  assert(!(await output()).includes("did you mean"));
+  await submit("pa");
+  await outputHas('ferro: no such command: pa');
+  await outputHas('did you mean "agent pa"?');
+  await submit("11");
+  await outputHas('did you mean "run 11"?');
+  await submit("agnts");
+  await outputHas('did you mean "agents"?');
+  await key("x", { text: "x" });
+  assert.strictEqual(await output(), "");
+  assert.strictEqual(await pathname(), "/chat/1", "an unknown command goes nowhere");
+  // A command's own failure is one line.
+  await submit("run 9999");
+  await outputHas("run: no Task Run 9999");
+  await submit("agent nobody");
+  await outputHas("agent: no Agent named nobody");
+  await submit("run abc");
+  await outputHas("run: usage: run <id>");
+  assert.strictEqual(await pathname(), "/chat/1");
+  // help lists every command; help <command> shows its flags and an example.
+  await submit("help");
+  await until(`document.querySelector("output").innerText.includes("help [command]")`, "the help block");
+  for (const c of ["home", "runs", "run <id>", "agents", "agent <name>", "chats", "chat <id>", "help"]) assert((await output()).includes(c), `help lists ${c}`);
+  assert.strictEqual(await lineValue(), "");
+  await submit("help agent");
+  await outputHas("agent <name>");
+  await outputHas("example: agent tomas");
+  await submit("help nope");
+  await outputHas("help: no such command: nope");
+
+  // Under 760px: one column, the line, the tree (fitting), the answer, the ticker, and no sideways scroll of the page.
+  await cdp("Emulation.setDeviceMetricsOverride", { width: 400, height: 800, deviceScaleFactor: 1, mobile: false });
+  await open("/agents/pa");
+  const tops = await Promise.all([LINE, '[aria-label="Agents"]', "main", "footer"].map(async (sel) => (await rect(sel))[1]));
+  assert(tops.every((t, i) => !i || t > tops[i - 1]), `one column in order: ${tops}`);
+  assert.strictEqual(await ev("document.documentElement.scrollWidth <= innerWidth"), true);
+  assert.strictEqual(await ev(`(e => e.scrollWidth <= e.clientWidth)(document.querySelector('[aria-label="Agents"]'))`), true);
+  await cdp("Emulation.clearDeviceMetricsOverride", {});
+
+  // The palette: base16 Deep Oceanic Next tokens on the root and an explicit background.
+  assert.strictEqual(await ev(`getComputedStyle(document.documentElement).getPropertyValue("--field").trim()`), "#001c1f");
+  assert.strictEqual(await ev(`getComputedStyle(document.body).backgroundColor`), "rgb(0, 28, 31)");
   console.log("question card: ok");
   proc.kill(); server.close(); process.exit(0);
 });

@@ -1,0 +1,146 @@
+// The shell of the UI: one command line pinned in the same place on every view, the Agents as a tree of lights under "you" fixed beside it,
+// the answer (whatever view the URL names) next to the tree, and a ticker along the bottom. It is plain React and CSS.
+import { useEffect, useRef, useState } from "react";
+import { click, navigate, prefetch, route, useJSON, useRoute } from "./data.js";
+import { parse } from "./line.js";
+
+const ROLES = ["owner", "planner", "implementer", "reviewer"];
+const SX = 132, SY = 118; // the tree's spacing, in px
+const live = (r) => r.state === "starting" || r.state === "running";
+
+// A tidy tree: leaves left to right, a parent centred over its children, children ordered by Role. The Nix assertions guarantee every `reportsTo`
+// names an Agent and there is no cycle, so this does not defend against either.
+// ponytail: laid out for about 15 Agents; past that the tree just scrolls sideways in its box.
+function layout(agents) {
+  const kids = {}, pos = {};
+  let x = 0;
+  [...agents].sort((a, b) => ROLES.indexOf(a.role) - ROLES.indexOf(b.role)).forEach((a) => (kids[a.reports_to ?? "@op"] ??= []).push(a.name));
+  const place = (n, depth) => {
+    const ch = kids[n] ?? [];
+    ch.forEach((c) => place(c, depth + 1));
+    pos[n] = { x: ch.length ? (pos[ch[0]].x + pos[ch.at(-1)].x) / 2 : x++, y: depth };
+  };
+  place("@op", 0);
+  return { pos, kids, w: x, h: Math.max(...Object.values(pos).map((p) => p.y)) + 1 };
+}
+
+// Lit while the Agent has a live Run, dim when idle, a ring when paused, clay red when unhealthy.
+const stateOf = (a, runs) => (!a.healthy ? "broken" : a.paused ? "paused" : runs.some((r) => r.agent === a.name && live(r)) ? "working" : "idle");
+
+function Light({ a, p, state, here }) {
+  const to = `/agents/${encodeURIComponent(a.name)}`;
+  return (
+    <a href={to} onClick={click(to)} className={`node ${state}`} style={{ left: p.x * SX, top: p.y * SY }} aria-current={here ? "page" : undefined} aria-label={`${a.name}, ${a.role}: ${state}`}>
+      <span className="name">{a.name}</span>
+      <span className="role">{a.role}</span>
+      <span className="dot" />
+    </a>
+  );
+}
+
+function Tree({ agents, runs, here }) {
+  const { pos, kids, w, h } = layout(agents);
+  // A line stops short of the child's name, which stands over its light.
+  const lines = Object.entries(kids).flatMap(([p, cs]) => cs.map((c) => {
+    const a = pos[p], b = pos[c];
+    return <path key={c} d={`M${a.x * SX},${a.y * SY + 8} V${a.y * SY + 34} H${b.x * SX} V${Math.max(a.y * SY + 34, b.y * SY - 16 - 9 * c.length)}`} />;
+  }));
+  return (
+    <div className="tree" role="group" aria-label="Agents">
+      <div className="canvas" style={{ width: w * SX, height: (h - 1) * SY }}>
+        <svg>{lines}</svg>
+        <span className="node you" role="img" aria-label="you, the Operator" style={{ left: pos["@op"].x * SX, top: 0 }}>
+          <span className="name">you</span>
+          <span className="dot" />
+        </span>
+        {agents.map((a) => <Light key={a.name} a={a} p={pos[a.name]} state={stateOf(a, runs)} here={here === a.name} />)}
+      </div>
+    </div>
+  );
+}
+
+// What the line says to do: print, or open a view. A view of a numbered thing is looked up first, so a Run or Conversation that is not there
+// is told on the line rather than shown as an error page.
+function Line({ path, ferro }) {
+  const [text, setText] = useState("");
+  const [out, setOut] = useState("");
+  const input = useRef();
+  useEffect(() => {
+    const on = (e) => {
+      if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey || e.target.closest("textarea, input, select, [contenteditable]")) return;
+      e.preventDefault();
+      input.current.focus();
+    };
+    addEventListener("keydown", on);
+    return () => removeEventListener("keydown", on);
+  }, []);
+  const enter = async () => {
+    const c = parse(text, ferro);
+    if (c.type === "empty") return;
+    if (c.type === "error") return setOut([c.message, c.suggestion && `did you mean "${c.suggestion}"?`].filter(Boolean).join("\n"));
+    if (c.type === "go" && c.check && (await prefetch(c.check.url).catch(() => true)) === null) return setOut(c.check.error);
+    setText("");
+    if (c.type === "print") setOut(c.lines.join("\n"));
+    else navigate(c.to);
+  };
+  return (
+    <div className="line">
+      <label>
+        <span className="prompt">ferro:{path}$</span>
+        <input ref={input} aria-label="Command line" value={text} spellCheck={false} autoComplete="off" autoCapitalize="off"
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => (e.key === "Enter" ? enter() : setOut(""))} />
+      </label>
+      <output aria-live="polite">{out}</output>
+    </div>
+  );
+}
+
+// What a view needs before it can draw without a blank frame.
+function needs(key) {
+  const [path, search] = key.split("?");
+  const r = route(path), enc = encodeURIComponent;
+  if (r.view === "run") return prefetch(`/api/runs/${r.id}`);
+  if (r.view === "chat") return prefetch(`/api/conversations/${r.id}`);
+  if (r.view === "agent") return prefetch(`/api/agents/${enc(r.id)}`).then((a) => a?.chatable && prefetch(`/api/agents/${enc(r.id)}/memory`));
+  if (r.view === "agents") return prefetch("/api/agents");
+  if (r.view === "chats") return Promise.all([prefetch("/api/agents"), prefetch("/api/conversations")]);
+  const agent = new URLSearchParams(search).get("agent");
+  return prefetch(`/api/runs?${new URLSearchParams(agent ? { agent } : {})}`);
+}
+
+// The view a URL names, held back until its data is in or 600 ms have passed: the old view stays up meanwhile.
+function useShown(wanted) {
+  const [shown, setShown] = useState(wanted);
+  useEffect(() => {
+    if (wanted === shown) return;
+    let done = false;
+    const show = () => { if (!done) { done = true; setShown(wanted); } };
+    needs(wanted).then(show, show);
+    const t = setTimeout(show, 600);
+    return () => { done = true; clearTimeout(t); };
+  }, [wanted]);
+  return shown;
+}
+
+// `children` draws the answer for the view held up (a path with its query).
+export function Shell({ children }) {
+  const wanted = useRoute();
+  const shown = useShown(wanted);
+  const r = route(shown.split("?")[0]);
+  const agents = useJSON("/api/agents", 5000) ?? [];
+  const runs = useJSON("/api/runs?limit=60", 5000)?.runs ?? [];
+  // The Agent being viewed: the Agent page's own, or the Agent of the open Run or Conversation.
+  const open = useJSON(r.view === "run" ? `/api/runs/${r.id}` : r.view === "chat" ? `/api/conversations/${r.id}` : null);
+  const here = r.view === "agent" ? r.id : open?.agent;
+  return (
+    <div className="shell">
+      <Line path={wanted.split("?")[0]} ferro={{ agents, runs }} />
+      <Tree agents={agents} runs={runs} here={here} />
+      <main className="answer">{children(shown)}</main>
+      <footer className="ticker">
+        {runs.filter((x) => x.trigger && !live(x)).slice(0, 6).map((x) => <a key={x.id} href={`/runs/${x.id}`} onClick={click(`/runs/${x.id}`)} className={x.state}>{x.id} {x.agent} {x.state.replace("_", " ")}</a>)}
+      </footer>
+    </div>
+  );
+}

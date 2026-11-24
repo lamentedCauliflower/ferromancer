@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { cached, click, getJSON, navigate, route } from "./data.js";
+import { Shell } from "./shell.jsx";
 import { createRoot } from "react-dom/client";
 import { Theme } from "@astryxdesign/core/theme";
 import { Heading } from "@astryxdesign/core/Heading";
@@ -23,30 +25,9 @@ import { VStack } from "@astryxdesign/core/VStack";
 import { neutralTheme } from "@astryxdesign/theme-neutral/built";
 import "./main.css";
 
-// Few routes, so no router: the server returns this page for every client path.
-function useRoute() {
-  const [path, setPath] = useState(location.pathname);
-  useEffect(() => {
-    const on = () => setPath(location.pathname);
-    addEventListener("popstate", on);
-    return () => removeEventListener("popstate", on);
-  }, []);
-  return path;
-}
-
-const navigate = (to) => {
-  history.pushState(null, "", to);
-  dispatchEvent(new PopStateEvent("popstate"));
-};
-
 // A link that stays in the SPA unless the browser wants it elsewhere (new tab, etc.).
 function Nav({ to, children }) {
-  const go = (e) => {
-    if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return;
-    e.preventDefault();
-    navigate(to);
-  };
-  return <Link href={to} onClick={go}>{children}</Link>;
+  return <Link href={to} onClick={click(to)}>{children}</Link>;
 }
 
 const STATES = ["starting", "running", "succeeded", "failed", "timed_out", "cancelled", "interrupted"];
@@ -74,14 +55,15 @@ const columns = [
 
 function RunList() {
   const [filters, setFilters] = useState({ agent: new URLSearchParams(location.search).get("agent") ?? "", state: "", repo: "", trigger: "" });
-  const [runs, setRuns] = useState([]);
-  const [next, setNext] = useState(null);
-  const [error, setError] = useState(null);
-  const query = (before) => {
+  const url = (before) => {
     const q = new URLSearchParams(Object.entries(filters).filter(([, v]) => v));
     if (before) q.set("before", before);
-    return fetch(`/api/runs?${q}`).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`${r.status}`))));
+    return `/api/runs?${q}`;
   };
+  const [runs, setRuns] = useState(() => cached(url())?.runs ?? []);
+  const [next, setNext] = useState(() => cached(url())?.next ?? null);
+  const [error, setError] = useState(null);
+  const query = (before) => getJSON(url(before));
   // A new filter starts over; the previous request is dropped if it has not answered yet.
   useEffect(() => {
     let stale = false;
@@ -121,10 +103,10 @@ function Health({ agent }) {
 }
 
 function AgentList() {
-  const [agents, setAgents] = useState([]);
+  const [agents, setAgents] = useState(() => cached("/api/agents") ?? []);
   const [error, setError] = useState(null);
   useEffect(() => {
-    fetch("/api/agents").then((r) => (r.ok ? r.json() : Promise.reject(new Error(`${r.status}`)))).then(setAgents, (e) => setError(e.message));
+    getJSON("/api/agents").then(setAgents, (e) => setError(e.message));
   }, []);
   const agentColumns = [
     { key: "name", header: "Agent", renderCell: (a) => <Nav to={`/agents/${a.name}`}>{a.name}</Nav> },
@@ -143,13 +125,11 @@ function AgentList() {
 }
 
 function AgentDetail({ name }) {
-  const [agent, setAgent] = useState(null);
+  const url = `/api/agents/${encodeURIComponent(name)}`;
+  const [agent, setAgent] = useState(() => cached(url));
   const [error, setError] = useState(null);
   const [unpauseError, setUnpauseError] = useState(null);
-  const load = () =>
-    fetch(`/api/agents/${encodeURIComponent(name)}`)
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(r.status === 404 ? "no such Agent" : `${r.status}`))))
-      .then(setAgent, (e) => setError(e.message));
+  const load = () => getJSON(url).then(setAgent, (e) => setError(e.status === 404 ? "no such Agent" : e.message));
   useEffect(() => { load(); }, [name]);
   // A 409 means it was not paused any more (someone else unpaused, or the day turned): the reload shows how it stands.
   const unpause = () => {
@@ -205,13 +185,11 @@ const bytes = (s) => new TextEncoder().encode(s).length;
 // this editor's (the counter and a disabled Save), so an over-long one is never sent; the last change says which Conversation wrote it, or
 // that the Operator did, so a wrong note can be found and removed where it came from.
 function MemoryEditor({ name }) {
-  const [memory, setMemory] = useState(null);
-  const [text, setText] = useState("");
+  const url = `/api/agents/${encodeURIComponent(name)}/memory`;
+  const [memory, setMemory] = useState(() => cached(url));
+  const [text, setText] = useState(() => cached(url)?.content ?? "");
   const [error, setError] = useState(null);
-  const load = () =>
-    fetch(`/api/agents/${encodeURIComponent(name)}/memory`)
-      .then((r) => (r.ok ? r.json() : failure(r)))
-      .then((m) => (setMemory(m), setText(m.content)), (e) => setError(e.message));
+  const load = () => getJSON(url).then((m) => (setMemory(m), setText(m.content)), (e) => setError(e.message));
   useEffect(() => { load(); }, [name]);
   const size = bytes(text);
   const over = memory != null && size > memory.max_bytes;
@@ -275,14 +253,11 @@ function Step({ item }) {
 }
 
 function RunDetail({ id }) {
-  const [run, setRun] = useState(null);
+  const [run, setRun] = useState(() => cached(`/api/runs/${id}`));
   const [error, setError] = useState(null);
   const [live, setLive] = useState([]);
   const [cancelError, setCancelError] = useState(null);
-  const load = () =>
-    fetch(`/api/runs/${id}`)
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(r.status === 404 ? "no such Run" : `${r.status}`))))
-      .then(setRun, (e) => setError(e.message));
+  const load = () => getJSON(`/api/runs/${id}`).then(setRun, (e) => setError(e.status === 404 ? "no such Run" : e.message));
   useEffect(() => { load(); }, [id]);
   // While the Run is live its transcript comes over SSE: each event upserts one entry by index, so a reconnect
   // (the browser resumes with Last-Event-ID) cannot duplicate any. At the end the finished view replaces it.
@@ -340,12 +315,13 @@ const failure = (r) => r.text().then((t) => Promise.reject(new Error(`${r.status
 // Only chatable Agents are offered; starting a Conversation opens it. Below them, every Conversation the Operator has had, the most recently
 // used first (ticket 54): its title is the first message, and opening one shows its history.
 function ChatStart() {
-  const [agents, setAgents] = useState([]);
-  const [conversations, setConversations] = useState([]);
+  const chatable = (as) => as.filter((a) => a.chatable);
+  const [agents, setAgents] = useState(() => chatable(cached("/api/agents") ?? []));
+  const [conversations, setConversations] = useState(() => cached("/api/conversations") ?? []);
   const [error, setError] = useState(null);
   useEffect(() => {
-    fetch("/api/agents").then((r) => (r.ok ? r.json() : failure(r))).then((as) => setAgents(as.filter((a) => a.chatable)), (e) => setError(e.message));
-    fetch("/api/conversations").then((r) => (r.ok ? r.json() : failure(r))).then(setConversations, (e) => setError(e.message));
+    getJSON("/api/agents").then((as) => setAgents(chatable(as)), (e) => setError(e.message));
+    getJSON("/api/conversations").then(setConversations, (e) => setError(e.message));
   }, []);
   const start = (agent) =>
     fetch("/api/conversations", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ agent }) })
@@ -468,16 +444,15 @@ function ChatItem({ item, conversation }) {
 // `GET /api/conversations/{id}`, which parses the Conversation's session file; both render as the same items.
 function Conversation({ id }) {
   const [run, setRun] = useState(null);
-  const [history, setHistory] = useState([]);
+  const [history, setHistory] = useState(() => cached(`/api/conversations/${id}`)?.history ?? []);
   const [turns, setTurns] = useState({}); // Run id to its transcript
   const [error, setError] = useState(null);
   const [loadError, setLoadError] = useState(null);
   // After a reload the Run is not known either, but the Conversation names its live one, whose stream replays it from its start.
   // The history stops where that Run began (`GET /api/conversations/{id}` copies the session file out when the Run starts), so nothing shows twice.
   useEffect(() => {
-    fetch(`/api/conversations/${id}`)
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(r.status === 404 ? "no such Conversation" : `${r.status}`))))
-      .then((c) => (setHistory(c.history ?? []), setRun((r) => r ?? c.run), setLoadError(null)), (e) => setLoadError(e.message));
+    getJSON(`/api/conversations/${id}`)
+      .then((c) => (setHistory(c.history ?? []), setRun((r) => r ?? c.run), setLoadError(null)), (e) => setLoadError(e.status === 404 ? "no such Conversation" : e.message));
   }, [id]);
   useEffect(() => {
     if (run == null) return;
@@ -523,9 +498,9 @@ function SignedOut() {
 // Escalations (ticket 45): how many open items are assigned to the Operator, counted by the API as it. The items themselves are listed in
 // Gitea, so each figure links to its assigned-to-me view there.
 function Escalations() {
-  const [counts, setCounts] = useState(null);
+  const [counts, setCounts] = useState(() => cached("/api/escalations"));
   useEffect(() => {
-    fetch("/api/escalations").then((r) => (r.ok ? r.json() : Promise.reject(new Error(`${r.status}`)))).then(setCounts, () => {});
+    getJSON("/api/escalations").then(setCounts, () => {});
   }, []);
   return counts && (
     <HStack gap={3}>
@@ -535,15 +510,13 @@ function Escalations() {
   );
 }
 
-function App() {
-  const path = useRoute();
+// Today's views, drawn in the shell's answer area while their replacements are built (ticket command-line-ui/02). Dark, to sit on the field.
+function OldViews({ at }) {
   const [out, setOut] = useState(false);
-  const run = path.match(/^\/runs\/(\d+)\/?$/);
-  const agent = path.match(/^\/agents\/([^/]+)\/?$/);
-  const chat = path.match(/^\/chat\/(\d+)\/?$/);
+  const r = route(at.split("?")[0]);
   const signOut = () => fetch("/auth/logout", { method: "POST" }).then((r) => r.ok && setOut(true));
   return (
-    <Theme theme={neutralTheme}>
+    <Theme theme={neutralTheme} mode="dark">
       {out ? (
         <SignedOut />
       ) : (
@@ -552,11 +525,11 @@ function App() {
             <HStack gap={4}><Nav to="/">Runs</Nav><Nav to="/agents">Agents</Nav><Nav to="/chat">Chat</Nav><Escalations /></HStack>
             <Button label="Sign out" onClick={signOut} />
           </HStack>
-          {run ? <RunDetail id={run[1]} /> : chat ? <Conversation key={chat[1]} id={chat[1]} /> : /^\/chat\/?$/.test(path) ? <ChatStart /> : agent ? <AgentDetail name={decodeURIComponent(agent[1])} /> : /^\/agents\/?$/.test(path) ? <AgentList /> : <RunList />}
+          {r.view === "run" ? <RunDetail key={r.id} id={r.id} /> : r.view === "chat" ? <Conversation key={r.id} id={r.id} /> : r.view === "chats" ? <ChatStart /> : r.view === "agent" ? <AgentDetail key={r.id} name={r.id} /> : r.view === "agents" ? <AgentList /> : <RunList />}
         </>
       )}
     </Theme>
   );
 }
 
-createRoot(document.getElementById("root")).render(<App />);
+createRoot(document.getElementById("root")).render(<Shell>{(at) => <OldViews at={at} />}</Shell>);
