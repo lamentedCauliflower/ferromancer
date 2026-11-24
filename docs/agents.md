@@ -81,7 +81,7 @@ changes nothing, and Gitea's refusal is the edge of the Role, where the Agent Es
   review request cannot merge until that reviewer has answered, so reviewers requested in series all review.
 - A Ferro with no reviewer merges nothing, and one with no owner can create no repository. Declare an Agent of each Role the work needs.
 - `reportsTo` names another Agent for display, in the Config Mirror and the web interface. It grants nothing: it changes no Role and
-  no Agent's work.
+  no Agent's work. It must name a declared Agent and form no cycle, or the build fails.
 
 ## Prompts: three layers
 

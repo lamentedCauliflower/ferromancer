@@ -19,6 +19,11 @@ let
       # Gitea's rule, roughly: alphanumeric start, then letters, digits, `_`, `.` or `-`; no trailing dot.
       validName = n: builtins.match "[a-zA-Z0-9][a-zA-Z0-9_.-]{0,39}" n != null && !(lib.hasSuffix "." n);
       mine = "services.ferromancer.agents";
+      # The Agents from `n` up its chain of managers, each once, stopping at one with no manager (`reportsTo` is checked to resolve below).
+      chain = n: map (x: x.key) (builtins.genericClosure {
+        startSet = [ { key = n; } ];
+        operator = x: let m = cfg.agents.${x.key}.reportsTo; in lib.optional (m != null && cfg.agents ? ${m}) { key = m; };
+      });
     in
     map (p: {
       assertion = inSecrets p;
@@ -58,6 +63,11 @@ let
       {
         assertion = a.reportsTo == null || cfg.agents ? ${a.reportsTo};
         message = "${mine}.${n}.reportsTo: there is no Agent named `${toString a.reportsTo}`.";
+      }
+      {
+        # `n` is in a cycle when its manager's chain leads back to it; then its own chain is exactly the cycle.
+        assertion = !(a.reportsTo != null && cfg.agents ? ${a.reportsTo} && lib.elem n (chain a.reportsTo));
+        message = "${mine}.${n}.reportsTo: it closes a cycle: ${lib.concatStringsSep " -> " (chain n ++ [ n ])}. The Agents' managers must lead up to one with no `reportsTo`.";
       }
     ]) names;
   copySecrets = pkgs.writeShellApplication {

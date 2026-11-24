@@ -373,7 +373,7 @@ strings concatenated with “\\n”
 
 
 
-The name of the Agent this one reports to, for display in the Config Mirror and the web interface\. It grants nothing: it has no effect on permissions or on which Agent acts\. Null, the default, is no manager\.
+The name of the Agent this one reports to, for display in the Config Mirror and the web interface\. It grants nothing: it has no effect on permissions or on which Agent acts\. It must name a declared Agent and must not form a cycle (an Agent cannot report to itself, directly or through others): the evaluation fails otherwise, so the web interface’s tree always has a root\. Null, the default, is no manager\.
 
 
 

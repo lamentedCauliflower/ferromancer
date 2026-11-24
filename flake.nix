@@ -298,6 +298,13 @@ ${failures ./nix/dev-vm-example.nix}";
           assert expect "operator named like the org" { services.ferromancer.org = "OP"; } "operator.username: `op` is the org's name";
           assert expect "undeclared provider" (agents { dev = agent // { model = "openai/m"; }; }) "provider declared";
           assert expect "missing reportsTo" (agents { dev = agent // { reportsTo = "ghost"; }; }) "no Agent named `ghost`";
+          # A manager chain must end: no cycle, however short (the tree of the web interface needs a root).
+          assert expect "reportsTo cycle" (agents { a = agent // { reportsTo = "b"; }; b = agent // { reportsTo = "c"; }; c = agent // { reportsTo = "a"; }; d = agent // { reportsTo = "a"; }; })
+            "agents.a.reportsTo: it closes a cycle: a -> b -> c -> a.";
+          assert lib.assertMsg (!lib.hasInfix "agents.d." (failures (agents { a = agent // { reportsTo = "b"; }; b = agent // { reportsTo = "a"; }; d = agent // { reportsTo = "a"; }; })))
+            "an Agent that only leads into a cycle is not part of it";
+          assert expect "self-report" (agents { dev = agent // { reportsTo = "dev"; }; }) "agents.dev.reportsTo: it closes a cycle: dev -> dev.";
+          assert lib.assertMsg (failures (agents { boss = agent // { role = "owner"; }; lead = agent // { reportsTo = "boss"; }; dev = agent // { reportsTo = "lead"; }; rev = agent // { reportsTo = "lead"; }; solo = agent; }) == "") "a valid tree rejected";
           # An unknown Role is rejected by the option type.
           assert !(builtins.tryEval (hostWith (agents { x = agent // { role = "boss"; }; })).config.services.ferromancer.agents.x.role).success;
           pkgs.runCommand "agent-assertions" { } "touch $out";
