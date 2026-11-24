@@ -28,8 +28,8 @@ let
         || { echo "${src}: runtime dependencies are not supported in Pi extensions"; exit 1; }
       ln -s ${src} $out
     '';
-  # The default extension set (ticket 18): `todo`, `web-search` and `subagent` are pinned npm packages (chosen in the ticket's notes), `web-fetch` is
-  # Ferromancer's own, and MCP is Pi's built-in extension, so it needs no package, only `-builtin:mcp` to leave it out.
+  # The default extension set (ticket 18): `todo`, `web-search` and `subagent` are pinned npm packages (chosen in the ticket's notes; `subagent`
+  # only with `subagent.enable`), `web-fetch` is Ferromancer's own, and MCP is Pi's built-in extension, so it needs no package, only `-builtin:mcp` to leave it out.
   defaultPackages = lib.mapAttrs (_: extension) {
     todo.npm = { name = "@ravshansbox/pi-todo"; version = "2.0.4"; hash = "sha256-4aCEbJMCp8PZW6RVj4ihAsi137BCrBz4vgmMnl+knug="; };
     web-search.npm = { name = "@zeldrisho/pi-web-search"; version = "0.15.2"; hash = "sha256-0ptTfw05BtmjI+etu6pcyOAWOV6jgPSab7ZVS3xTqX8="; };
@@ -48,7 +48,7 @@ lib.mapAttrs (name: a:
     model = lib.concatStringsSep "/" (lib.tail (lib.splitString "/" a.model)); # ids may hold slashes
     p = providers.${provider} or { baseUrl = null; api = null; }; # an undeclared one is host.nix's assertion
     extensions = map extension a.extensions;
-    defaults = lib.attrValues (removeAttrs defaultPackages (a.defaultExtensions.exclude ++ lib.optional (!webSearch) "web-search"));
+    defaults = lib.attrValues (removeAttrs defaultPackages (a.defaultExtensions.exclude ++ lib.optional (!webSearch) "web-search" ++ lib.optional (!a.subagent.enable) "subagent"));
     mcp = !(builtins.elem "mcp" a.defaultExtensions.exclude);
     skills = [ ferroSkill ] ++ map skill (map (builtin: { inherit builtin; }) roleSkills.${a.role} ++ a.skills);
   in

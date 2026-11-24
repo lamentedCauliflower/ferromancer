@@ -123,8 +123,10 @@ Every Agent gets the default extensions (`defaultExtensions.exclude` leaves some
 | `todo` | The `todo` tool |
 | `web-search` | The `web_search` tool, only when `webSearch.apiKeyFile` is set; without that key no Agent has it |
 | `web-fetch` | The `web_fetch` tool |
-| `subagent` | The `subagent` tool |
 | `mcp` | Pi's MCP client, idle until `mcpServers` has an entry |
+
+The `subagent` tool, which starts child Pi processes on the Agent's model, is off unless `subagent.enable` is set: each child multiplies
+a Run's cost, and their spend counts toward the Agent's `dailyCostCap`.
 
 A Chat Run also has `ask_operator`, to put a question to the Operator, and `memory`, which keeps notes that the Agent's next
 Conversation starts with. No option removes them, and a Task Run has neither.
@@ -176,7 +178,7 @@ is installed at Run time.
       extensions = [
         { npm = { name = "pi-simplify"; version = "0.2.3"; hash = "sha256-mvDSWO1KaVWqm7eWYwu3kcppepcqgw2t4wffp2WkUZg="; }; }
       ];
-      defaultExtensions.exclude = [ "subagent" ]; # this Agent works alone
+      subagent.enable = true; # research fans out to child Pi processes; their spend counts toward the cap
 
       # A server that needs no key of its own: a Run holds only the provider key and the search key.
       mcpServers.docs = {

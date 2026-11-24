@@ -1,7 +1,7 @@
 // Real Pi (argv: pi, then the writable copies of four bundles) loads each bundle offline and is prompted once by a mock OpenAI-compatible
-// model, which records the tool names it is offered; get_commands lists the commands. The default bundle offers todo, subagent, web_fetch and
-// web_search and has the built-in MCP client (`/mcp`), the lean one (three defaults excluded) offers only web_search and subagent, the
-// keyless one (built with no Brave key configured) has no web_search, and a declared stdio MCP server's tool is offered.
+// model, which records the tool names it is offered; get_commands lists the commands. The default bundle, with sub-agents on, offers todo, subagent,
+// web_fetch and web_search and has the built-in MCP client (`/mcp`); the lean one (three defaults excluded, sub-agents off) offers only web_search, the
+// keyless one (built with no Brave key configured, sub-agents off) has no web_search or subagent, and a declared stdio MCP server's tool is offered.
 // Then the default bundle delegates to a sub-agent that delegates again, each answering through the same mock: the `subagent` tool_execution_end
 // carries every child's usage in its details (ticket 95, even when the call asks for `background`, which the patched package ignores), and the
 // record is written to argv's last path as the sample the backend's tests read (tests/fixtures/subagent-tool-execution-end.json).
@@ -54,10 +54,10 @@ server.listen(0, "127.0.0.1", async () => {
   assert.deepStrictEqual(r.tools, [...base, "subagent", "todo", "web_fetch", "web_search"].sort(), r);
   assert(builtin(r, "mcp") && names(r).includes("todos"), names(r)); // MCP is present with no servers, so it offers no tool of its own
   r = await run(lean);
-  assert.deepStrictEqual(r.tools, [...base, "subagent", "web_search"].sort(), r);
+  assert.deepStrictEqual(r.tools, [...base, "web_search"].sort(), r);
   assert(!builtin(r, "mcp") && !names(r).includes("todos"), names(r));
   r = await run(keyless);
-  assert.deepStrictEqual(r.tools, [...base, "subagent", "todo", "web_fetch"].sort(), r);
+  assert.deepStrictEqual(r.tools, [...base, "todo", "web_fetch"].sort(), r);
   r = await run(mcp);
   assert(r.tools.includes("mcp__echo__ping") && builtin(r, "mcp"), r);
   // Three assistant messages below the parent: the grandchild's one, the child's tool call and its answer, each 15 tokens and 0.01 USD.

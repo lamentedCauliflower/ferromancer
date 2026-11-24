@@ -307,11 +307,11 @@ ${failures ./nix/dev-vm-example.nix}";
           let
             custom = { apiKeyFile = "/run/secrets/local"; baseUrl = "http://x/v1"; api = "openai-completions"; };
             dev = agent // { role = "implementer"; thinking = "high"; prompt = "DEV-PROMPT"; tools.exclude = [ "bash" ]; };
-            rev = agent // { role = "reviewer"; model = "local/qwen/7b"; defaultExtensions.exclude = [ "mcp" "todo" ]; };
+            rev = agent // { role = "reviewer"; model = "local/qwen/7b"; defaultExtensions.exclude = [ "mcp" "todo" ]; subagent.enable = true; };
             boss = agent // { role = "owner"; prompt = "BOSS-PROMPT"; mcpServers.files = { command = "x"; args = [ "/workspace" ]; }; };
             plan = agent // { role = "planner"; };
             # Every Role with every exclusion option used up: the `ferro` skill still comes (ticket docs/04).
-            lean = lib.listToAttrs (map (role: lib.nameValuePair "lean-${role}" (agent // { inherit role; tools.exclude = [ "read" "bash" "edit" "write" ]; defaultExtensions.exclude = [ "mcp" "todo" "web-search" "web-fetch" "subagent" ]; })) [ "owner" "planner" "implementer" "reviewer" ]);
+            lean = lib.listToAttrs (map (role: lib.nameValuePair "lean-${role}" (agent // { inherit role; tools.exclude = [ "read" "bash" "edit" "write" ]; defaultExtensions.exclude = [ "mcp" "todo" "web-search" "web-fetch" ]; })) [ "owner" "planner" "implementer" "reviewer" ]);
             bundles = { devAgent ? dev, local ? custom }:
               let c = (hostWith { services.ferromancer = { agents = { inherit rev boss plan; dev = devAgent; } // lean; providers.local = local; }; }).config.services.ferromancer;
               in import ./nix/bundle.nix { inherit pkgs lib; inherit (c) agents providers; operator = c.operator.username; inherit (c) org; webSearch = true; };
@@ -329,10 +329,10 @@ ${failures ./nix/dev-vm-example.nix}";
               and .enableInstallTelemetry == false' ${b.rev}/settings.json
             jq -e '.providers == {anthropic: {apiKey: "$FERRO_API_KEY"}}' ${b.dev}/models.json
             jq -e '.providers.local == {apiKey: "$FERRO_API_KEY", baseUrl: "http://x/v1", api: "openai-completions", models: [{id: "qwen/7b", reasoning: false}]}' ${b.rev}/models.json
-            # The default extension set (ticket 18): every Agent has MCP (Pi's built-in, with no servers unless declared), todo, web search, web fetch
-            # and sub-agents; one that excludes some lacks exactly those.
+            # The default extension set (ticket 18): every Agent has MCP (Pi's built-in, with no servers unless declared), todo, web search and web
+            # fetch; one that excludes some lacks exactly those, and only one with `subagent.enable` has sub-agents.
             pkgs_of() { jq -r '.packages[]' $1/settings.json | while read -r p; do jq -r .name $p/package.json; done | sort | tr '\n' ' '; }
-            test "$(pkgs_of ${b.dev})" = "@ravshansbox/pi-subagent @ravshansbox/pi-todo @zeldrisho/pi-web-search ferro-web-fetch "
+            test "$(pkgs_of ${b.dev})" = "@ravshansbox/pi-todo @zeldrisho/pi-web-search ferro-web-fetch "
             test "$(pkgs_of ${b.boss})" = "$(pkgs_of ${b.dev})"
             jq -e 'has("extensions") | not' ${b.dev}/settings.json
             jq -e '.mcpServers == {}' ${b.dev}/mcp.json
@@ -386,8 +386,8 @@ ${failures ./nix/dev-vm-example.nix}";
         '';
         # A pinned GitHub, built-in and inline skill and a pinned npm and git extension all load in real Pi, offline.
         pi-packages = import ./nix/pi-packages-test.nix { inherit pkgs lib hostWith agent; };
-        # The default extension set in real Pi, offline, against a mock model (ticket 18): the default bundle offers todo, subagent, web_fetch and
-        # web_search with MCP present and idle, a bundle with some excluded lacks them, a Run without a Brave key has no web_search, and a declared
+        # The default extension set in real Pi, offline, against a mock model (ticket 18): the default bundle with `subagent.enable` offers todo, subagent,
+        # web_fetch and web_search with MCP present and idle, a bundle with some excluded (and sub-agents left off) lacks them, a Run without a Brave key has no web_search, and a declared
         # stdio MCP server's tool is offered. A sub-agent that delegates again reports every child's usage in its tool result (ticket 95); the check's
         # output holds that real result, the sample behind tests/fixtures/subagent-tool-execution-end.json.
         default-extensions =
@@ -395,7 +395,7 @@ ${failures ./nix/dev-vm-example.nix}";
             bundle = webSearch: n: a:
               let c = (hostWith { services.ferromancer.agents.${n} = agent // a; }).config.services.ferromancer;
               in (import ./nix/bundle.nix { inherit pkgs lib webSearch; inherit (c) agents providers; operator = c.operator.username; inherit (c) org; }).${n};
-            def = bundle true "def" { };
+            def = bundle true "def" { subagent.enable = true; };
             lean = bundle true "lean" { defaultExtensions.exclude = [ "mcp" "todo" "web-fetch" ]; };
             keyless = bundle false "keyless" { };
             mcp = bundle true "mcp" { mcpServers.echo = { command = "${pkgs.nodejs}/bin/node"; args = [ ./nix/tests/mcp-echo.js ]; exposure = "direct"; }; };

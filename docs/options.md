@@ -107,13 +107,13 @@ null or signed integer or floating point number
 
 Default extensions to leave out of this Agent\. Every Agent has the rest, in Task and Chat Runs; the default is to leave none out\.
 ` mcp ` is Pi’s built-in MCP client, ` todo ` the ` todo ` tool, ` web-search ` the Brave ` web_search ` tool (usable only when
-` services.ferromancer.webSearch.apiKeyFile ` is set), ` web-fetch ` the ` web_fetch ` tool and ` subagent ` the ` subagent ` tool\.
-More extensions go in ` extensions `\.
+` services.ferromancer.webSearch.apiKeyFile ` is set) and ` web-fetch ` the ` web_fetch ` tool\. The ` subagent ` tool is off unless
+` subagent.enable ` is set\. More extensions go in ` extensions `\.
 
 
 
 *Type:*
-list of (one of “mcp”, “todo”, “web-search”, “web-fetch”, “subagent”)
+list of (one of “mcp”, “todo”, “web-search”, “web-fetch”)
 
 
 
@@ -603,6 +603,27 @@ The whole SKILL\.md, frontmatter included\.
 
 *Type:*
 strings concatenated with “\\n”
+
+
+
+## services\.ferromancer\.agents\.\<name>\.subagent\.enable
+
+
+
+Whether this Agent’s Runs have the ` subagent ` tool, which starts child Pi processes on the Agent’s model to work in parallel or in their own context\. Their spend counts toward the Agent’s ` dailyCostCap `\. Off by default: each child multiplies a Run’s cost, so opt in only the Agents whose work earns it\.
+
+
+
+*Type:*
+boolean
+
+
+
+*Default:*
+
+```nix
+false
+```
 
 
 

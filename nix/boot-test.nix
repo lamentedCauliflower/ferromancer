@@ -160,7 +160,7 @@ let
           squat = { role = "implementer"; description = "has its name taken"; model = "anthropic/m"; reportsTo = "boss"; };
           ghoul = { role = "implementer"; description = "is made unhealthy"; model = "anthropic/m"; reportsTo = "boss"; };
           capped = { role = "implementer"; description = "has a tiny daily cost cap"; model = "anthropic/m"; reportsTo = "boss"; dailyCostCap = 0.0005; };
-          spender = { role = "implementer"; description = "has a small daily cost cap, spent by sub-agents"; model = "anthropic/m"; reportsTo = "boss"; dailyCostCap = 0.005; };
+          spender = { role = "implementer"; description = "has a small daily cost cap, spent by sub-agents"; model = "anthropic/m"; reportsTo = "boss"; dailyCostCap = 0.005; subagent.enable = true; };
           timer = { role = "implementer"; description = "has a short Run timeout"; model = "anthropic/m"; reportsTo = "boss"; runTimeout = timeout; };
           nokey = { role = "implementer"; description = "its provider's key file is missing"; model = "gone/m"; reportsTo = "boss"; };
           badmodel = { role = "implementer"; description = "its model is not the provider's"; model = "anthropic/nope"; reportsTo = "boss"; };

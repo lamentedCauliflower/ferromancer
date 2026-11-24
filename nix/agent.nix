@@ -72,14 +72,14 @@ lib.types.submodule {
       description = "Pi packages loaded into every Run of this Agent, in addition to the default extensions. Each entry is exactly one of `npm` or `git`. They are fetched at build time with the given hash and loaded as they are, never installed, so the build refuses a package that declares runtime `dependencies`. Empty by default.";
     };
     defaultExtensions.exclude = lib.mkOption {
-      type = lib.types.listOf (lib.types.enum [ "mcp" "todo" "web-search" "web-fetch" "subagent" ]);
+      type = lib.types.listOf (lib.types.enum [ "mcp" "todo" "web-search" "web-fetch" ]);
       default = [ ];
       example = [ "web-search" ];
       description = ''
         Default extensions to leave out of this Agent. Every Agent has the rest, in Task and Chat Runs; the default is to leave none out.
         `mcp` is Pi's built-in MCP client, `todo` the `todo` tool, `web-search` the Brave `web_search` tool (usable only when
-        `services.ferromancer.webSearch.apiKeyFile` is set), `web-fetch` the `web_fetch` tool and `subagent` the `subagent` tool.
-        More extensions go in `extensions`.
+        `services.ferromancer.webSearch.apiKeyFile` is set) and `web-fetch` the `web_fetch` tool. The `subagent` tool is off unless
+        `subagent.enable` is set. More extensions go in `extensions`.
       '';
     };
     mcpServers = lib.mkOption {
@@ -113,6 +113,11 @@ lib.types.submodule {
       type = lib.types.bool;
       default = false;
       description = "Whether the Operator can chat with this Agent: only chatable Agents accept Conversations. Off by default, so an Agent works only from its Gitea work until you opt it in.";
+    };
+    subagent.enable = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Whether this Agent's Runs have the `subagent` tool, which starts child Pi processes on the Agent's model to work in parallel or in their own context. Their spend counts toward the Agent's `dailyCostCap`. Off by default: each child multiplies a Run's cost, so opt in only the Agents whose work earns it.";
     };
     reportsTo = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
