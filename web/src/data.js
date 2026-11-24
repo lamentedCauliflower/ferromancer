@@ -49,8 +49,20 @@ export const close = (plain) => (e) => {
   else click(plain)(e);
 };
 
-// Every API call goes through here: a session that has lapsed answers 401, and the page goes to the Gitea login whichever call found out.
-export const api = (url, init) => fetch(url, init).then((r) => (r.status === 401 && location.assign("/auth/login"), r));
+// Every API call goes through here: a session that has lapsed answers 401, and the page goes to the Gitea login whichever call found out. Once the page is on its
+// way out (by a 401 or by `logout`) no later 401 starts another navigation: it would replace the first, and `logout`'s Gitea sign-out with it.
+let leaving = false;
+export const api = (url, init) => fetch(url, init).then((r) => (r.status === 401 && !leaving && ((leaving = true), location.assign("/auth/login")), r));
+
+// `logout`: the Ferro's session ends with a POST, then the page goes to Gitea's sign-out, which has a session of its own that would sign the Operator straight back in.
+// The page is leaving from the POST on, so a poll that finds the session gone meanwhile cannot send it to the login; the POST failing frees it again.
+export async function logout() {
+  leaving = true;
+  const out = await post("/auth/logout");
+  if (out.ok) location.assign("/gitea/user/logout");
+  else leaving = false;
+  return out;
+}
 
 export const failure = (r) => r.text().then((t) => Promise.reject(new Error(`${r.status} ${t}`)));
 // A POST (with a JSON body when given) that answers with the response, or a failed one standing for a network error.

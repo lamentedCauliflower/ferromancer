@@ -33,7 +33,7 @@ pub struct Run {
     id: i64,
     agent: String,
     state: String,
-    /// What started it (`issue`); null for Runs started by hand.
+    /// What started it (`issue`, `chat`); null for Runs started by hand.
     trigger: Option<String>,
     repo: Option<String>,
     issue: Option<i64>,

@@ -93,7 +93,7 @@ struct Detail {
     conversation: Conversation,
     /// The Conversation's live Chat Run, if it has one: the page opens its stream, which replays it from its start.
     run: Option<i64>,
-    /// Its Pi session file as the Run transcript's items, oldest first, which the chat page renders like a live chat; empty while it has no messages.
+    /// Its Pi session file as the Run transcript's items, oldest first, which the Conversation pane renders like a live chat; empty while it has no messages.
     /// While a Chat Run is live it is the history as it was when that Run started (ticket 108), so it never repeats what the Run's stream replays.
     history: Vec<Item>,
 }

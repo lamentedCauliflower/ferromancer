@@ -197,7 +197,7 @@ in
     runRetentionDays = lib.mkOption {
       type = lib.types.ints.positive;
       default = 30;
-      description = "Days a finished Run's session file (its transcript) is kept, counted from the end of the Run. After that it is deleted and the Run page says the transcript has expired; the Run's record (metadata, tokens, cost) is kept forever. Conversations' session files are not covered: they are what a chat resumes from. The default of 30 keeps a month of transcripts for review while they take space on the state volume.";
+      description = "Days a finished Run's session file (its transcript) is kept, counted from the end of the Run. After that it is deleted and the Task Run's pane says the transcript has expired; the Run's record (metadata, tokens, cost) is kept forever. Conversations' session files are not covered: they are what a chat resumes from. The default of 30 keeps a month of transcripts for review while they take space on the state volume.";
     };
     port = lib.mkOption {
       type = lib.types.port;

@@ -218,7 +218,7 @@ in
     '';
     extra.systemd.services.ferromancer.environment.FERRO_SWEEP_SECS = lib.mkForce "600";
   };
-  # Web auth, sessions and the Operator's UI APIs: the Run list and detail, live SSE, the cost cap and the Agent page.
+  # Web auth, sessions and the Operator's UI APIs: the Run list and detail, live SSE, the cost cap and the Agent note.
   web = mk "web" { };
   # Conversations, streaming and the idle timeout.
   chat = mk "chat" { };

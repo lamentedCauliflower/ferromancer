@@ -60,7 +60,7 @@ export function AgentNote({ name, focus }) {
       {a.paused && <p className="bad">paused until {utc(a.paused_until)}: today's cap is spent. <button onClick={() => ask(unpauseConfirm(name))}>unpause</button></p>}
       {!a.healthy && <p className="bad">broken: {a.reason}</p>}
       <h2>Task Runs</h2>
-      {a.runs.filter((r) => r.conversation == null).map((r) => (
+      {a.runs.map((r) => (
         <a key={r.id} href={`/runs/${r.id}`} onClick={click(`/runs/${r.id}`)} className="run">
           <span className="id">#{r.id}</span>
           <span className="item">{r.repo ? `${r.repo}#${r.issue}` : "-"}</span>

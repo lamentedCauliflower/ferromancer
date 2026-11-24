@@ -139,7 +139,7 @@ exec "$@""#;
 /// The start of the current UTC day, as a timestamp without a zone.
 const DAY_START: &str = "date_trunc('day', now() at time zone 'utc')";
 
-/// USD the Agent's Runs have cost today (UTC), as a subquery with the Agent as `$1`: what the Agent page shows.
+/// USD the Agent's Runs have cost today (UTC), as a subquery with the Agent as `$1`: what the Agent's note shows.
 pub(crate) const SPENT_TODAY: &str = "(select coalesce(sum(cost), 0) from runs where agent = $1 and started_at >= date_trunc('day', now() at time zone 'utc') at time zone 'utc')";
 
 pub(crate) async fn spent_today(db: &sqlx::PgPool, agent: &str) -> sqlx::Result<f64> {

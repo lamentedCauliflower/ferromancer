@@ -50,6 +50,7 @@ let broken = false; // the lists answer 500 while it is set; Run 14 and Conversa
 let slowStart = 0, cost8 = null; // ms a POST /api/conversations waits to answer; Run 8's cost, which the Run's poll has to show
 let lapsed = null; // the method whose API calls answer 401, as a session that has expired does
 const left = []; // every request for the Gitea login, the Ferro's logout and Gitea's sign-out, in order (ticket command-line-ui/10)
+let holdAgents = false, leaveDelay = 0; const heldAgents = []; // /api/agents left open while holdAgents is set; ms Gitea's sign-out takes to answer, as through the proxy (ticket command-line-ui/11a)
 const evil = []; // every request for the image an Agent's Markdown names
 // The Task Run pane (ticket command-line-ui/05). Runs 8 and 13 are live until cancelled (by `run cancel` and by the pane's control), 9 is finished with a
 // transcript, 10 has an expired one, 20 is a Chat Run of Conversation 1. `paneRuns` puts Run 8 in the latest Runs, so dev's light is lit until it is cancelled.
@@ -68,7 +69,7 @@ const convs = {
 };
 const chatRuns = { 7: { conv: 1, items, saved: [items[0]] } }, chatStreams = {};
 const chatEmit = (run, index, item) => (chatStreams[run] ?? []).filter((r) => !r.destroyed).forEach((r) => r.write(`event: item\nid: ${index + 1}\ndata: ${JSON.stringify({ index, item })}\n\n`));
-const markdown = () => `**bold** text\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n<img src=x onerror="window.pwned=1">\n\n<script>window.pwned=2</script>\n\n[x](javascript:window.pwned=3)\n\n![the pic](http://127.0.0.1:${server.address().port}/evil?q=SECRET)`;
+const markdown = () => `**bold** text\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n- a\n\n1. b\n\n---\n\n<img src=x onerror="window.pwned=1">\n\n<script>window.pwned=2</script>\n\n[x](javascript:window.pwned=3)\n\n![the pic](http://127.0.0.1:${server.address().port}/evil?q=SECRET)`;
 const replyTo = (t) => (t.includes("markdown") ? [say("assistant", markdown())] : t.includes("slow") ? [say("assistant", "On it."), tool("s1", "sleep 9", null)] : [say("assistant", "Hello back.")]);
 const created = [], messages = []; // the Agents Conversations were started with, and every message sent
 let streamDelay = 0; // ms a Chat Run's stream waits to replay
@@ -82,7 +83,7 @@ const agent = (name, p, last) => ({ name, role: "implementer", description: "d",
 const expired = { ...detail(10, "succeeded"), exit_reason: "completed", transcript: null, transcript_expired: true, retention_days: 45 };
 const liveRun = (id) => ({ ...detail(id, runState[id]), cost: id === 8 ? cost8 : null, exit_reason: runState[id] === "cancelled" ? "cancelled by the Operator" : null, transcript: [say("user", "the saved prompt")] });
 const run9 = () => ({ ...detail(9, "succeeded"), exit_reason: "completed", cost: 0.0123, conversation: run9Chat ? 1 : null, transcript: [say("user", "fix the bug in x"), say("assistant", "**Fixed** it.\nSecond line\n\n<img src=x onerror=\"window.pwned=4\">"), tool("t1", "ls", "a\nb"), tool("t2", "make", lines8), tool("t3", "false", "boom", true), tool("t4", "sleep 9", null)] });
-const chatRun = { ...detail(20, "running"), trigger: null, repo: null, issue: null, item_url: null, conversation: 1 };
+const chatRun = { ...detail(20, "running"), trigger: "chat", repo: null, issue: null, item_url: null, conversation: 1 };
 // The command line (ticket command-line-ui/02): the Agents as the tree draws them (boss over nap, sick, dev and pa; ok under "you"), the latest Runs
 // (boss has a live one until `liveBoss` is cleared), and a slow Agent page (`slowOk` ms) for the old-view-held check.
 let liveBoss = true, slowOk = 0, slowList = false, bigTree = false;
@@ -124,7 +125,7 @@ const server = http.createServer((req, res) => {
     const [, , , , , qid] = req.url.split("/");
     if (req.url.endsWith("/events")) eventRequests.push(req.url);
     if (lapsed === req.method && req.url.startsWith("/api/")) return res.writeHead(401).end();
-    if (["/auth/login", "/auth/logout", "/gitea/user/logout"].includes(req.url)) return left.push(`${req.method} ${req.url}`), res.writeHead(req.method === "POST" ? 204 : 200, { "content-type": "text/html" }).end("<title>elsewhere</title>");
+    if (["/auth/login", "/auth/logout", "/gitea/user/logout"].includes(req.url)) return left.push(`${req.method} ${req.url}`), setTimeout(() => res.writeHead(req.method === "POST" ? 204 : 200, { "content-type": "text/html" }).end("<title>elsewhere</title>"), req.url === "/gitea/user/logout" ? leaveDelay : 0);
     if (req.url.startsWith("/evil")) return evil.push(req.url), res.writeHead(404).end();
     if (req.url === "/api/runs/14" || req.url === "/api/conversations/5" || (broken && (req.url === "/api/conversations" || req.url === "/api/questions" || (req.url.startsWith("/api/runs?") && req.url.includes("task=true"))))) return res.writeHead(500).end("boom");
     if (req.url === "/api/runs?limit=60") listPolls.push(Date.now());
@@ -152,13 +153,13 @@ const server = http.createServer((req, res) => {
     }
     if (chat && chatRuns[chat[1]]) {
       const [id, r] = [+chat[1], chatRuns[chat[1]]];
-      if (!chat[2]) return res.end(JSON.stringify({ ...detail(id, "running"), trigger: null, repo: null, issue: null, item_url: null, conversation: r.conv, tokens: 1500, cost: 0.0123, transcript: r.saved ?? r.items }));
+      if (!chat[2]) return res.end(JSON.stringify({ ...detail(id, "running"), trigger: "chat", repo: null, issue: null, item_url: null, conversation: r.conv, tokens: 1500, cost: 0.0123, transcript: r.saved ?? r.items }));
       res.writeHead(200, { "content-type": "text/event-stream" });
       (chatStreams[id] ??= []).push(res);
       return setTimeout(() => r.items.forEach((item, index) => chatEmit(id, index, item)), streamDelay); // left open, like a live Run
     }
     if (req.url === "/api/agents" && slowList) return setTimeout(() => res.end(JSON.stringify(agentList())), 1500);
-    if (req.url === "/api/agents") return res.end(JSON.stringify(agentList()));
+    if (req.url === "/api/agents") return holdAgents ? heldAgents.push(res) : res.end(JSON.stringify(agentList()));
     if (req.url === "/api/agents/nobody") return res.writeHead(404).end("no such Agent");
     if (req.url.startsWith("/api/runs?") && req.url.includes("task=true")) return res.end(JSON.stringify(taskPage(req.url)));
     if (req.url === "/api/runs" || req.url.startsWith("/api/runs?")) return res.end(JSON.stringify(runList()));
@@ -463,6 +464,9 @@ server.listen(0, "127.0.0.1", async () => {
   await until(`location.pathname === "/chat/44" && !!document.querySelector(".pi-asst table")`, "the Markdown reply");
   assert.deepStrictEqual(await ev(`[...document.querySelectorAll(".pi-asst table tr")].map((r) => [...r.children].map((c) => c.tagName + c.innerText).join(" "))`), ["THa THb", "TD1 TD2"]);
   assert.strictEqual(await ev(`document.querySelector(".pi-asst strong").innerText`), "bold");
+  // The Agent's lists keep their bullets and numbers (the app's own lists have none), and a rule is drawn (ticket 11a).
+  assert.deepStrictEqual(await ev(`[...document.querySelectorAll(".pi-asst li")].map((li) => getComputedStyle(li).listStyleType)`), ["disc", "decimal"]);
+  assert.strictEqual(await ev(`getComputedStyle(document.querySelector(".pi-asst hr")).borderTopWidth`), "1px");
   assert.deepStrictEqual(await ev(`["img", "script", 'a[href^="javascript"]', "[onerror]"].map((s) => document.querySelectorAll(".pi " + s).length)`), [0, 0, 0, 0]);
   // Markdown cannot make the browser fetch a URL: an image is its alt text as a link the Operator may open, and nothing asks the host unprompted.
   assert.strictEqual(await ev(`[...document.querySelectorAll(".pi-asst a")].find((a) => a.innerText === "the pic")?.getAttribute("href")`), `http://127.0.0.1:${server.address().port}/evil?q=SECRET`);
@@ -522,6 +526,11 @@ server.listen(0, "127.0.0.1", async () => {
   await enter();
   await outputHas("declined");
   assert.deepStrictEqual(unpauses, [], "declined: nothing posted");
+  // Tab onto the control shows where the keyboard is (ticket 11a): `all: unset` took the browser's ring away.
+  await ev(`document.querySelector(".note a.run").focus()`); // the first link after it: Shift+Tab
+  await key("Tab", { code: "Tab", windowsVirtualKeyCode: 9, modifiers: 8 });
+  assert.strictEqual(await ev(`document.activeElement === ${control}`), true, "Tab reaches the unpause control");
+  assert.notStrictEqual(await ev(`getComputedStyle(${control}).outlineStyle`), "none", "the focused control has an outline");
   await ev(`${control}.click()`);
   await outputHas(sure);
   assert.strictEqual(await ev(`document.activeElement === document.querySelector(${JSON.stringify(LINE)})`), true, "the line is focused for the answer");
@@ -878,7 +887,7 @@ server.listen(0, "127.0.0.1", async () => {
   const escLinks = () => ev(`[...document.querySelectorAll('[aria-label="Agents"] .need a')].map((a) => [a.innerText, a.getAttribute("href")])`);
   const [issues, pulls] = ["/gitea/issues?type=assigned&state=open", "/gitea/pulls?type=assigned&state=open"];
   liveBoss = true; paused = true; calm = false; asks = []; esc = { issues: 2, pulls: 1 };
-  extraRuns = [{ ...row(21, "dev", "running", null), conversation: 1 }];
+  extraRuns = [{ ...row(21, "dev", "running", "chat"), conversation: 1 }];
   await open("/");
   await until(`!!document.querySelector(".home p")`, "the home note");
   assert(!(await homeLines()).includes("dev asks you: Deploy now?"));
@@ -912,7 +921,7 @@ server.listen(0, "127.0.0.1", async () => {
   assert.deepStrictEqual(Object.fromEntries(await Promise.all(["boss", "dev", "pa", "nap", "sick", "ok"].map(async (n) => [n, (await cells(n)).at(-1)]))), { boss: "asks you", dev: "asks you", pa: "paused", nap: "paused", sick: "broken", ok: "idle" });
   // Nothing needs the Operator: the note says so, and the field has no label and no count.
   calm = true; liveBoss = false; asks = []; esc = { issues: 0, pulls: 0 };
-  extraRuns = [row(61, "dev", "succeeded", "issue"), row(62, "boss", "timed_out", "review"), { ...row(63, "dev", "succeeded", null), conversation: 1 }, row(64, "boss", "cancelled", "issue"),
+  extraRuns = [row(61, "dev", "succeeded", "issue"), row(62, "boss", "timed_out", "review"), { ...row(63, "dev", "succeeded", "chat"), conversation: 1 }, row(64, "boss", "cancelled", "issue"),
     row(65, "dev", "interrupted", "rework"), row(66, "boss", "failed", "issue"), row(67, "dev", "succeeded", "issue")];
   await submit("home");
   await homeIs(["No Task Run is going, and nobody is talking with you.", "Nothing needs you."]);
@@ -1381,6 +1390,22 @@ server.listen(0, "127.0.0.1", async () => {
   await submit("logout");
   await until(`location.pathname === "/gitea/user/logout"`, "Gitea's sign-out");
   assert.deepStrictEqual(left, ["POST /auth/logout", "GET /gitea/user/logout"], "the Ferro's logout, then Gitea's");
+  // A poll that is out when `logout` ends the session finds it gone and answers 401 while the page is on its way to Gitea's sign-out (which takes a moment to answer):
+  // that 401 must not send the page to the login, which would replace the sign-out and, Gitea's session being live, sign the Operator straight back in (ticket 11a).
+  await open("/");
+  holdAgents = true;
+  for (let i = 0; !heldAgents.length && i < 100; i++) await sleep(100);
+  assert(heldAgents.length, "a poll of /api/agents is out");
+  left.length = 0;
+  leaveDelay = 1500;
+  await submit("logout");
+  for (let i = 0; !left.includes("POST /auth/logout") && i < 100; i++) await sleep(50);
+  await sleep(100);
+  heldAgents.splice(0).forEach((r) => r.writeHead(401).end());
+  holdAgents = false;
+  await until(`location.pathname === "/gitea/user/logout"`, "Gitea's sign-out, after a poll's 401");
+  assert.deepStrictEqual(left, ["POST /auth/logout", "GET /gitea/user/logout"], "no request for the login after the logout");
+  leaveDelay = 0;
   await open("/");
   await submit("help");
   await outputHas("logout");

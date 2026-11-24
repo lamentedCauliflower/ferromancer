@@ -407,7 +407,7 @@ ferro.succeed(boss("/repos/ferro/cx/issues/1", '{"state":"closed"}', "PATCH") + 
 ferro.succeed("rm /run/hold")
 
 # The Escalation count (ticket 45): the open issues and pull requests assigned to the Operator, counted by Gitea's own search as the Operator
-# (one request per type, not one per repo), for the UI's header. Nothing is assigned to them yet, so the count starts empty.
+# (one request per type, not one per repo), for the "you" light. Nothing is assigned to them yet, so the count starts empty.
 escalations = lambda: json.loads(ferro.succeed(f"curl -sf -b /tmp/op2 {ui}/api/escalations"))
 assert code("/tmp/anon", ui + "/api/escalations").startswith("401")
 before = escalations()
