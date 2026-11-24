@@ -19,6 +19,10 @@ pub struct Filters {
     state: Option<String>,
     repo: Option<String>,
     trigger: Option<String>,
+    /// The issue or pull request number, with `repo` the item (`repo#N`).
+    issue: Option<i64>,
+    /// `true`: Task Runs only, without the Chat Runs (those that serve a Conversation).
+    task: Option<bool>,
     /// Keyset cursor: only Runs with a smaller id, i.e. the previous page's `next`.
     before: Option<i64>,
     pub(crate) limit: Option<i64>,
@@ -59,6 +63,12 @@ fn list_query(f: &Filters, limit: i64) -> QueryBuilder<'_, Postgres> {
         if let Some(v) = value {
             q.push(format!(" and {column} = ")).push_bind(v);
         }
+    }
+    if let Some(issue) = f.issue {
+        q.push(" and issue = ").push_bind(issue);
+    }
+    if f.task == Some(true) {
+        q.push(" and conversation is null");
     }
     if let Some(before) = f.before {
         q.push(" and id < ").push_bind(before);
@@ -347,6 +357,33 @@ mod tests {
         let runs: Vec<Run> = list_query(&f, 10).build_query_as().fetch_all(&db).await.unwrap();
         assert_eq!(runs.len(), 11);
         assert!(runs.iter().all(|r| r.agent == "rare") && runs.windows(2).all(|w| w[0].id > w[1].id));
+    }
+
+    /// `issue` (with `repo`: `--item repo#N`) narrows the list like the other filters and pages with `before`; `task` leaves out Chat Runs.
+    #[tokio::test]
+    async fn issue_filters_with_repo_before_and_the_other_filters() {
+        let (db, _pg) = crate::testdb::migrated().await;
+        let conversation: i64 = sqlx::query_scalar("insert into conversations (agent) values ('a') returning id").fetch_one(&db).await.unwrap();
+        // (agent, state, repo, issue, conversation), in id order.
+        let rows = [("a", "failed", "o/x", 5, None), ("b", "succeeded", "o/x", 5, None), ("a", "succeeded", "o/x", 6, None), ("a", "succeeded", "o/y", 5, None),
+            ("a", "failed", "o/x", 5, None), ("a", "succeeded", "o/x", 5, None), ("a", "succeeded", "o/x", 5, Some(conversation))];
+        let mut ids = Vec::new();
+        for (agent, state, repo, issue, chat) in rows {
+            ids.push(sqlx::query_scalar::<_, i64>("insert into runs (agent, workspace_user, state, repo, issue, trigger, conversation) values ($1, 'pool1', $2, $3, $4, 'issue', $5) returning id")
+                .bind(agent).bind(state).bind(repo).bind(issue).bind(chat).fetch_one(&db).await.unwrap());
+        }
+        let got = |f: Filters| { let db = db.clone(); async move { let p = list(State(db), Query(f)).await.unwrap().0; (p.runs.iter().map(|r| r.id).collect::<Vec<_>>(), p.next) } };
+        let item = || Filters { repo: Some("o/x".into()), issue: Some(5), ..Default::default() };
+        // Newest first, the other repo's #5 and the other issue left out.
+        assert_eq!(got(item()).await, (vec![ids[6], ids[5], ids[4], ids[1], ids[0]], None));
+        // Paged with the cursor, beyond the first page.
+        assert_eq!(got(Filters { limit: Some(2), ..item() }).await, (vec![ids[6], ids[5]], Some(ids[5])));
+        assert_eq!(got(Filters { limit: Some(2), before: Some(ids[5]), ..item() }).await, (vec![ids[4], ids[1]], Some(ids[1])));
+        assert_eq!(got(Filters { before: Some(ids[1]), ..item() }).await, (vec![ids[0]], None));
+        // Together with the existing filters, and `task` without the Chat Run.
+        assert_eq!(got(Filters { agent: Some("a".into()), state: Some("failed".into()), ..item() }).await.0, vec![ids[4], ids[0]]);
+        assert_eq!(got(Filters { task: Some(true), ..item() }).await.0, vec![ids[5], ids[4], ids[1], ids[0]]);
+        assert_eq!(got(Filters { issue: Some(6), ..Default::default() }).await.0, vec![ids[2]]);
     }
 
     /// Only Runs that ended more than the period ago lose their file (a minute either side of the boundary), a live Run's stays however old it is, and every row stays.

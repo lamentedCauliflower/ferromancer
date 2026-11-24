@@ -14,6 +14,8 @@
 // navigation commands, the unknown-command and did-you-mean lines, a command's own failure, `help`, an empty Enter doing nothing; the tree of
 // lights (layout, state from polling, the viewed Agent marked, a click opens it); the old view held until the new one's data is in; the narrow
 // single column; the palette.
+// The Task Run lists (ticket command-line-ui/04): `runs` and each flag, in any order, the error lines, the heading in words, the 60-a-page paging, an item older
+// than the latest 60, no Chat Run, the URL holding the filters (a reload reopens the list, and a command from a filtered list unfilters it).
 const http = require("http"), fs = require("fs"), os = require("os"), path = require("path"), assert = require("assert"), { spawn } = require("child_process");
 const [chromium, dist] = process.argv.slice(2);
 const q = (id, kind, title, options = [], answer = null) => ({ type: "question", id, kind, title, options, answer });
@@ -54,6 +56,21 @@ const agentList = () => bigTree ? bigList() : [
 ];
 const row = (id, agent, state, trigger) => ({ id, agent, state, trigger, repo: "ferro/r", issue: id, started_at: "2026-01-01T00:00:00Z", ended_at: ["running", "starting"].includes(state) ? null : "2026-01-01T00:01:00Z" });
 const runList = () => ({ runs: [row(11, "boss", liveBoss ? "running" : "succeeded", "issue"), row(12, "dev", "failed", "issue")], next: null });
+// The Task Runs of the lists (ticket command-line-ui/04): 130 of them, and a Chat Run (200) that `task=true` leaves out. Ferro/r#14 is the item whose Runs lie
+// beyond the latest 60 (125, 70 and 3), and every request of a list is recorded.
+const taskRun = (id) => {
+  const item = [3, 70, 125].includes(id) ? ["ferro/r", 14] : [id % 5 ? "ferro/r" : "ferro/s", 1 + id % 7];
+  return { id, agent: id % 2 ? "boss" : "dev", state: ["failed", "succeeded", "cancelled"][id % 3], trigger: ["issue", "review", "rework", "issue"][id % 4], repo: item[0], issue: item[1], conversation: null, started_at: "2026-01-01T00:00:00Z", ended_at: "2026-01-01T00:01:00Z" };
+};
+const everyRun = [{ ...taskRun(200), trigger: "chat", conversation: 1 }, ...Array.from({ length: 130 }, (_, i) => taskRun(130 - i))];
+const listRequests = [];
+const taskPage = (url) => {
+  const p = new URL(url, "http://x").searchParams;
+  listRequests.push(url);
+  const hit = everyRun.filter((r) => (!p.get("task") || !r.conversation) && ["agent", "state", "repo", "trigger"].every((k) => !p.get(k) || r[k] === p.get(k)) && (!p.get("issue") || r.issue === +p.get("issue")) && (!p.get("before") || r.id < +p.get("before")));
+  const runs = hit.slice(0, +p.get("limit"));
+  return { runs, next: hit.length > runs.length ? runs.at(-1).id : null };
+};
 const server = http.createServer((req, res) => {
   let body = "";
   req.on("data", d => (body += d));
@@ -64,6 +81,7 @@ const server = http.createServer((req, res) => {
     if (req.url === "/api/agents" && slowList) return setTimeout(() => res.end(JSON.stringify(agentList())), 1500);
     if (req.url === "/api/agents") return res.end(JSON.stringify(agentList()));
     if (req.url === "/api/agents/nobody") return res.writeHead(404).end("no such Agent");
+    if (req.url.startsWith("/api/runs?") && req.url.includes("task=true")) return res.end(JSON.stringify(taskPage(req.url)));
     if (req.url === "/api/runs" || req.url.startsWith("/api/runs?")) return res.end(JSON.stringify(runList()));
     if (req.url === "/api/runs/9999") return res.writeHead(404).end("no such Run");
     if (req.url === "/api/runs/99999999999999999999999") return res.writeHead(400).end("invalid id"); // the API's Path<i64> refuses it
@@ -435,6 +453,96 @@ server.listen(0, "127.0.0.1", async () => {
   await outputHas("example: agent tomas");
   await submit("help nope");
   await outputHas("help: no such command: nope");
+
+  // The Task Run lists (ticket command-line-ui/04). A list's rows, its heading and its older line, read from the tr.
+  const rows = () => ev(`[...document.querySelectorAll(".runs a.run")].map((a) => { const c = (k) => a.querySelector("." + k).innerText; return { href: a.getAttribute("href"), id: +c("id").replace("#", ""), agent: c("agent"), item: c("item"), state: c("state"), duration: c("duration") }; })`);
+  const heading = () => ev(`document.querySelector(".runs h1")?.innerText`);
+  const older = () => ev(`(a => a && [a.innerText, a.getAttribute("href")])(document.querySelector(".runs a.older"))`);
+  const search = () => ev("location.search");
+  // Types `command`, waits for the list it should open (its URL's query and its heading) and its rows.
+  const list = async (command, query, title) => {
+    await submit(command);
+    await until(`location.pathname === "/" && location.search === ${JSON.stringify(query)} && document.querySelector(".runs h1")?.innerText === ${JSON.stringify(title)} && !!document.querySelector(".runs a.run, .runs p")`, `${command} to ${query} titled ${title}`);
+    return rows();
+  };
+  const ids = (rs) => rs.map((r) => r.id);
+  await open("/chat/1");
+  let tr = await list("runs", "", "Task Runs");
+  // 60 a tr, newest first, no Chat Run; each row has its id, Agent, item, state and duration, and links to the Run.
+  assert.strictEqual(tr.length, 60);
+  assert.deepStrictEqual([tr[0].id, tr[59].id], [130, 71]);
+  assert(!ids(tr).includes(200), "a Chat Run is not a Task Run");
+  assert.deepStrictEqual(tr[0], { href: "/runs/130", id: 130, agent: "dev", item: "ferro/s#5", state: "succeeded", duration: "1m 0s" });
+  assert(listRequests.every((u) => !u.includes("task=true") || u.includes("limit=60")), `60 a tr: ${listRequests}`);
+  // The older line names the same command with the cursor, and clicking it shows the next tr, then the last, which has no older line.
+  assert.deepStrictEqual(await older(), ["… older: runs --before 71", "/?before=71"]);
+  await ev(`document.querySelector(".runs a.older").click()`);
+  await until(`location.search === "?before=71" && document.querySelector(".runs h1")?.innerText === "Task Runs older than #71" && document.querySelector(".runs a.run")?.innerText.includes("#70")`, "the next tr");
+  tr = await rows();
+  assert.deepStrictEqual([tr.length, tr[0].id, tr[59].id], [60, 70, 11]);
+  assert.deepStrictEqual(await older(), ["… older: runs --before 11", "/?before=11"]);
+  tr = await list("runs --before 11", "?before=11", "Task Runs older than #11");
+  assert.deepStrictEqual(ids(tr), [10, 9, 8, 7, 6, 5, 4, 3, 2, 1]);
+  assert.strictEqual(await older(), null, "no older line on the last tr");
+  // Each flag, and its words in the heading.
+  tr = await list("runs --agent dev", "?agent=dev", "Task Runs by dev");
+  assert(tr.every((r) => r.agent === "dev") && tr.length === 60 && tr[0].id === 130);
+  tr = await list("runs --state failed", "?state=failed", "Task Runs in state failed");
+  assert(tr.every((r) => r.state === "failed") && tr.length === 43);
+  tr = await list("runs --trigger review", "?trigger=review", "Task Runs triggered by review");
+  assert(tr.length === 33 && ids(tr).every((i) => i % 4 === 1));
+  tr = await list("runs --repo ferro/s", "?repo=ferro%2Fs", "Task Runs in ferro/s");
+  assert(tr.length === 24 && tr.every((r) => r.item.startsWith("ferro/s#")));
+  // An item reaches back beyond the latest 60: Run 3 is on the last tr.
+  tr = await list("runs --item ferro/r#14", "?item=ferro%2Fr%2314", "Task Runs on ferro/r#14");
+  assert.deepStrictEqual(ids(tr), [125, 70, 3]);
+  assert.strictEqual(await older(), null);
+  // Any combination, in any order, is one list at one URL; `--item` pages with the cursor too.
+  const wanted = [126, 120, 114, 108, 102, 96, 90, 84, 78, 72, 66, 60, 54, 48, 42, 36, 30, 24, 18, 12, 6];
+  assert.deepStrictEqual(ids(await list("runs --agent dev --state failed", "?agent=dev&state=failed", "Task Runs by dev, in state failed")), wanted);
+  tr = await list("runs --state failed --agent dev", "?agent=dev&state=failed", "Task Runs by dev, in state failed");
+  assert.deepStrictEqual(ids(tr), wanted);
+  tr = await list("runs --before 100 --trigger issue --repo ferro/r --state succeeded --agent dev", "?agent=dev&state=succeeded&repo=ferro%2Fr&trigger=issue&before=100", "Task Runs by dev, in state succeeded, in ferro/r, triggered by issue, older than #100");
+  assert(tr.length > 0 && tr.every((r) => r.id < 100 && r.agent === "dev" && r.state === "succeeded" && r.item.startsWith("ferro/r#")));
+  // Paging keeps the filters: the older line is the same command with the cursor, and its tr has the same filters.
+  tr = await list("runs --repo ferro/r", "?repo=ferro%2Fr", "Task Runs in ferro/r");
+  assert.strictEqual(tr.length, 60);
+  const cursor = tr[59].id;
+  assert.deepStrictEqual(await older(), [`… older: runs --repo ferro/r --before ${cursor}`, `/?repo=ferro%2Fr&before=${cursor}`]);
+  await ev(`document.querySelector(".runs a.older").click()`);
+  await until(`location.search === "?repo=ferro%2Fr&before=${cursor}" && document.querySelector(".runs h1")?.innerText === "Task Runs in ferro/r, older than #${cursor}" && !!document.querySelector(".runs a.run")`, "the next tr of the repo");
+  tr = await rows();
+  assert(tr.length > 0 && tr.every((r) => r.item.startsWith("ferro/r#") && r.id < cursor), "the same filters");
+  // A reload reopens the same list from the URL alone, and a command from a filtered list unfilters it.
+  await cdp("Page.navigate", { url: `${base}/?agent=dev&state=failed` });
+  await until(`document.querySelector(".runs h1")?.innerText === "Task Runs by dev, in state failed" && !!document.querySelector(".runs a.run")`, "the reloaded list");
+  assert.deepStrictEqual(ids(await rows()), wanted);
+  assert.strictEqual(await ev(`document.querySelector(".prompt").innerText`), "ferro:/$");
+  await submit("home");
+  await until(`location.search === "" && document.querySelector(".runs h1")?.innerText === "Task Runs" && document.querySelectorAll(".runs a.run").length === 60`, "home from a filtered list");
+  await submit("runs --agent dev");
+  await until(`location.search === "?agent=dev" && document.querySelector(".runs h1")?.innerText === "Task Runs by dev"`, "a filter again");
+  await submit("runs");
+  await until(`location.search === "" && document.querySelector(".runs h1")?.innerText === "Task Runs" && document.querySelector(".runs a.run")?.innerText.includes("#130")`, "runs from a filtered list");
+  assert.strictEqual(await ev("document.querySelectorAll('.runs a.run').length"), 60);
+  // A list that is empty says so.
+  tr = await list("runs --agent nobody", "?agent=nobody", "Task Runs by nobody");
+  assert.deepStrictEqual(tr, []);
+  await until(`document.querySelector(".runs p")?.innerText === "No Task Runs."`, "the empty list's note");
+  // Wrong flags and values are one line each, and nothing opens.
+  await open("/chat/1");
+  for (const [command, error] of [
+    ["runs --bogus 1", "runs: unknown flag --bogus"], ["runs --state", "runs: --state needs a value"], ["runs --state --agent dev", "runs: --state needs a value"],
+    ["runs --state nope", "runs: no such state: nope"], ["runs --trigger chat", "runs: no such trigger: chat"], ["runs --item hyttebok", "runs: --item must be repo#N"],
+    ["runs --item #14", "runs: --item must be repo#N"], ["runs --before x", "runs: --before must be ID"], ["runs --repo a/b --item c/d#1", "runs: --repo and --item name different repositories"],
+    ["runs now", "runs: usage: runs [--agent A]"],
+  ]) {
+    await submit(command);
+    await outputHas(error);
+    assert.strictEqual(await pathname(), "/chat/1", `${command} goes nowhere`);
+  }
+  await submit("help runs");
+  for (const f of ["--agent A", "--state S", "--repo R", "--trigger T", "--item repo#N", "--before ID", "example: runs --agent tomas --state failed"]) await outputHas(f);
 
   // Under 760px: one column, the line, the tree (fitting), the answer, the ticker, and no sideways scroll of the page.
   await cdp("Emulation.setDeviceMetricsOverride", { width: 400, height: 800, deviceScaleFactor: 1, mobile: false });

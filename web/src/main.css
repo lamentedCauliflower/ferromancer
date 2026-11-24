@@ -40,6 +40,17 @@ body { margin: 0; background: var(--field); color: var(--bone); }
 .ticker { grid-area: ticker; display: flex; gap: 18px; flex-wrap: wrap; padding: 10px 24px; font-size: 12px; color: var(--dim); }
 .ticker .failed, .ticker .timed_out { color: var(--clay); }
 
+/* The Task Run list: a row per Run, each a link. */
+.runs { padding: 16px 24px; font: 15px/1.6 ui-monospace, "DejaVu Sans Mono", monospace; }
+.runs h1 { margin: 0 0 12px; font-size: 18px; font-weight: normal; color: var(--dim); }
+.runs .run { display: flex; gap: 16px; padding: 2px 0; }
+.runs .run:hover { background: var(--line); }
+.runs .id { min-width: 5ch; }
+.runs .agent { min-width: 10ch; }
+.runs .item { flex: 1; color: var(--dim); }
+.runs .failed, .runs .timed_out { color: var(--clay); }
+.runs .older { display: block; margin-top: 12px; color: var(--blue); }
+
 /* Narrow: one column, the line, then the tree (zoomed to fit), then the answer, then the ticker. */
 @media (max-width: 760px) {
   .shell { display: block; height: auto; min-height: 100vh; }

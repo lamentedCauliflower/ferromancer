@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { cached, click, getJSON, navigate, route } from "./data.js";
+import { RunsView, duration } from "./runs.jsx";
 import { Shell } from "./shell.jsx";
 import { createRoot } from "react-dom/client";
 import { Theme } from "@astryxdesign/core/theme";
@@ -8,7 +9,6 @@ import { Badge } from "@astryxdesign/core/Badge";
 import { Button } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
 import { Link } from "@astryxdesign/core/Link";
-import { Selector } from "@astryxdesign/core/Selector";
 import { Table } from "@astryxdesign/core/Table";
 import { Banner } from "@astryxdesign/core/Banner";
 import { CodeBlock } from "@astryxdesign/core/CodeBlock";
@@ -18,7 +18,6 @@ import { Markdown } from "@astryxdesign/core/Markdown";
 import { RadioList, RadioListItem } from "@astryxdesign/core/RadioList";
 import { Text } from "@astryxdesign/core/Text";
 import { TextArea } from "@astryxdesign/core/TextArea";
-import { TextInput } from "@astryxdesign/core/TextInput";
 import { Timestamp } from "@astryxdesign/core/Timestamp";
 import { HStack } from "@astryxdesign/core/HStack";
 import { VStack } from "@astryxdesign/core/VStack";
@@ -30,13 +29,7 @@ function Nav({ to, children }) {
   return <Link href={to} onClick={click(to)}>{children}</Link>;
 }
 
-const STATES = ["starting", "running", "succeeded", "failed", "timed_out", "cancelled", "interrupted"];
 const VARIANT = { running: "info", starting: "info", succeeded: "success", failed: "error", timed_out: "warning", cancelled: "neutral", interrupted: "warning" };
-
-const duration = (r) => {
-  const s = Math.round(((r.ended_at ? Date.parse(r.ended_at) : Date.now()) - Date.parse(r.started_at)) / 1000);
-  return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
-};
 
 const columns = [
   { key: "id", header: "Run", renderCell: (r) => <Nav to={`/runs/${r.id}`}>#{r.id}</Nav> },
@@ -52,44 +45,6 @@ const columns = [
   { key: "ended_at", header: "Ended", renderCell: (r) => (r.ended_at ? <Timestamp value={r.ended_at} format="date_time" /> : "-") },
   { key: "duration", header: "Duration", renderCell: duration },
 ];
-
-function RunList() {
-  const [filters, setFilters] = useState({ agent: new URLSearchParams(location.search).get("agent") ?? "", state: "", repo: "", trigger: "" });
-  const url = (before) => {
-    const q = new URLSearchParams(Object.entries(filters).filter(([, v]) => v));
-    if (before) q.set("before", before);
-    return `/api/runs?${q}`;
-  };
-  const [runs, setRuns] = useState(() => cached(url())?.runs ?? []);
-  const [next, setNext] = useState(() => cached(url())?.next ?? null);
-  const [error, setError] = useState(null);
-  const query = (before) => getJSON(url(before));
-  // A new filter starts over; the previous request is dropped if it has not answered yet.
-  useEffect(() => {
-    let stale = false;
-    query().then(
-      (p) => !stale && (setRuns(p.runs), setNext(p.next), setError(null)),
-      (e) => !stale && setError(e.message),
-    );
-    return () => { stale = true; };
-  }, [filters]);
-  const set = (k) => (v) => setFilters((f) => ({ ...f, [k]: v ?? "" }));
-  const options = (xs) => xs.map((value) => ({ value }));
-  return (
-    <VStack gap={4} padding={4}>
-      <Heading level={1}>Runs</Heading>
-      <HStack gap={3}>
-        <TextInput label="Agent" value={filters.agent} onChange={set("agent")} />
-        <TextInput label="Repository" value={filters.repo} onChange={set("repo")} placeholder="org/name" />
-        <Selector label="State" hasClear value={filters.state || null} onChange={set("state")} options={options(STATES)} />
-        <Selector label="Trigger" hasClear value={filters.trigger || null} onChange={set("trigger")} options={options(["issue", "review", "rework"])} />
-      </HStack>
-      {error && <Banner status="error" title={`Could not load Runs: ${error}`} />}
-      <Table data={runs} columns={columns} idKey="id" />
-      {next && <Button label="Load more" onClick={() => query(next).then((p) => (setRuns((rs) => [...rs, ...p.runs]), setNext(p.next)))} />}
-    </VStack>
-  );
-}
 
 const usd = (x) => `$${x.toFixed(4)}`;
 
@@ -526,7 +481,7 @@ function OldViews({ at }) {
             <HStack gap={4}><Nav to="/">Runs</Nav><Nav to="/agents">Agents</Nav><Nav to="/chat">Chat</Nav><Escalations /></HStack>
             <Button label="Sign out" onClick={signOut} />
           </HStack>
-          {r.view === "run" ? <RunDetail key={r.id} id={r.id} /> : r.view === "chat" ? <Conversation key={r.id} id={r.id} /> : r.view === "chats" ? <ChatStart /> : r.view === "agent" ? <AgentDetail key={r.id} name={r.id} /> : r.view === "agents" ? <AgentList /> : <RunList />}
+          {r.view === "run" ? <RunDetail key={r.id} id={r.id} /> : r.view === "chat" ? <Conversation key={r.id} id={r.id} /> : r.view === "chats" ? <ChatStart /> : r.view === "agent" ? <AgentDetail key={r.id} name={r.id} /> : r.view === "agents" ? <AgentList /> : <RunsView search={at.split("?")[1] ?? ""} />}
         </>
       )}
     </Theme>

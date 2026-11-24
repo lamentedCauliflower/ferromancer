@@ -1,54 +1,125 @@
 // The command line's grammar: line text plus the Ferro's data in, what to do out. No DOM, so nothing here needs a browser to run; the browser
 // check drives it through the line. The first word is the command; there are no aliases and no bare-word commands.
 //
+// COMMANDS is the one grammar. Parsing, `help`, and (tickets 05-09) confirmations, completion and live hinting all read it, so none has a grammar of its own.
+// A command or subcommand spec is
+//   { about, example, go(args, flags, ferro),   what `help` says, and what to do: print, open a view, or fail
+//     args?: [{ name, pattern?, from?, optional?, rest? }],   positionals, in order; `rest`: the raw remainder of the line, flags not looked for
+//     flags?: { name: { meta, values? | pattern? | from? } },  `--name value`, anywhere after the command; `meta` is the value as `help` shows it
+//     sub?: { verb: spec } }                    `run cancel 431`: the word after the command picks the spec that parses the rest
+// A value comes from `values` (a fixed list, checked), `pattern` (checked) or `from`, the Ferro data the completer offers it from
+// ("agents", "repos", "runs"); `from` alone is not checked, since the list may be stale or short.
+//
 // parse(line, { agents, runs }) is one of
 //   { type: "empty" }                        a blank line: do nothing
 //   { type: "go", to, check? }               open `to`; first GET `check.url`, and if there is no such thing print `check.error` instead
 //   { type: "print", lines }                 a block for the output area
 //   { type: "error", message, suggestion? }  one line for the output area, and a command to offer ("did you mean")
-// `agents` are the Agents of `GET /api/agents`, `runs` the latest Runs of `GET /api/runs`.
+// and each carries `tokens`, the words of the line with their spans: { text, start, end, as, spec? }. `as` is "command", "sub", "flag", "value", "arg" or "rest" for
+// what the word was taken for (none for one that was not reached), `spec` the arg or flag spec it fills. They are there even for an error, so a half-typed line can be
+// completed and hinted.
 
-const ID = /^\d+$/;
+export const ID = /^\d+$/;
 const NAME = /^\S+$/;
+export const ITEM = /^(.+)#(\d+)$/; // repo#N
+export const STATES = ["starting", "running", "succeeded", "failed", "timed_out", "cancelled", "interrupted"];
+const TRIGGERS = ["issue", "review", "rework"];
 
-// `arg` is what the one argument must look like (`optional`: it may be left out); a command without `arg` takes none.
 const COMMANDS = {
   home: { about: "who is working, and what needs you", example: "home", go: () => ({ to: "/" }) },
-  runs: { about: "the latest Task Runs", example: "runs", go: () => ({ to: "/" }) },
+  runs: {
+    about: "Task Runs, 60 a page, newest first", example: "runs --agent tomas --state failed",
+    flags: {
+      agent: { meta: "A", from: "agents" },
+      state: { meta: "S", values: STATES },
+      repo: { meta: "R", from: "repos" },
+      trigger: { meta: "T", values: TRIGGERS },
+      item: { meta: "repo#N", pattern: ITEM },
+      before: { meta: "ID", pattern: ID },
+    },
+    go: (_, flags) => {
+      const item = flags.item?.match(ITEM);
+      return item && flags.repo && flags.repo !== item[1] ? { error: "runs: --repo and --item name different repositories" } : { to: runsLink(flags).to };
+    },
+  },
   run: {
-    usage: "run <id>", arg: { pattern: ID }, about: "open a Task Run", example: "run 431",
-    go: (id) => ({ to: `/runs/${id}`, check: { url: `/api/runs/${id}`, error: `run: no Task Run ${id}` } }),
+    args: [{ name: "id", pattern: ID, from: "runs" }], about: "open a Task Run", example: "run 431",
+    go: ([id]) => ({ to: `/runs/${id}`, check: { url: `/api/runs/${id}`, error: `run: no Task Run ${id}` } }),
   },
   agents: { about: "every Agent", example: "agents", go: () => ({ to: "/agents" }) },
   agent: {
-    usage: "agent <name>", arg: { pattern: NAME }, about: "open an Agent", example: "agent tomas",
-    go: (name) => ({ to: `/agents/${encodeURIComponent(name)}`, check: { url: `/api/agents/${encodeURIComponent(name)}`, error: `agent: no Agent named ${name}` } }),
+    args: [{ name: "name", pattern: NAME, from: "agents" }], about: "open an Agent", example: "agent tomas",
+    go: ([name]) => ({ to: `/agents/${encodeURIComponent(name)}`, check: { url: `/api/agents/${encodeURIComponent(name)}`, error: `agent: no Agent named ${name}` } }),
   },
   chats: { about: "every Conversation, and the Agents to start one with", example: "chats", go: () => ({ to: "/chat" }) },
   chat: {
-    usage: "chat <id>", arg: { pattern: ID }, about: "open a Conversation", example: "chat 12",
-    go: (id) => ({ to: `/chat/${id}`, check: { url: `/api/conversations/${id}`, error: `chat: no Conversation ${id}` } }),
+    args: [{ name: "id", pattern: ID }], about: "open a Conversation", example: "chat 12",
+    go: ([id]) => ({ to: `/chat/${id}`, check: { url: `/api/conversations/${id}`, error: `chat: no Conversation ${id}` } }),
   },
   help: {
-    usage: "help [command]", arg: { pattern: NAME, optional: true }, about: "every command, or one command's usage and an example", example: "help run",
-    go: (name) => (name === undefined ? { lines: Object.entries(COMMANDS).map(([c, x]) => `${(x.usage ?? c).padEnd(16)}${x.about}`) } : helpFor(name)),
+    args: [{ name: "command", pattern: NAME, from: "commands", optional: true }], about: "every command, or one command's usage and an example", example: "help run",
+    go: ([name]) => (name === undefined ? { lines: helpAll() } : helpFor(name)),
   },
 };
 
+const own = (o, k) => Object.hasOwn(o, k);
+const usage = (name, c) => [name, ...(c.args ?? []).map((a) => (a.optional ? `[${a.name}]` : `<${a.name}>`)), ...Object.entries(c.flags ?? {}).map(([f, s]) => `[--${f} ${s.meta}]`)].join(" ");
+const helpAll = () => {
+  const rows = Object.entries(COMMANDS).map(([name, c]) => [usage(name, c), c.about]);
+  const width = Math.max(...rows.map(([u]) => u.length)) + 2;
+  return rows.map(([u, about]) => u.padEnd(width) + about);
+};
 const helpFor = (name) => {
-  const c = Object.hasOwn(COMMANDS, name) && COMMANDS[name];
-  return c ? { lines: [c.usage ?? name, c.about, `example: ${c.example}`] } : { error: `help: no such command: ${name}` };
+  const c = own(COMMANDS, name) && COMMANDS[name];
+  return c ? { lines: [usage(name, c), c.about, `example: ${c.example}`] } : { error: `help: no such command: ${name}` };
 };
 
+// The URL of the `runs` list with these filters (the flags' own names are its query's, in the table's order), and the command that says the same.
+export function runsLink(flags) {
+  const q = new URLSearchParams(Object.keys(COMMANDS.runs.flags).filter((f) => flags[f] !== undefined).map((f) => [f, flags[f]]));
+  return { to: q.size ? `/?${q}` : "/", command: ["runs", ...[...q].map(([f, v]) => `--${f} ${v}`)].join(" ") };
+}
+
 export function parse(line, ferro) {
-  const [word, ...args] = line.trim().split(/\s+/);
-  if (!word) return { type: "empty" };
-  if (!Object.hasOwn(COMMANDS, word)) return { type: "error", message: `ferro: no such command: ${word}`, suggestion: suggest(word, ferro) };
-  const c = COMMANDS[word];
-  const [arg] = args;
-  if (args.length > (c.arg ? 1 : 0) || (arg === undefined ? c.arg && !c.arg.optional : !c.arg.pattern.test(arg))) return { type: "error", message: `${word}: usage: ${c.usage ?? word}` };
-  const r = c.go(arg, ferro);
-  return r.error ? { type: "error", message: r.error } : r.lines ? { type: "print", lines: r.lines } : { type: "go", ...r };
+  const tokens = [...line.matchAll(/\S+/g)].map((m) => ({ text: m[0], start: m.index, end: m.index + m[0].length }));
+  if (!tokens.length) return { type: "empty", tokens };
+  const word = tokens[0].text;
+  if (!own(COMMANDS, word)) return { type: "error", tokens, message: `ferro: no such command: ${word}`, suggestion: suggest(word, ferro) };
+  tokens[0].as = "command";
+  let [spec, name, i] = [COMMANDS[word], word, 1];
+  if (tokens[1] && spec.sub && own(spec.sub, tokens[1].text)) {
+    [spec, name, i] = [spec.sub[tokens[1].text], `${word} ${tokens[1].text}`, 2];
+    tokens[1].as = "sub";
+  }
+  const fail = (message) => ({ type: "error", tokens, message: `${name}: ${message}` });
+  const args = [], flags = {};
+  for (; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (t.text.startsWith("--")) {
+      const f = t.text.slice(2), s = spec.flags && own(spec.flags, f) && spec.flags[f];
+      if (!s) return fail(`unknown flag ${t.text}`);
+      [t.as, t.spec] = ["flag", s];
+      const v = tokens[++i];
+      if (!v || v.text.startsWith("--")) return fail(`${t.text} needs a value`);
+      [v.as, v.spec] = ["value", s];
+      if (s.values && !s.values.includes(v.text)) return fail(`no such ${f}: ${v.text}`);
+      if (s.pattern && !s.pattern.test(v.text)) return fail(`${t.text} must be ${s.meta}`);
+      flags[f] = v.text;
+      continue;
+    }
+    const a = spec.args?.[args.length];
+    if (!a || (a.pattern && !a.pattern.test(t.text))) return fail(`usage: ${usage(name, spec)}`);
+    [t.as, t.spec] = [a.rest ? "rest" : "arg", a];
+    if (a.rest) { // the remainder as typed, its flags and spacing included
+      tokens.slice(i + 1).forEach((r) => (r.as = "rest"));
+      args.push(line.slice(t.start).trimEnd());
+      break;
+    }
+    args.push(t.text);
+  }
+  if (args.length < (spec.args ?? []).filter((a) => !a.optional).length) return fail(`usage: ${usage(name, spec)}`);
+  const r = spec.go(args, flags, ferro);
+  return r.error ? { type: "error", tokens, message: r.error } : r.lines ? { type: "print", tokens, lines: r.lines } : { type: "go", tokens, ...r };
 }
 
 // The Agent or Run the word names, else the command it is a typo of.

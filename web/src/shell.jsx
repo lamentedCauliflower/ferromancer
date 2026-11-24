@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { click, navigate, prefetch, route, useJSON, useRoute } from "./data.js";
 import { parse } from "./line.js";
+import { runsApi } from "./runs.jsx";
 
 const ROLES = ["owner", "planner", "implementer", "reviewer"];
 const SX = 132, SY = 118; // the tree's spacing, in px
@@ -121,8 +122,7 @@ function needs(key) {
   if (r.view === "agent") return prefetch(`/api/agents/${enc(r.id)}`).then((a) => a?.chatable && prefetch(`/api/agents/${enc(r.id)}/memory`));
   if (r.view === "agents") return prefetch("/api/agents");
   if (r.view === "chats") return Promise.all([prefetch("/api/agents"), prefetch("/api/conversations")]);
-  const agent = new URLSearchParams(search).get("agent");
-  return prefetch(`/api/runs?${new URLSearchParams(agent ? { agent } : {})}`);
+  return prefetch(runsApi(search));
 }
 
 // The view a URL names, held back until its data is in or 600 ms have passed: the old view stays up meanwhile.
