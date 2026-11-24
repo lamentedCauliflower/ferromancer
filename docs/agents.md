@@ -253,7 +253,7 @@ An endpoint that serves no key still needs an `apiKeyFile`, holding any placehol
 The defaults and effects of [`dailyCostCap`](options.md#servicesferromanceragentsnamedailycostcap), [`runTimeout`](options.md#servicesferromanceragentsnameruntimeout), [`maxConcurrentRuns`](options.md#servicesferromanceragentsnamemaxconcurrentruns),
 [`vm.maxConcurrentRuns`](options.md#servicesferromancervmmaxconcurrentruns) and `chat.enable` are in the reference. What it leaves out:
 
-- A paused Agent starts no Task Run and no Chat Run. An unpause on the Agent's page lets it spend a full cap again from that moment.
+- A paused Agent starts no Task Run and no Chat Run. `agent unpause <name>` on the web interface's command line (or the unpause button on the Agent's note) lets it spend a full cap again from that moment.
 - A Run that times out loses whatever it has not pushed or commented on, with its Workspace.
 - Both concurrency caps hold at once: the global cap counts every Agent's Runs, an Agent's own cap only its own, and a Run starts only
   under both. Over either cap a Task Run waits for a slot, while a message in a Conversation is refused: with HTTP 429 over the Agent's own
@@ -274,9 +274,9 @@ line that tells a Planner when to pick this Agent.
 
 An Agent is unhealthy when Ferromancer cannot make its Runs work: its provider's key file is missing or empty, its model is not one the
 provider lists, or its Gitea account could not be set up. An unhealthy Agent starts no Task Run and starts no Chat Run (the web interface answers
-409), and the others keep working. The Operator sees it as `unhealthy` in the web interface's Agents list, and the Agent's page shows the
-reason in a banner. The sweep retries an unhealthy Agent, so it recovers once its cause is fixed. A key file reaches the VM when the Ferro
+409), and the others keep working. The Operator sees it as `broken` in the web interface's tree and its `agents` list, and the Agent's note shows the
+reason. The sweep retries an unhealthy Agent, so it recovers once its cause is fixed. A key file reaches the VM when the Ferro
 starts, so after adding one, restart `microvm@ferro`.
 
 Done when the host builds with the Agents (`nix eval --raw .#nixosConfigurations.myhost.config.system.build.toplevel.drvPath`, as in the
-install guide) and, after `nixos-rebuild switch`, each Agent shows `healthy` on the web interface's Agents page.
+install guide) and, after `nixos-rebuild switch`, each Agent shows `healthy` in the web interface's `agents` list.

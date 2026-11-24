@@ -1,6 +1,13 @@
-@import '@astryxdesign/core/reset.css';
-@import '@astryxdesign/core/astryx.css';
-@import '@astryxdesign/theme-neutral/theme.css';
+/* The browser defaults the sheet relies on (what astryx's reset gave, before ticket command-line-ui/11 removed it); :where() keeps them below every rule here. */
+:where(*, ::before, ::after) { box-sizing: border-box; border: 0 solid currentColor; }
+:where(html) { line-height: 1.5; color-scheme: dark; }
+:where(h1, h2, h3, h4, h5, h6) { font-size: inherit; font-weight: inherit; }
+:where(h1, h2, h3, h4, h5, h6, p, pre, blockquote) { margin: 0; }
+:where(ul, ol) { list-style: none; margin: 0; padding: 0; }
+:where(a) { color: inherit; text-decoration: inherit; }
+:where(img, svg) { display: block; max-width: 100%; }
+:where(button, input, textarea) { font: inherit; color: inherit; margin: 0; padding: 0; background: transparent; }
+:where(table) { border-collapse: collapse; }
 
 /* The shell (shell.jsx): base16 Deep Oceanic Next, from the Operator's own palette. field base00, pane base01, line base02, dim base04
    (base03 is too dark to read on base00), bone base05, glow base07, clay base08, ochre base0A. */

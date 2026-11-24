@@ -311,7 +311,7 @@ The vocabulary used here is defined in GLOSSARY.md. The architectural decisions 
   - Escalation count with a Gitea link.
 - The UI uses nothing else.
 
-**Web UI**
+**Web UI** (superseded by [the command-line UI spec](../command-line-ui/spec.md): the astryx components and pins below were removed in ticket command-line-ui/11)
 - An astryx React SPA built with Vite into static assets, which the Rust binary serves.
 - Uses the astryx Chat components with streaming Markdown and tool-call display.
 - Question cards are composed from astryx form and selectable-card primitives.
