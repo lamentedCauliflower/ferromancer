@@ -161,6 +161,7 @@ The UI wears the Operator's base16 Deep Oceanic Next palette. Everything that ca
 - `GET /api/agents` and `GET /api/agents/{name}` gain `title` (nullable).
 - Each row of `GET /api/runs` gains `conversation` (nullable): the Conversation a Chat Run serves. It is null for a Task Run. The database already records it.
 - `GET /api/runs` gains an `issue` query parameter, combined with `repo` (both must be given for `--item repo#N`). It goes into the same filtered query as the existing agent, state, repo and trigger filters, so it works with the `before` cursor.
+- `GET /api/runs` gains `task=true`, which leaves out Chat Runs in the same filtered query, so a `runs` page stays 60 Task Runs long (added in ticket 04). Without it, or with `task=false`, every Run is listed; the lights need the Chat Runs.
 - New `GET /api/questions`: every unanswered `ask_operator` question across all Conversations, each with its Conversation id and Agent, newest first. It replaces the prototype's per-Conversation fan-out, which only looked at the four most recent Conversations. The per-Conversation questions endpoint stays for the pane.
 - `GET /api/runs/{id}` gains `conversation` too, so `run <id>` and `/runs/<id>` can redirect a Chat Run to its Conversation from one request.
 - No per-Run cost or tokens in the Runs list: the new UI does not show them there.
