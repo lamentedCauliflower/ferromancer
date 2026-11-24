@@ -42,12 +42,15 @@ let paused = true; // the mock Agent "pa"'s pause, which the unpause POST lifts
 const agent = (name, p, last) => ({ name, role: "implementer", description: "d", reports_to: null, model: "m", chatable: false, healthy: true, reason: null, paused: p, paused_until: p ? "2099-01-01T00:00:00Z" : null, limits: { daily_cost_cap: 1, run_timeout: 60, max_concurrent_runs: null }, spent_today: 2, cap_spent: last ? 0 : 2, last_unpause: last, runs: [] });
 const expired = { ...detail(10, "succeeded"), transcript: null, transcript_expired: true, retention_days: 45 };
 // The command line (ticket command-line-ui/02): the Agents as the tree draws them (boss over nap, sick, dev and pa; ok under "you"), the latest Runs
-// (boss has a live one until `liveBoss` is cleared), and a slow Agent page for the old-view-held check.
-let liveBoss = true, slowOk = false;
+// (boss has a live one until `liveBoss` is cleared), and a slow Agent page (`slowOk` ms) for the old-view-held check.
+let liveBoss = true, slowOk = 0, slowList = false, bigTree = false;
 const summary = (name, role, reports_to, extra = {}) => ({ ...agent(name, false, null), role, reports_to, ...extra });
-const agentList = () => [
+// bigTree: the 15 Agents the layout is for: boss over three leads, each over four implementers.
+const bigList = () => [summary("boss", "owner", null), ...[1, 2, 3].flatMap((l) => [summary(`lead${l}`, "planner", "boss"), ...[1, 2, 3, 4].map((i) => summary(`dev${l}${i}`, "implementer", `lead${l}`))])];
+const agentList = () => bigTree ? bigList() : [
   summary("boss", "owner", null, { chatable: true, title: "Lead planner" }), summary("dev", "implementer", "boss", { chatable: true }), summary("pa", "reviewer", "boss", { paused: paused, paused_until: paused ? "2099-01-01T00:00:00Z" : null }),
   summary("nap", "planner", "boss", { paused: true, paused_until: "2099-01-01T00:00:00Z" }), summary("sick", "planner", "boss", { healthy: false, reason: "no key" }), summary("ok", "implementer", null),
+  summary("constructor", "implementer", "ok"), summary("valueOf", "implementer", "constructor"), // names like Object.prototype's members are valid Agent names, as a leaf and as a manager
 ];
 const row = (id, agent, state, trigger) => ({ id, agent, state, trigger, repo: "ferro/r", issue: id, started_at: "2026-01-01T00:00:00Z", ended_at: ["running", "starting"].includes(state) ? null : "2026-01-01T00:01:00Z" });
 const runList = () => ({ runs: [row(11, "boss", liveBoss ? "running" : "succeeded", "issue"), row(12, "dev", "failed", "issue")], next: null });
@@ -58,10 +61,13 @@ const server = http.createServer((req, res) => {
     const [, , , , , qid] = req.url.split("/");
     if (req.url === "/api/conversations") return res.end(JSON.stringify(conversations));
     if (req.url === "/api/conversations/1") return res.end(JSON.stringify({ ...conversations[0], run: 7, history }));
+    if (req.url === "/api/agents" && slowList) return setTimeout(() => res.end(JSON.stringify(agentList())), 1500);
     if (req.url === "/api/agents") return res.end(JSON.stringify(agentList()));
+    if (req.url === "/api/agents/nobody") return res.writeHead(404).end("no such Agent");
     if (req.url === "/api/runs" || req.url.startsWith("/api/runs?")) return res.end(JSON.stringify(runList()));
     if (req.url === "/api/runs/9999") return res.writeHead(404).end("no such Run");
-    if (req.url === "/api/agents/ok" && slowOk) return setTimeout(() => res.end(JSON.stringify(agent("ok", false, null))), 400);
+    if (req.url === "/api/runs/99999999999999999999999") return res.writeHead(400).end("invalid id"); // the API's Path<i64> refuses it
+    if (req.url === "/api/agents/ok" && slowOk) return setTimeout(() => res.end(JSON.stringify(agent("ok", false, null))), slowOk);
     if (req.url === "/api/escalations") return res.end(JSON.stringify({ issues: 2, pulls: 1 }));
     if (req.url === "/api/runs/7/events") {
       res.writeHead(200, { "content-type": "text/event-stream" });
@@ -268,7 +274,7 @@ server.listen(0, "127.0.0.1", async () => {
   let first;
   for (const p of ["/", "/runs/9", "/agents/pa", "/chat/1", "/agents/ok"]) {
     await open(p);
-    await until(`!!document.querySelector('[aria-label="you, the Operator"]')`, "the tree");
+    await until(`!!document.querySelector('[aria-label="you, the Operator"]') && !!document.querySelector(${JSON.stringify(light("boss"))})`, "the tree drawn"); // "you" renders before `/api/agents` answers
     const placed = [await ev(`(() => { const r = document.querySelector(${JSON.stringify(LINE)}).closest("label").getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; })()`), await rect('[aria-label="you, the Operator"]'), await rect('[aria-label="Agents"]')];
     first ??= placed;
     assert.deepStrictEqual(placed, first, `the line and the tree on ${p}`);
@@ -277,12 +283,18 @@ server.listen(0, "127.0.0.1", async () => {
 
   // The lights: name and Title (the Role when there is none), state from the API, laid out as a tree under "you" (children by Role, a parent centred over its children).
   await open("/");
-  for (const l of ["boss, Lead planner: working", "dev, implementer: idle", "pa, reviewer: idle", "nap, planner: paused", "sick, planner: broken", "ok, implementer: idle"]) {
+  for (const l of ["boss, Lead planner: working", "dev, implementer: idle", "pa, reviewer: idle", "nap, planner: paused", "sick, planner: broken", "ok, implementer: idle", "constructor, implementer: idle", "valueOf, implementer: idle"]) {
     await until(`!!document.querySelector('a[aria-label="${l}"]')`, `the light ${l}`);
   }
-  const [name, role] = await ev(`document.querySelector(${JSON.stringify(light("boss"))}).innerText.split("\\n")`);
-  assert.deepStrictEqual([name, role], ["boss", "Lead planner"]);
+  const [name, sub] = await ev(`document.querySelector(${JSON.stringify(light("boss"))}).innerText.split("\\n")`);
+  assert.deepStrictEqual([name, sub], ["boss", "Lead planner"]);
   assert.deepStrictEqual(await ev(`document.querySelector(${JSON.stringify(light("dev"))}).innerText.split("\\n")`).then((t) => t.slice(0, 2)), ["dev", "implementer"], "no Title: the Role");
+  // Each state's look, not only its label: lit (glow fill and shadow), dim (the faded dot), a clay ring with no fill, a clay fill.
+  const dot = (n) => ev(`(() => { const s = getComputedStyle(document.querySelector(${JSON.stringify(light(n))}).querySelector(".dot")); return { bg: s.backgroundColor, border: s.borderTopWidth === "0px" ? "none" : s.borderTopColor + " " + s.borderTopWidth, shadow: s.boxShadow !== "none", opacity: s.opacity }; })()`);
+  assert.deepStrictEqual(await dot("boss"), { bg: "rgb(242, 247, 249)", border: "none", shadow: true, opacity: "1" }, "working: lit");
+  assert.deepStrictEqual(await dot("dev"), { bg: "rgb(0, 147, 163)", border: "none", shadow: false, opacity: "0.7" }, "idle: dim");
+  assert.deepStrictEqual(await dot("nap"), { bg: "rgba(0, 0, 0, 0)", border: "rgb(211, 70, 77) 1px", shadow: false, opacity: "1" }, "paused: a clay ring");
+  assert.deepStrictEqual(await dot("sick"), { bg: "rgb(211, 70, 77)", border: "none", shadow: false, opacity: "1" }, "broken: clay");
   const at = async (sel) => (([x, y]) => ({ x, y }))(await rect(sel));
   const [you, boss, ok, nap, sick, dev, pa] = await Promise.all(['[aria-label="you, the Operator"]', ...["boss", "ok", "nap", "sick", "dev", "pa"].map(light)].map(at));
   assert(you.y < boss.y && boss.y === ok.y && boss.y < nap.y && nap.y === pa.y, "depth follows reportsTo");
@@ -309,7 +321,7 @@ server.listen(0, "127.0.0.1", async () => {
   await text("Last unpause: op,");
   assert.strictEqual(await ev(`document.querySelector(${JSON.stringify(light("pa"))}).getAttribute("aria-current")`), "page");
   assert.strictEqual(await ev(`document.querySelector(${JSON.stringify(light("ok"))}).getAttribute("aria-current")`), null);
-  slowOk = true;
+  slowOk = 400;
   await ev(`document.querySelector(${JSON.stringify(light("ok"))}).click()`);
   let held = null, last = "";
   for (let i = 0; i < 80 && !last.includes("Last unpause: -"); i++) {
@@ -318,9 +330,21 @@ server.listen(0, "127.0.0.1", async () => {
     held ??= last.includes("Last unpause: op,") && last.includes("ferro:/agents/ok$");
     await sleep(25);
   }
-  slowOk = false;
+  slowOk = 0;
   assert(held, "the old view stayed up while the new one loaded");
   assert.strictEqual(await pathname(), "/agents/ok");
+  // A page that is later than 600 ms does not hold the old one longer: by about a second the new view is up (and its own data, 2 s late, is not).
+  await open("/agents/pa");
+  await text("Last unpause: op,");
+  slowOk = 2000;
+  await ev(`document.querySelector(${JSON.stringify(light("ok"))}).click()`);
+  await sleep(300);
+  assert((await ev("document.body.innerText")).includes("Last unpause: op,"), "still the old view at 300 ms");
+  await sleep(700);
+  const late = await ev("document.body.innerText");
+  assert(!late.includes("Last unpause: op,") && late.includes("ferro:/agents/ok$"), `the new view by about 1 s: ${late}`);
+  slowOk = 0;
+  await text("Last unpause: -");
 
   // `/` outside a text box focuses the line; inside one it is just a character.
   await ev("document.activeElement.blur()");
@@ -347,6 +371,20 @@ server.listen(0, "127.0.0.1", async () => {
   await typed("  "); await enter();
   await sleep(200);
   assert.deepStrictEqual([await pathname(), await ev("history.length"), await output()], ["/chat/1", steps, ""]);
+  // Going where the Operator already is adds no history entry (Back would need another press).
+  await open("/");
+  const here = await ev("history.length");
+  await submit("home");
+  await sleep(300);
+  assert.deepStrictEqual([await pathname(), await ev("history.length")], ["/", here], "home on /");
+  await ev(`document.querySelector(${JSON.stringify(light("boss"))}).click()`);
+  await until(`location.pathname === "/agents/boss"`, "a click on a light");
+  const there = await ev("history.length");
+  await ev(`document.querySelector(${JSON.stringify(light("boss"))}).click()`);
+  await sleep(300);
+  assert.strictEqual(await ev("history.length"), there, "a click on the Agent being viewed");
+  await submit("chat 1"); // back to where the next checks expect to be
+  await until(`location.pathname === "/chat/1"`, "chat 1");
 
   // An unknown first word says so, and offers the command, Agent or Run it is close to or is the name of; it clears on the next keystroke.
   await submit("zzz");
@@ -359,12 +397,29 @@ server.listen(0, "127.0.0.1", async () => {
   await outputHas('did you mean "run 11"?');
   await submit("agnts");
   await outputHas('did you mean "agents"?');
+  // The closest command, not the first within reach: `agnt` is one edit from `agent` and two from `agents`; `cha` likewise `chat` and `chats`.
+  await submit("agnt");
+  await outputHas('did you mean "agent"?');
+  await submit("cha");
+  await outputHas('did you mean "chat"?');
   await key("x", { text: "x" });
   assert.strictEqual(await output(), "");
   assert.strictEqual(await pathname(), "/chat/1", "an unknown command goes nowhere");
+  // `agent <name>` typed before the first poll of the Agents has answered is not "no Agent": the API is asked.
+  slowList = true;
+  await open("/");
+  await submit("agent pa");
+  await until(`location.pathname === "/agents/pa"`, "agent pa before the list is in");
+  assert(!(await output()).includes("no Agent"), "no verdict from an empty list");
+  slowList = false;
+  await open("/chat/1");
   // A command's own failure is one line.
   await submit("run 9999");
   await outputHas("run: no Task Run 9999");
+  // A check that fails otherwise (here the API rejecting the id) is told on the line, and the view does not open.
+  await submit("run 99999999999999999999999");
+  await outputHas("run: 400 invalid id");
+  assert.strictEqual(await pathname(), "/chat/1");
   await submit("agent nobody");
   await outputHas("agent: no Agent named nobody");
   await submit("run abc");
@@ -388,6 +443,14 @@ server.listen(0, "127.0.0.1", async () => {
   assert(tops.every((t, i) => !i || t > tops[i - 1]), `one column in order: ${tops}`);
   assert.strictEqual(await ev("document.documentElement.scrollWidth <= innerWidth"), true);
   assert.strictEqual(await ev(`(e => e.scrollWidth <= e.clientWidth)(document.querySelector('[aria-label="Agents"]'))`), true);
+  // A tree of 15 Agents still fits that column: the zoom follows the width of the tree, not three fixed steps.
+  bigTree = true;
+  await open("/");
+  await until(`!!document.querySelector(${JSON.stringify(light("dev34"))})`, "the tree of 15 Agents");
+  assert.strictEqual(await ev("document.documentElement.scrollWidth <= innerWidth"), true, "15 Agents: no sideways scroll of the page");
+  assert.strictEqual(await ev(`(e => e.scrollWidth <= e.clientWidth)(document.querySelector('[aria-label="Agents"]'))`), true, "15 Agents: the tree fits its box");
+  assert.deepStrictEqual(await ev(`["dev11", "dev34"].map((n) => { const r = document.querySelector('a[aria-label^="' + n + ',"]').getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth; })`), [true, true], "15 Agents: the outer lights are on screen");
+  bigTree = false;
   await cdp("Emulation.clearDeviceMetricsOverride", {});
 
   // The palette: base16 Deep Oceanic Next tokens on the root and an explicit background.

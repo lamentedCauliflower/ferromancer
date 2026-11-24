@@ -32,8 +32,8 @@ body { margin: 0; background: var(--field); color: var(--bone); }
 .working .name { color: var(--ochre); }
 .idle .name { color: var(--dim); }
 .node[aria-current] .name { color: var(--bone); text-decoration: underline; text-underline-offset: 4px; }
-.node .role { position: absolute; left: 14px; top: -.8em; white-space: nowrap; font-size: 11px; color: var(--dim); letter-spacing: .04em; }
-.working .role { color: var(--bone); }
+.node .sub { position: absolute; left: 14px; top: -.8em; white-space: nowrap; font-size: 11px; color: var(--dim); letter-spacing: .04em; }
+.working .sub { color: var(--bone); }
 .node:hover .name { color: var(--ochre); }
 
 .answer { grid-area: answer; min-width: 0; overflow: auto; }
@@ -43,8 +43,6 @@ body { margin: 0; background: var(--field); color: var(--bone); }
 /* Narrow: one column, the line, then the tree (zoomed to fit), then the answer, then the ticker. */
 @media (max-width: 760px) {
   .shell { display: block; height: auto; min-height: 100vh; }
-  .tree { padding: 72px 16px 56px; zoom: .8; }
+  .tree { padding: 72px 16px 56px; } /* zoomed to fit by Tree (shell.jsx) */
   .answer { overflow-x: auto; }
 }
-@media (max-width: 560px) { .tree { zoom: .62; } }
-@media (max-width: 420px) { .tree { zoom: .54; } }

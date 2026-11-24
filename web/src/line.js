@@ -22,7 +22,7 @@ const COMMANDS = {
   agents: { about: "every Agent", example: "agents", go: () => ({ to: "/agents" }) },
   agent: {
     usage: "agent <name>", arg: { pattern: NAME }, about: "open an Agent", example: "agent tomas",
-    go: (name, { agents }) => (agents.some((a) => a.name === name) ? { to: `/agents/${encodeURIComponent(name)}` } : { error: `agent: no Agent named ${name}` }),
+    go: (name) => ({ to: `/agents/${encodeURIComponent(name)}`, check: { url: `/api/agents/${encodeURIComponent(name)}`, error: `agent: no Agent named ${name}` } }),
   },
   chats: { about: "every Conversation, and the Agents to start one with", example: "chats", go: () => ({ to: "/chat" }) },
   chat: {
@@ -55,7 +55,8 @@ export function parse(line, ferro) {
 function suggest(word, { agents, runs }) {
   if (agents.some((a) => a.name === word)) return `agent ${word}`;
   if (runs.some((r) => String(r.id) === word)) return `run ${word}`;
-  return Object.keys(COMMANDS).find((c) => distance(word, c) <= Math.min(2, word.length - 1));
+  const [near] = Object.keys(COMMANDS).sort((a, b) => distance(word, a) - distance(word, b)); // the sort is stable: a tie goes to the table's order
+  return distance(word, near) <= Math.min(2, word.length - 1) ? near : undefined;
 }
 
 // Levenshtein distance.

@@ -24,7 +24,7 @@ export function useRoute() {
 }
 
 export const navigate = (to) => {
-  history.pushState(null, "", to);
+  if (to !== location.pathname + location.search) history.pushState(null, "", to);
   dispatchEvent(new PopStateEvent("popstate"));
 };
 

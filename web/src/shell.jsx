@@ -1,6 +1,6 @@
 // The shell of the UI: one command line pinned in the same place on every view, the Agents as a tree of lights under "you" fixed beside it,
 // the answer (whatever view the URL names) next to the tree, and a ticker along the bottom. It is plain React and CSS.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { click, navigate, prefetch, route, useJSON, useRoute } from "./data.js";
 import { parse } from "./line.js";
 
@@ -10,18 +10,18 @@ const live = (r) => r.state === "starting" || r.state === "running";
 
 // A tidy tree: leaves left to right, a parent centred over its children, children ordered by Role. The Nix assertions guarantee every `reportsTo`
 // names an Agent and there is no cycle, so this does not defend against either.
-// ponytail: laid out for about 15 Agents; past that the tree just scrolls sideways in its box.
+// ponytail: laid out for about 15 Agents; past that a wide screen scrolls the tree sideways in its box (a narrow one zooms it, see Tree).
 function layout(agents) {
-  const kids = {}, pos = {};
+  const kids = new Map(), pos = new Map(); // Maps: an Agent may be named `constructor`
   let x = 0;
-  [...agents].sort((a, b) => ROLES.indexOf(a.role) - ROLES.indexOf(b.role)).forEach((a) => (kids[a.reports_to ?? "@op"] ??= []).push(a.name));
+  [...agents].sort((a, b) => ROLES.indexOf(a.role) - ROLES.indexOf(b.role)).forEach((a) => kids.set(a.reports_to ?? "@op", [...(kids.get(a.reports_to ?? "@op") ?? []), a.name]));
   const place = (n, depth) => {
-    const ch = kids[n] ?? [];
+    const ch = kids.get(n) ?? [];
     ch.forEach((c) => place(c, depth + 1));
-    pos[n] = { x: ch.length ? (pos[ch[0]].x + pos[ch.at(-1)].x) / 2 : x++, y: depth };
+    pos.set(n, { x: ch.length ? (pos.get(ch[0]).x + pos.get(ch.at(-1)).x) / 2 : x++, y: depth });
   };
   place("@op", 0);
-  return { pos, kids, w: x, h: Math.max(...Object.values(pos).map((p) => p.y)) + 1 };
+  return { pos, kids, w: x, h: Math.max(...[...pos.values()].map((p) => p.y)) + 1 };
 }
 
 // Lit while the Agent has a live Run, dim when idle, a ring when paused, clay red when unhealthy.
@@ -32,7 +32,7 @@ function Light({ a, p, state, here }) {
   return (
     <a href={to} onClick={click(to)} className={`node ${state}`} style={{ left: p.x * SX, top: p.y * SY }} aria-current={here ? "page" : undefined} aria-label={`${a.name}, ${a.title ?? a.role}: ${state}`}>
       <span className="name">{a.name}</span>
-      <span className="role">{a.title ?? a.role}</span>
+      <span className="sub">{a.title ?? a.role}</span>
       <span className="dot" />
     </a>
   );
@@ -40,20 +40,32 @@ function Light({ a, p, state, here }) {
 
 function Tree({ agents, runs, here }) {
   const { pos, kids, w, h } = layout(agents);
+  // In the narrow single column the tree is zoomed by the ratio of its box to its canvas, measured at no zoom, so any number of Agents fits.
+  const box = useRef();
+  useLayoutEffect(() => {
+    const fit = () => {
+      const el = box.current;
+      el.style.zoom = "";
+      if (matchMedia("(max-width: 760px)").matches) el.style.zoom = Math.min(1, el.clientWidth / el.scrollWidth);
+    };
+    fit();
+    addEventListener("resize", fit);
+    return () => removeEventListener("resize", fit);
+  }, [w]);
   // A line stops short of the child's name, which stands over its light.
-  const lines = Object.entries(kids).flatMap(([p, cs]) => cs.map((c) => {
-    const a = pos[p], b = pos[c];
+  const lines = [...kids].flatMap(([p, cs]) => cs.map((c) => {
+    const a = pos.get(p), b = pos.get(c);
     return <path key={c} d={`M${a.x * SX},${a.y * SY + 8} V${a.y * SY + 34} H${b.x * SX} V${Math.max(a.y * SY + 34, b.y * SY - 16 - 9 * c.length)}`} />;
   }));
   return (
-    <div className="tree" role="group" aria-label="Agents">
+    <div ref={box} className="tree" role="group" aria-label="Agents">
       <div className="canvas" style={{ width: w * SX, height: (h - 1) * SY }}>
         <svg>{lines}</svg>
-        <span className="node you" role="img" aria-label="you, the Operator" style={{ left: pos["@op"].x * SX, top: 0 }}>
+        <span className="node you" role="img" aria-label="you, the Operator" style={{ left: pos.get("@op").x * SX, top: 0 }}>
           <span className="name">you</span>
           <span className="dot" />
         </span>
-        {agents.map((a) => <Light key={a.name} a={a} p={pos[a.name]} state={stateOf(a, runs)} here={here === a.name} />)}
+        {agents.map((a) => <Light key={a.name} a={a} p={pos.get(a.name)} state={stateOf(a, runs)} here={here === a.name} />)}
       </div>
     </div>
   );
@@ -78,7 +90,11 @@ function Line({ path, ferro }) {
     const c = parse(text, ferro);
     if (c.type === "empty") return;
     if (c.type === "error") return setOut([c.message, c.suggestion && `did you mean "${c.suggestion}"?`].filter(Boolean).join("\n"));
-    if (c.type === "go" && c.check && (await prefetch(c.check.url).catch(() => true)) === null) return setOut(c.check.error);
+    if (c.type === "go" && c.check) {
+      const found = await prefetch(c.check.url).catch((e) => e); // a failure other than "not there" is told too, not taken for "there"
+      if (found === null) return setOut(c.check.error);
+      if (found instanceof Error) return setOut(`${text.trim().split(/\s+/)[0]}: ${found.message}`);
+    }
     setText("");
     if (c.type === "print") setOut(c.lines.join("\n"));
     else navigate(c.to);

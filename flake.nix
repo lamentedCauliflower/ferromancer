@@ -298,10 +298,14 @@ ${failures ./nix/dev-vm-example.nix}";
           assert lib.assertMsg (failures (agents { dev = agent // { dailyCostCap = 0; }; }) == "" && failures (agents { dev = agent // { dailyCostCap = null; }; }) == "") "a cap of 0 or null must be valid";
           assert expect "operator named like the org" { services.ferromancer.org = "OP"; } "operator.username: `op` is the org's name";
           assert expect "undeclared provider" (agents { dev = agent // { model = "openai/m"; }; }) "provider declared";
-          assert expect "missing reportsTo" (agents { dev = agent // { reportsTo = "ghost"; }; }) "no Agent named `ghost`";
+          assert expect "missing reportsTo" (agents { dev = agent // { reportsTo = "ghost"; }; }) "agents.dev.reportsTo: there is no Agent named `ghost`";
           # A manager chain must end: no cycle, however short (the tree of the web interface needs a root).
           assert expect "reportsTo cycle" (agents { a = agent // { reportsTo = "b"; }; b = agent // { reportsTo = "c"; }; c = agent // { reportsTo = "a"; }; d = agent // { reportsTo = "a"; }; })
             "agents.a.reportsTo: it closes a cycle: a -> b -> c -> a.";
+          assert expect "two-Agent cycle, a" (agents { a = agent // { reportsTo = "b"; }; b = agent // { reportsTo = "a"; }; d = agent // { reportsTo = "a"; }; })
+            "agents.a.reportsTo: it closes a cycle: a -> b -> a.";
+          assert expect "two-Agent cycle, b" (agents { a = agent // { reportsTo = "b"; }; b = agent // { reportsTo = "a"; }; d = agent // { reportsTo = "a"; }; })
+            "agents.b.reportsTo: it closes a cycle: b -> a -> b.";
           assert lib.assertMsg (!lib.hasInfix "agents.d." (failures (agents { a = agent // { reportsTo = "b"; }; b = agent // { reportsTo = "a"; }; d = agent // { reportsTo = "a"; }; })))
             "an Agent that only leads into a cycle is not part of it";
           assert expect "self-report" (agents { dev = agent // { reportsTo = "dev"; }; }) "agents.dev.reportsTo: it closes a cycle: dev -> dev.";
