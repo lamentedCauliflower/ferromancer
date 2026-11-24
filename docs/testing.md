@@ -1,15 +1,14 @@
 # Testing
 
-For contributors changing Ferromancer itself. Run the cheapest tier that covers the change, then the next one up. Times are on a 16-core machine; the "before" column is ticket 110's
-baseline, at `74f8fca`. The two cargo rows are warm second runs of each tier (installed, built, cache warm), not a first run after a change; the
-two Nix rows are after a one-line change to `src/main.rs`, which makes a new package, so every check runs.
+For contributors changing Ferromancer itself. Run the cheapest tier that covers the change, then the next one up. Times are rough, on a
+16-core machine: the cargo rows with the cache warm, the Nix rows after a change that rebuilds the package, so every check runs.
 
-| Tier | Command | What it catches | Before | After |
-|---|---|---|---|---|
-| Unit tests | `devenv shell -- cargo test -- --skip testgitea::` | the pure logic and the SQL, each test against a throwaway Postgres (`src/testdb.rs`) | 9.6 s (the whole `cargo test`: there was no scenario tier) | 4.4 s |
-| Scenario tests | `devenv shell -- cargo test testgitea::` | the scheduler, review, Rework, the caps and the delivery flow end to end, against a real Gitea outside any VM (`src/testgitea.rs`) | — (in VMs: `sweep`, `review`, `rework-cap`, `caps`, `flow` took 200–350 s each) | 49 s |
-| One VM check | `time nix build .#checks.x86_64-linux.<name>` | the whole Ferro in a VM. [`nix/boot-test.nix`](../nix/boot-test.nix) lists the checks and what each covers | 276 s (`boot`, package included) | 150 s (17 s package + 133 s `boot`) |
-| Full suite | `time nix flake check -L --keep-going` | all of the above. A line *starting* with `error:` means something failed, whatever the exit code: a passing `-L` log still has Gitea's and the VMs' own `error:` lines | 694 s (11 m 34) | 419 s (7 min) |
+| Tier | Command | What it catches | Time |
+|---|---|---|---|
+| Unit tests | `devenv shell -- cargo test -- --skip testgitea::` | the pure logic and the SQL, each test against a throwaway Postgres (`src/testdb.rs`) | ~5 s |
+| Scenario tests | `devenv shell -- cargo test testgitea::` | the scheduler, review, Rework, the caps and the delivery flow end to end, against a real Gitea outside any VM (`src/testgitea.rs`) | ~50 s |
+| One VM check | `time nix build .#checks.x86_64-linux.<name>` | the whole Ferro in a VM. [`nix/boot-test.nix`](../nix/boot-test.nix) lists the checks and what each covers | 2–5 min |
+| Full suite | `time nix flake check -L --keep-going` | all of the above. A line *starting* with `error:` means something failed, whatever the exit code: a passing `-L` log still has Gitea's and the VMs' own `error:` lines | ~6 min |
 
 `devenv shell -- cargo test` is both cargo tiers together (~53 s), and the `cargo-test` flake check is the same two tiers in the Nix sandbox where
 the guest's own Gitea and Postgres are (about 70 s, a no-op once built).
