@@ -331,7 +331,7 @@ The UI wears the Operator's base16 Deep Oceanic Next palette. Everything that ca
 
 ## Further Notes
 
-- The prototype stays on its branch as a reference for the look, the tree layout and the Pi pane. It is not merged.
+- The prototype was never merged. Its branch (`prototype/web-redesign`, `657bb36`) was deleted once this work landed; the tree layout above is the part of it kept here.
 - The glossary gained **Title** in this design session. The line, the field and the pane are UI terms, not domain terms, and stay out of the glossary.
 - The 6-connection limit is the reason the prototype's per-light flares are not ported. The prototype opened one stream per live Run, which stalls the open pane once about five Runs are live.
 - The v1 spec's Web UI implementation section and its astryx pins should be marked as superseded by this spec when the work lands.
