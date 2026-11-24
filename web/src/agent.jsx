@@ -20,11 +20,12 @@ function Memory({ name, focus }) {
   const [failed, setFailed] = useState(null);
   const box = useRef();
   useEffect(() => { if (focus && memory) box.current.focus(); }, [focus, memory != null]);
+  useEffect(() => { if (text === memory?.content) setText(null); }, [memory]); // after a save, the edit stays until the reload shows it
   if (!memory) return <p>{loading("Chat Memory", error)}</p>;
   const value = text ?? memory.content, size = bytes(value), over = size > memory.max_bytes, dirty = value !== memory.content, last = memory.last_change;
   const save = () =>
     fetch(url, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: value }) })
-      .then((r) => (r.ok ? (setText(null), setFailed(null), refresh()) : failure(r)))
+      .then((r) => (r.ok ? (setFailed(null), refresh()) : failure(r)))
       .catch((e) => setFailed(e.message));
   return (
     <>

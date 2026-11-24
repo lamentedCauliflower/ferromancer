@@ -22,7 +22,7 @@ pub struct Filters {
     /// The issue or pull request number, with `repo` the item (`repo#N`).
     issue: Option<i64>,
     /// `true`: Task Runs only, without the Chat Runs (those that serve a Conversation).
-    task: Option<bool>,
+    pub(crate) task: Option<bool>,
     /// Keyset cursor: only Runs with a smaller id, i.e. the previous page's `next`.
     before: Option<i64>,
     pub(crate) limit: Option<i64>,

@@ -53,8 +53,9 @@ function Tree({ agents, runs, asks, esc, here, flare, named }) {
       if (matchMedia("(max-width: 760px)").matches) el.style.zoom = Math.min(1, el.clientWidth / el.scrollWidth);
     };
     fit();
-    addEventListener("resize", fit);
-    return () => removeEventListener("resize", fit);
+    const watch = new ResizeObserver(fit); // the shell's width: a window resize, and a page scrollbar appearing, which no `resize` tells of
+    watch.observe(box.current.parentElement);
+    return () => watch.disconnect();
   }, [w]);
   // A line stops short of the child's name, which stands over its light.
   const lines = [...kids].flatMap(([p, cs]) => cs.map((c) => {
@@ -79,7 +80,7 @@ function Tree({ agents, runs, asks, esc, here, flare, named }) {
 // What the line says to do: print, open a view, or ask. A view of a numbered thing is looked up first (fresh, never from the cache), so a Run or Conversation
 // that is not there is told on the line rather than shown as an error page, and a Chat Run goes to its Conversation. While a question is asked (confirm.js) the
 // next Enter answers it, whatever the line holds. The keys are a shell's: Tab completes (a second Tab lists the candidates, each further one walks them), ↑/↓ walk the history,
-// Ctrl-C clears the line and Esc the output and leaves the line. `onHint` is told the Agents the line names, as one string of names.
+// Ctrl-C clears the line (copies when text is selected in it) and Esc the output and leaves the line. `onHint` is told the Agents the line names, as one string of names.
 function Line({ path, ferro, onHint }) {
   const [text, setText] = useState("");
   const [out, setOut] = useState("");
@@ -164,6 +165,7 @@ function Line({ path, ferro, onHint }) {
   };
   const keys = (e) => {
     if (e.key === "Enter") return enter();
+    if (e.ctrlKey && e.key === "c" && input.current.selectionStart !== input.current.selectionEnd) return; // the browser copies what is selected
     if (e.key === "Tab" && !e.shiftKey) return (e.preventDefault(), tab());
     tabbed.current = false;
     setOut(""), setList(null);
@@ -227,10 +229,10 @@ export function Shell({ children }) {
   useEffect(() => ask(null), [wanted]); // a question on the line is about the view the Operator left
   const r = route(shown.split("?")[0]);
   const [agents, agentsError] = useJSON("/api/agents", 5000), [latest, runsError] = useJSON("/api/runs?limit=60", 5000);
-  const [asks, asksError] = useJSON("/api/questions", 5000), [esc] = useJSON("/api/escalations", 5000);
+  const [asks, asksError] = useJSON("/api/questions", 5000), [esc, escError] = useJSON("/api/escalations", 5000);
   const runs = latest?.runs;
   const [named, setNamed] = useState(""); // the Agents the line names, as the names with a space between
-  const ferro = { agents, runs, asks, esc, error: agentsError ?? runsError ?? asksError };
+  const ferro = { agents, runs, asks, esc, escError, error: agentsError ?? runsError ?? asksError };
   // The Agent being viewed: the Agent note's own, or the Agent of the open Run or Conversation.
   const [open] = useJSON(r.view === "run" ? `/api/runs/${r.id}` : r.view === "chat" ? `/api/conversations/${r.id}` : null);
   const here = r.view === "agent" ? r.id : open?.agent;

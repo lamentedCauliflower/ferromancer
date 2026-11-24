@@ -103,7 +103,7 @@ struct Detail {
     cap_spent: f64,
     /// The Operator's latest unpause: who and when (RFC 3339, UTC).
     last_unpause: Option<LastUnpause>,
-    /// Newest first; `GET /api/runs?agent=` has the rest.
+    /// Task Runs, newest first; `GET /api/runs?agent=` has the rest.
     runs: Vec<Run>,
 }
 
@@ -119,7 +119,7 @@ async fn detail(State(s): State<Agents>, Path(name): Path<String>) -> Result<Jso
     let a = s.cfg.agents().get(&name).ok_or((StatusCode::NOT_FOUND, format!("no Agent named {name}")))?;
     let h = health(&s.db).await?.remove(&name);
     let mut filters = Filters::default();
-    (filters.agent, filters.limit) = (Some(name.clone()), Some(RECENT_RUNS));
+    (filters.agent, filters.limit, filters.task) = (Some(name.clone()), Some(RECENT_RUNS), Some(true));
     let runs = runs::list(State(s.db.clone()), Query(filters)).await?.0.runs;
     Ok(Json(Detail {
         limits: Limits { daily_cost_cap: a.daily_cost_cap, run_timeout: a.run_timeout, max_concurrent_runs: a.max_concurrent_runs },
@@ -217,6 +217,23 @@ mod tests {
         sqlx::query("update agents_state set paused_until = now() + interval '1 hour' where agent = 'a'").execute(&db).await.unwrap();
         assert!(unpaused(&db, "a", "op").await.unwrap());
         assert!(cap_spent(&db, "a").await.unwrap().abs() < 1e-9);
+    }
+
+    /// The detail's recent Runs are Task Runs (ticket command-line-ui/09a): Chat Runs newer than the Agent's Task Runs do not take their places among the ten.
+    #[tokio::test]
+    async fn the_detail_lists_task_runs_however_many_chat_runs_are_newer() {
+        let (db, _pg) = crate::testdb::migrated().await;
+        let chat: i64 = sqlx::query_scalar("insert into conversations (agent) values ('lead') returning id").fetch_one(&db).await.unwrap();
+        for conversation in std::iter::repeat(None).take(3).chain(std::iter::repeat(Some(chat)).take(12)) {
+            sqlx::query("insert into runs (agent, workspace_user, state, conversation) values ('lead', 'u', 'succeeded', $1)").bind(conversation).execute(&db).await.unwrap();
+        }
+        let cfg = Config::from_value(json!({
+            "operator": "op", "org": "o", "maxConcurrentRuns": 2, "chatIdleSeconds": 30, "runRetentionDays": 30, "piCommand": ["pi"], "modelsFile": "/m", "mirror": {},
+            "agents": { "lead": { "role": "planner", "description": "d", "model": "anthropic/m", "runTimeout": 60 } },
+        })).unwrap();
+        let s = Agents { db, cfg: Arc::new(cfg), wake: Arc::new(Notify::new()), memory_dir: std::env::temp_dir() };
+        let runs = detail(State(s), Path("lead".into())).await.unwrap().0.runs;
+        assert_eq!((runs.len(), json!(runs).as_array().unwrap().iter().all(|r| r["conversation"].is_null())), (3, true), "its three Task Runs, though the last twelve Runs are Chat Runs");
     }
 
     /// `GET /api/agents` and `/api/agents/{name}` carry the Title: the string when set, null when not.

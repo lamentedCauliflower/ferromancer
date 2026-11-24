@@ -18,7 +18,7 @@ export const ISSUES = "/gitea/issues?type=assigned&state=open", PULLS = "/gitea/
 // The open items assigned to the Operator, counted by the API, each a link to Gitea's assigned-to-me view (which lists them: the UI does not).
 export const Escalations = ({ esc }) => <><a href={ISSUES}>{count(esc.issues, "issue")}</a> · <a href={PULLS}>{count(esc.pulls, "pull request")}</a></>;
 
-export function Home({ ferro: { agents, runs, asks, esc, error } }) {
+export function Home({ ferro: { agents, runs, asks, esc, escError, error } }) {
   if (!agents || !runs || !asks) return <section className="runs note home"><p>{loading("the home note", error)}</p></section>;
   const going = runs.filter(live), paused = agents.filter((a) => a.paused), sick = agents.filter((a) => !a.healthy);
   const escalated = esc && esc.issues + esc.pulls > 0;
@@ -33,7 +33,7 @@ export function Home({ ferro: { agents, runs, asks, esc, error } }) {
       {paused.map((a) => <p key={a.name} className="bad"><To to={`/agents/${a.name}`}>{a.name}</To> is paused until {utc(a.paused_until)}. Type <button onClick={() => ask(unpauseConfirm(a.name))}>agent unpause {a.name}</button>.</p>)}
       {sick.map((a) => <p key={a.name} className="bad"><To to={`/agents/${a.name}`}>{a.name}</To> is broken: {a.reason}.</p>)}
       {escalated && <p className="bad"><a href={ISSUES}>{count(esc.issues, "issue")}</a> and <a href={PULLS}>{count(esc.pulls, "pull request")}</a> are assigned to you in Gitea.</p>}
-      {!asks.length && !paused.length && !sick.length && !escalated && <p>Nothing needs you.</p>}
+      {!asks.length && !paused.length && !sick.length && !escalated && (esc || escError) && <p>Nothing needs you.</p>}
     </section>
   );
 }

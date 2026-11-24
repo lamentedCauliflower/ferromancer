@@ -91,8 +91,12 @@ export function useJSON(url, every) {
   if (state.url !== url) setState({ data: cached(url), url, error: null });
   useEffect(() => {
     if (!url) return;
-    let stale = false;
-    const load = () => getJSON(url).then((data) => !stale && setState({ data, url, error: null }), (e) => !stale && setState((s) => ({ ...s, error: e.message })));
+    let stale = false, out = false; // out: a request is on its way, and a poll does not send another (a hung server would be sent one more every tick)
+    const load = () => {
+      if (out) return;
+      out = true;
+      getJSON(url).then((data) => !stale && setState({ data, url, error: null }), (e) => !stale && setState((s) => ({ ...s, error: e.message }))).finally(() => (out = false));
+    };
     load();
     loaders.add(load);
     const t = every && setInterval(load, every);

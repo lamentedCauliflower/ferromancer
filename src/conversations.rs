@@ -245,7 +245,6 @@ async fn answer(State(s): State<Chats>, Path((id, qid)): Path<(i64, String)>, Js
 mod tests {
     use super::*;
 
-    /// A real Pi session's lines (docs/session-format.md) and the fake Pi's flatter one: the messages in order, each tool call with its result, the rest skipped.
     /// `GET /api/questions`: the open questions of every Conversation (six here, more than the four the prototype looked at), each with its Conversation and Agent, newest first;
     /// an answered one and one whose Run is over are left out.
     #[tokio::test]
@@ -272,6 +271,7 @@ mod tests {
         assert_eq!(got.len(), 5);
     }
 
+    /// A real Pi session's lines (docs/session-format.md) and the fake Pi's flatter one: the messages in order, each tool call with its result, the rest skipped.
     #[test]
     fn a_session_becomes_the_chat_items_it_holds() {
         let session = [

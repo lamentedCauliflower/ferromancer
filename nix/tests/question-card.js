@@ -40,6 +40,7 @@ const history = [
 ];
 // Chat Memory (ticket 58): the mock's file for the chatable Agent "boss", and every PUT it receives.
 const memContent = "# Notes\ntabs, not spaces";
+let memDelay = 0; // ms the memory GET waits to answer
 let memory = { content: memContent, max_bytes: 16384, last_change: { at: 1767225600, conversation: 2, actor: null } };
 const memPuts = [];
 const posts = {}; // question id to the bodies posted for it
@@ -74,7 +75,7 @@ const emit = (id, index, item) => streamsOf[id].filter((r) => openStreams.has(r)
 const detail = (id, state) => ({ id, agent: "dev", state, trigger: "issue", repo: "ferro/r", issue: 1, started_at: "2026-01-01T00:00:00Z", ended_at: state === "running" ? null : "2026-01-01T00:01:00Z", exit_reason: null, conversation: null, item_url: "http://x/i", tokens: null, cost: null, transcript: [], transcript_expired: false, retention_days: 30 });
 const unpauses = []; // every POST to an Agent's unpause URL
 let paused = true; // the mock Agent "pa"'s pause, which the unpause POST lifts
-const agent = (name, p, last) => ({ name, role: "implementer", description: "d", reports_to: null, model: "m", chatable: false, healthy: true, reason: null, paused: p, paused_until: p ? "2099-01-01T00:00:00Z" : null, limits: { daily_cost_cap: 1, run_timeout: 60, max_concurrent_runs: null }, spent_today: 2, cap_spent: last ? 0 : 2, last_unpause: last, runs: [{ ...row(31, name, "failed", "issue"), conversation: null }, { ...row(32, name, "running", null), conversation: 1 }] });
+const agent = (name, p, last) => ({ name, role: "implementer", description: "d", reports_to: null, model: "m", chatable: false, healthy: true, reason: null, paused: p, paused_until: p ? "2099-01-01T00:00:00Z" : null, limits: { daily_cost_cap: 1, run_timeout: 60, max_concurrent_runs: null }, spent_today: 2, cap_spent: last ? 0 : 2, last_unpause: last, runs: [{ ...row(31, name, "failed", "issue"), conversation: null }] }); // the API lists the Agent's Task Runs only
 const expired = { ...detail(10, "succeeded"), exit_reason: "completed", transcript: null, transcript_expired: true, retention_days: 45 };
 const liveRun = (id) => ({ ...detail(id, runState[id]), cost: id === 8 ? cost8 : null, exit_reason: runState[id] === "cancelled" ? "cancelled by the Operator" : null, transcript: [say("user", "the saved prompt")] });
 const run9 = () => ({ ...detail(9, "succeeded"), exit_reason: "completed", cost: 0.0123, conversation: run9Chat ? 1 : null, transcript: [say("user", "fix the bug in x"), say("assistant", "**Fixed** it.\nSecond line\n\n<img src=x onerror=\"window.pwned=4\">"), tool("t1", "ls", "a\nb"), tool("t2", "make", lines8), tool("t3", "false", "boom", true), tool("t4", "sleep 9", null)] });
@@ -85,6 +86,7 @@ let liveBoss = true, slowOk = 0, slowList = false, bigTree = false;
 // The home note (ticket command-line-ui/08): the open questions the API lists (`asked`), the Escalation counts, a calm Ferro (every Agent healthy and unpaused), and the
 // Runs (live, or finished) added to the latest ones.
 let asks = [], esc = { issues: 2, pulls: 1 }, calm = false, extraRuns = [];
+let holdEsc = false, escRequests = 0; const heldEsc = []; // a Gitea that does not answer: /api/escalations is left open (and counted) while holdEsc is set
 const asked = (id, conversation, agent, title) => ({ run: 7, id, kind: "confirm", title, options: [], conversation, agent });
 const summary = (name, role, reports_to, extra = {}) => ({ ...agent(name, false, null), role, reports_to, ...extra });
 // bigTree: the 15 Agents the layout is for: boss over three leads, each over four implementers.
@@ -158,7 +160,7 @@ const server = http.createServer((req, res) => {
     if (req.url === "/api/runs/9999") return res.writeHead(404).end("no such Run");
     if (req.url === "/api/runs/99999999999999999999999") return res.writeHead(400).end("invalid id"); // the API's Path<i64> refuses it
     if (req.url === "/api/agents/ok" && slowOk) return setTimeout(() => res.end(JSON.stringify(agent("ok", false, null))), slowOk);
-    if (req.url === "/api/escalations") return res.end(JSON.stringify(esc));
+    if (req.url === "/api/escalations") return escRequests++, holdEsc ? heldEsc.push(res) : res.end(JSON.stringify(esc));
     if (req.url === "/api/questions") return res.end(JSON.stringify(asks));
     if (req.url === "/api/runs/10") return res.end(JSON.stringify(expired));
     if (req.url === "/api/runs/9") return res.end(JSON.stringify(run9()));
@@ -174,7 +176,7 @@ const server = http.createServer((req, res) => {
     if (req.url === "/api/agents/ok") return res.end(JSON.stringify(agent("ok", false, null)));
     if (req.url === "/api/agents/boss") return res.end(JSON.stringify({ ...agent("boss", false, null), chatable: true, title: "Lead planner" }));
     if (req.url === "/api/agents/sick") return res.end(JSON.stringify({ ...agent("sick", false, null), healthy: false, reason: "no key" }));
-    if (req.url === "/api/agents/boss/memory" && req.method === "GET") return res.end(JSON.stringify(memory));
+    if (req.url === "/api/agents/boss/memory" && req.method === "GET") return setTimeout(() => res.end(JSON.stringify(memory)), memDelay);
     if (req.url === "/api/agents/boss/memory" && req.method === "PUT") {
       const given = JSON.parse(body);
       memPuts.push(given);
@@ -586,7 +588,13 @@ server.listen(0, "127.0.0.1", async () => {
   await noteIn(`${Buffer.byteLength(edited)} / 16384 bytes`);
   assert(!(await note()).includes("Over the cap") && (await note()).includes("not saved yet"));
   await until(`!${disabled(save)}`, "save enabled under the cap");
+  // The editor never goes back to the old text while the reload is on its way (ticket command-line-ui/09a).
+  memDelay = 600;
   await ev(`${save}.click()`);
+  const seen = new Set();
+  for (let i = 0; i < 200 && !(await note()).includes("by the Operator (op)"); i++) (seen.add(await ev(`document.querySelector(".note textarea").value`)), await sleep(25));
+  memDelay = 0;
+  assert.deepStrictEqual([...seen], [edited], "between the PUT and the reloaded memory the textarea reads what was saved");
   await until(`!document.querySelector(".note").innerText.includes("Conversation #2")`, "the last change replaced");
   await noteIn("by the Operator (op)");
   assert(!(await note()).includes("not saved yet"));
@@ -911,6 +919,21 @@ server.listen(0, "127.0.0.1", async () => {
   esc = { issues: 1, pulls: 0 };
   await homeIs(["No Task Run is going, and nobody is talking with you.", "1 issue and 0 pull requests are assigned to you in Gitea."]);
   assert.deepStrictEqual(await escLinks(), [["1 issue", issues], ["0 pull requests", pulls]]);
+  // Until /api/escalations has answered once, the note does not say "Nothing needs you." (it does not know), and the poll never has a second request out while the first is:
+  // a Gitea that hangs would otherwise use up the page's connections, one more every 5 s (ticket command-line-ui/09a).
+  // (The browser's cache is off for it: with it on, Chromium queues a second request for a URL whose first is still out, and the server would never see it.)
+  esc = { issues: 0, pulls: 0 }; holdEsc = true; escRequests = 0;
+  await cdp("Network.enable", {});
+  await cdp("Network.setCacheDisabled", { cacheDisabled: true });
+  await open("/");
+  await until(`document.querySelector(".home p")?.innerText.startsWith("No Task Run is going")`, "the home note while Gitea has not answered");
+  await sleep(5600); // past the 5 s poll
+  assert(!(await ev("document.body.innerText")).includes("Nothing needs you."), "no claim that nothing needs the Operator before the Escalations are known");
+  assert.strictEqual(escRequests, 1, "no second request to /api/escalations while the first is out");
+  holdEsc = false;
+  await cdp("Network.setCacheDisabled", { cacheDisabled: false });
+  heldEsc.splice(0).forEach((r) => r.end(JSON.stringify(esc)));
+  await homeIs(["No Task Run is going, and nobody is talking with you.", "Nothing needs you."]);
   // The ticker: the last 6 finished Task Runs, never a Chat Run (63) nor a seventh (66, 67), each a link coloured by state: clay for a Run that failed, timed out or was interrupted.
   const ticker = () => ev(`[...document.querySelectorAll("footer a")].map((a) => [a.getAttribute("href"), a.innerText, getComputedStyle(a).color])`);
   const [clay, dimmed] = ["rgb(211, 70, 77)", "rgb(0, 147, 163)"];
@@ -1206,9 +1229,16 @@ server.listen(0, "127.0.0.1", async () => {
   await cdp("Page.removeScriptToEvaluateOnNewDocument", { identifier: nostore });
   await ready();
 
-  // Ctrl-C clears the line (and the output with it); Esc clears the output and leaves the line, with what was typed still in it.
+  // Ctrl-C clears the line (and the output with it); Esc clears the output and leaves the line, with what was typed still in it. With text selected in the line it is
+  // the browser's copy, and clears nothing (ticket command-line-ui/09a).
   await submit("zzz");
   await outputHas("no such command: zzz");
+  await ev(`document.querySelector(${JSON.stringify(LINE)}).select()`);
+  await ctrlC();
+  await sleep(200);
+  assert.strictEqual(await lineValue(), "zzz", "Ctrl-C with a selection leaves the line");
+  assert((await output()).includes("no such command: zzz"), "and the output");
+  await ev(`(l => l.setSelectionRange(3, 3))(document.querySelector(${JSON.stringify(LINE)}))`);
   assert.strictEqual(await lineValue(), "zzz");
   await ctrlC();
   await lineIs("");
@@ -1322,6 +1352,11 @@ server.listen(0, "127.0.0.1", async () => {
   assert.strictEqual(await ev("document.documentElement.scrollWidth <= innerWidth"), true, "15 Agents: no sideways scroll of the page");
   assert.strictEqual(await ev(`(e => e.scrollWidth <= e.clientWidth)(document.querySelector('[aria-label="Agents"]'))`), true, "15 Agents: the tree fits its box");
   assert.deepStrictEqual(await ev(`["dev11", "dev34"].map((n) => { const r = document.querySelector('a[aria-label^="' + n + ',"]').getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth; })`), [true, true], "15 Agents: the outer lights are on screen");
+  // The page then grows a vertical scrollbar (more to say in the answer than the viewport holds), which narrows the tree's box without a resize of the window: it fits again.
+  await ev(`document.querySelector("main").style.minHeight = "2000px"`);
+  assert.strictEqual(await ev("document.documentElement.scrollHeight > innerHeight"), true, "the page scrolls");
+  await sleep(300);
+  assert.strictEqual(await ev(`(e => e.scrollWidth <= e.clientWidth)(document.querySelector('[aria-label="Agents"]'))`), true, "15 Agents: the tree fits its box beside the page's scrollbar");
   bigTree = false;
   await cdp("Emulation.clearDeviceMetricsOverride", {});
 
