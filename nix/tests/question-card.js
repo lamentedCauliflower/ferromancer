@@ -1,10 +1,11 @@
-// The built SPA in headless Chromium (argv: chromium, the built web assets) against a mock API. The chat page: after a "reload" the Run
-// is found from the pending question and its stream replays the questions, and each kind of card is answered through the page itself.
+// The built SPA in headless Chromium (argv: chromium, the built web assets) against a mock API. The Conversation pane (ticket command-line-ui/06, replacing the chat page):
+// after a reload the live Run is found from the Conversation, its saved transcript is drawn until its stream replays the questions, and each kind of question is answered
+// in the pane (keys, click, typed text, Esc); the composer's keys; `chat <name> [message]`, `chat <id>` and `chats [--agent A]`; Markdown, with HTML in it never an element.
 // The Agent page (ticket 44): an unpaused Agent has no Unpause button; a paused one has it, declining the confirmation posts nothing, and confirming POSTs to
 // the Agent's unpause URL and the page then shows it unpaused, with the last unpause (who, when).
-// The header's Escalation count (ticket 45): the figures render and each links to its assigned-to-me view in Gitea.
-// The Conversation list and history (ticket 54): every Conversation, newest first with its title, and opening one shows its session's messages
-// and tool calls rendered as the live chat renders them.
+// The Escalation count (ticket 45, still the old header's until ticket 08): the figures render and each links to its assigned-to-me view in Gitea.
+// The Conversation list and history (ticket 54, now `chats` and the pane): every Conversation, newest first with its title, and opening one shows its session's
+// messages and tool calls rendered as the live chat renders them.
 // The Chat Memory editor (ticket 58): the Agent page loads a chatable Agent's memory with its byte counter and when and in which Conversation it last
 // changed, a save PUTs the whole text and the last change then names the Operator, and over the cap the counter says so and Save sends nothing.
 // A `memory` tool call in a Conversation shows as a Chat Memory event of its own, not as an ordinary tool call.
@@ -22,10 +23,8 @@ const [chromium, dist] = process.argv.slice(2);
 const q = (id, kind, title, options = [], answer = null) => ({ type: "question", id, kind, title, options, answer });
 const items = [
   q("q1", "choice", "Which colour?", ["red", "blue"]), q("q2", "confirm", "Sure?"), q("q3", "text", "Your name?"),
-  q("q4", "confirm", "Already done?", [], { confirmed: false }), q("q5", "choice", "Skip this?", ["a"]),
+  q("q4", "confirm", "Already done?", [], { confirmed: false }), q("q5", "choice", "Skip this?", ["a"]), q("q6", "choice", "Pick one", ["x", "y"]),
 ];
-const conversation = (id, title, updated_at) => ({ id, agent: "dev", title, created_at: "2026-01-01T00:00:00Z", updated_at });
-const conversations = [conversation(1, "earlier hello", "2026-01-02T00:00:00Z"), conversation(2, "an older question", "2026-01-01T00:00:00Z")];
 const history = [
   { type: "message", role: "user", text: "earlier hello" },
   { type: "message", role: "assistant", text: "earlier reply" },
@@ -45,6 +44,20 @@ const runState = { 8: "running", 13: "running" };
 const eventRequests = [], openStreams = new Set(), streamsOf = { 8: [], 13: [] }, listPolls = []; // every /events request, the open ones, and each live Run's
 const tool = (id, command, result, is_error = false) => ({ type: "tool_call", id, name: "bash", args: { command }, result, is_error });
 const say = (role, text) => ({ type: "message", role, text });
+// The Conversations (ticket command-line-ui/06): 1 has a live Chat Run (7), whose saved transcript is only its first question until the stream replays them all;
+// 2 and 3 have none. A Conversation started on the line is added (41...), and each message sent starts a Chat Run (51...) or goes to the one it has.
+const conversation = (id, agent, title, updated_at, run, history) => ({ id, agent, title, created_at: "2026-01-01T00:00:00Z", updated_at, run, history });
+const convs = {
+  1: conversation(1, "dev", "earlier hello", "2026-01-02T00:00:00Z", 7, history),
+  2: conversation(2, "dev", "an older question", "2026-01-01T00:00:00Z", null, [say("user", "an older question"), say("assistant", "an older answer")]),
+  3: conversation(3, "boss", null, "2025-12-31T00:00:00Z", null, []),
+};
+const chatRuns = { 7: { conv: 1, items, saved: [items[0]] } }, chatStreams = {};
+const chatEmit = (run, index, item) => (chatStreams[run] ?? []).filter((r) => !r.destroyed).forEach((r) => r.write(`event: item\nid: ${index + 1}\ndata: ${JSON.stringify({ index, item })}\n\n`));
+const markdown = "**bold** text\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n<img src=x onerror=\"window.pwned=1\">\n\n<script>window.pwned=2</script>\n\n[x](javascript:window.pwned=3)";
+const replyTo = (t) => (t.includes("markdown") ? [say("assistant", markdown)] : t.includes("slow") ? [say("assistant", "On it."), tool("s1", "sleep 9", null)] : [say("assistant", "Hello back.")]);
+const created = [], messages = []; // the Agents Conversations were started with, and every message sent
+let streamDelay = 0; // ms a Chat Run's stream waits to replay
 const lines8 = Array.from({ length: 8 }, (_, i) => `line ${i + 1}`).join("\n");
 const streamed8 = [say("user", "fix the bug in x"), say("assistant", "Reading the code."), tool("t1", "ls", null)]; // what Run 8's stream says on connect
 const emit = (id, index, item) => streamsOf[id].filter((r) => openStreams.has(r)).forEach((r) => r.write(`event: item\nid: ${index + 1}\ndata: ${JSON.stringify({ index, item })}\n\n`));
@@ -54,7 +67,7 @@ let paused = true; // the mock Agent "pa"'s pause, which the unpause POST lifts
 const agent = (name, p, last) => ({ name, role: "implementer", description: "d", reports_to: null, model: "m", chatable: false, healthy: true, reason: null, paused: p, paused_until: p ? "2099-01-01T00:00:00Z" : null, limits: { daily_cost_cap: 1, run_timeout: 60, max_concurrent_runs: null }, spent_today: 2, cap_spent: last ? 0 : 2, last_unpause: last, runs: [] });
 const expired = { ...detail(10, "succeeded"), exit_reason: "completed", transcript: null, transcript_expired: true, retention_days: 45 };
 const liveRun = (id) => ({ ...detail(id, runState[id]), exit_reason: runState[id] === "cancelled" ? "cancelled by the Operator" : null, transcript: [say("user", "the saved prompt")] });
-const run9 = () => ({ ...detail(9, "succeeded"), exit_reason: "completed", cost: 0.0123, conversation: run9Chat ? 1 : null, transcript: [say("user", "fix the bug in x"), say("assistant", "Fixed it.\nSecond line"), tool("t1", "ls", "a\nb"), tool("t2", "make", lines8), tool("t3", "false", "boom", true), tool("t4", "sleep 9", null)] });
+const run9 = () => ({ ...detail(9, "succeeded"), exit_reason: "completed", cost: 0.0123, conversation: run9Chat ? 1 : null, transcript: [say("user", "fix the bug in x"), say("assistant", "**Fixed** it.\nSecond line\n\n<img src=x onerror=\"window.pwned=4\">"), tool("t1", "ls", "a\nb"), tool("t2", "make", lines8), tool("t3", "false", "boom", true), tool("t4", "sleep 9", null)] });
 const chatRun = { ...detail(20, "running"), trigger: null, repo: null, issue: null, item_url: null, conversation: 1 };
 // The command line (ticket command-line-ui/02): the Agents as the tree draws them (boss over nap, sick, dev and pa; ok under "you"), the latest Runs
 // (boss has a live one until `liveBoss` is cleared), and a slow Agent page (`slowOk` ms) for the old-view-held check.
@@ -91,8 +104,35 @@ const server = http.createServer((req, res) => {
     const [, , , , , qid] = req.url.split("/");
     if (req.url.endsWith("/events")) eventRequests.push(req.url);
     if (req.url === "/api/runs?limit=60") listPolls.push(Date.now());
-    if (req.url === "/api/conversations") return res.end(JSON.stringify(conversations));
-    if (req.url === "/api/conversations/1") return res.end(JSON.stringify({ ...conversations[0], run: 7, history }));
+    const [conv, sent, chat] = [req.url.match(/^\/api\/conversations\/(\d+)$/), req.url.match(/^\/api\/conversations\/(\d+)\/messages$/), req.url.match(/^\/api\/runs\/(\d+)(\/events)?$/)];
+    if (req.url === "/api/conversations" && req.method === "GET") return res.end(JSON.stringify(Object.values(convs).sort((a, b) => b.updated_at.localeCompare(a.updated_at)).map(({ run, history, ...c }) => c)));
+    if (req.url === "/api/conversations") { // start one: only boss and dev are chatable
+      const a = JSON.parse(body).agent;
+      created.push(a);
+      if (a === "nobody") return res.writeHead(404).end("no Agent named nobody");
+      if (!["boss", "dev"].includes(a)) return res.writeHead(422).end(`${a} is not chatable`);
+      const id = Math.max(40, ...Object.keys(convs)) + 1;
+      convs[id] = conversation(id, a, null, new Date().toISOString(), null, []);
+      return res.writeHead(201).end(JSON.stringify({ id, agent: a }));
+    }
+    if (conv) return convs[conv[1]] ? res.end(JSON.stringify(convs[conv[1]])) : res.writeHead(404).end(`no Conversation ${conv[1]}`);
+    if (sent) { // a message goes to the Conversation's live Chat Run, or starts one
+      const [id, text] = [+sent[1], JSON.parse(body).text], c = convs[id];
+      messages.push({ conv: id, text });
+      c.title ??= text;
+      if (c.run == null) chatRuns[c.run = 50 + messages.length] = { conv: id, items: [] };
+      const r = chatRuns[c.run], at = r.items.length;
+      r.items.push(say("user", text), ...replyTo(text));
+      r.items.slice(at).forEach((it, i) => chatEmit(c.run, at + i, it));
+      return res.writeHead(202).end(JSON.stringify({ run: c.run }));
+    }
+    if (chat && chatRuns[chat[1]]) {
+      const [id, r] = [+chat[1], chatRuns[chat[1]]];
+      if (!chat[2]) return res.end(JSON.stringify({ ...detail(id, "running"), trigger: null, repo: null, issue: null, item_url: null, conversation: r.conv, tokens: 1500, cost: 0.0123, transcript: r.saved ?? r.items }));
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      (chatStreams[id] ??= []).push(res);
+      return setTimeout(() => r.items.forEach((item, index) => chatEmit(id, index, item)), streamDelay); // left open, like a live Run
+    }
     if (req.url === "/api/agents" && slowList) return setTimeout(() => res.end(JSON.stringify(agentList())), 1500);
     if (req.url === "/api/agents") return res.end(JSON.stringify(agentList()));
     if (req.url === "/api/agents/nobody") return res.writeHead(404).end("no such Agent");
@@ -102,10 +142,6 @@ const server = http.createServer((req, res) => {
     if (req.url === "/api/runs/99999999999999999999999") return res.writeHead(400).end("invalid id"); // the API's Path<i64> refuses it
     if (req.url === "/api/agents/ok" && slowOk) return setTimeout(() => res.end(JSON.stringify(agent("ok", false, null))), slowOk);
     if (req.url === "/api/escalations") return res.end(JSON.stringify({ issues: 2, pulls: 1 }));
-    if (req.url === "/api/runs/7/events") {
-      res.writeHead(200, { "content-type": "text/event-stream" });
-      return items.forEach((item, index) => res.write(`event: item\nid: ${index + 1}\ndata: ${JSON.stringify({ index, item })}\n\n`)); // left open, like a live Run
-    }
     if (req.url === "/api/runs/10") return res.end(JSON.stringify(expired));
     if (req.url === "/api/runs/9") return res.end(JSON.stringify(run9()));
     if (req.url === "/api/runs/20") return res.end(JSON.stringify(chatRun));
@@ -183,55 +219,192 @@ server.listen(0, "127.0.0.1", async () => {
   const dialogs = []; let accept = false;
   ws.addEventListener("message", m => { const r = JSON.parse(m.data); if (r.method === "Page.javascriptDialogOpening") { dialogs.push(r.params.message); cdp("Page.handleJavaScriptDialog", { accept }); } });
   await cdp("Page.enable", {});
-  await cdp("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/chat` });
-  // The list: both Conversations, each linked by its title, in the API's order (the newest activity first).
-  await text("an older question");
-  assert((await ev("document.body.innerText")).indexOf("earlier hello") < (await ev("document.body.innerText")).indexOf("an older question"));
-  assert.strictEqual(await ev(`[...document.querySelectorAll("a")].filter(a => a.textContent === "earlier hello").map(a => a.getAttribute("href"))[0]`), "/chat/1");
-  await cdp("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/chat/1` });
-  // Its history from the session file, rendered like the live chat, and no error about loading it.
-  for (const t of ["earlier hello", "earlier reply"]) await text(t);
-  await text("bash");
-  // A Chat Memory change is a visible event of the Conversation, not just another tool call (ticket 58).
-  await text("Chat Memory updated");
-  await text("Memory saved.");
-  assert(!(await ev("document.body.innerText")).includes("Could not load the Conversation"));
-  for (const t of ["Which colour?", "Sure?", "Your name?", "Already done?", "Skip this?"]) await text(t);
-  // The header's Escalation count (ticket 45): the open items assigned to the Operator, each figure linking to its assigned-to-me view in Gitea.
+  // The command line over the field (ticket command-line-ui/02).
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const open = async (p) => (await cdp("Page.navigate", { url: base + p }), await text(`ferro:${p}$`));
+  const LINE = `input[aria-label="Command line"]`;
+  const light = (name) => `a[aria-label^="${name},"]`;
+  const rect = (sel) => ev(`(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; })()`);
+  const key = async (k, extra = {}) => { await cdp("Input.dispatchKeyEvent", { type: "keyDown", key: k, ...extra }); await cdp("Input.dispatchKeyEvent", { type: "keyUp", key: k }); };
+  const enter = () => key("Enter", { code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
+  // Typed key by key, over whatever the line holds, as the Operator would.
+  const typed = async (s) => { await ev(`(() => { const l = document.querySelector(${JSON.stringify(LINE)}); l.focus(); l.select(); })()`); for (const c of s) await key(c, { text: c }); };
+  const submit = async (s) => (await typed(s), await enter());
+  const output = () => ev(`document.querySelector("output")?.innerText ?? ""`);
+  const lineValue = () => ev(`document.querySelector(${JSON.stringify(LINE)}).value`);
+  const pathname = () => ev("location.pathname");
+  const outputHas = (t) => until(`document.querySelector("output")?.innerText.includes(${JSON.stringify(t)})`, `${t} in the output area`);
+
+  const paneText = () => ev(`document.querySelector(".pi")?.innerText ?? ""`);
+  const paneIn = (t) => until(`document.querySelector(".pi")?.innerText.includes(${JSON.stringify(t)})`, `${t} in the pane`);
+  const footer = () => ev(`[...document.querySelectorAll(".pi-footer-row span")].map((s) => s.innerText)`);
+  const flaring = () => ev(`Object.fromEntries([...document.querySelectorAll("a.node")].map((a) => [a.getAttribute("aria-label").split(",")[0], a.querySelector(".dot").getAnimations().length]))`);
+  const background = (sel) => ev(`getComputedStyle(document.querySelector(${JSON.stringify(sel)})).backgroundColor`);
+
+  // `chats` (ticket command-line-ui/06, replacing the Conversation list of ticket 54): the most recently used first, each with its Agent and its title ("nothing yet"
+  // for none), each a link; `--agent` narrows it.
+  const chatRows = () => ev(`[...document.querySelectorAll(".chats a.run")].map((a) => [a.getAttribute("href"), a.querySelector(".agent").innerText, a.querySelector(".item").innerText])`);
+  const chatList = async (command, search, title, n) => {
+    await submit(command);
+    await until(`location.pathname === "/chat" && location.search === ${JSON.stringify(search)} && document.querySelector(".chats h1")?.innerText === ${JSON.stringify(title)} && document.querySelectorAll(".chats a.run, .chats p").length === ${n}`, `${command} to ${search} titled ${title}`);
+    return chatRows();
+  };
+  await open("/chat");
+  await until(`document.querySelectorAll(".chats a.run").length === 3`, "the Conversations");
+  assert.strictEqual(await ev(`document.querySelector(".chats h1").innerText`), "Conversations");
+  const all3 = [["/chat/1", "dev", "earlier hello"], ["/chat/2", "dev", "an older question"], ["/chat/3", "boss", "nothing yet"]];
+  assert.deepStrictEqual(await chatRows(), all3);
+  assert.deepStrictEqual(await chatList("chats --agent boss", "?agent=boss", "Conversations with boss", 1), [all3[2]]);
+  assert.deepStrictEqual(await chatList("chats --agent nobody", "?agent=nobody", "Conversations with nobody", 1), []);
+  assert.strictEqual(await ev(`document.querySelector(".chats p").innerText`), "No Conversations.");
+  assert.deepStrictEqual(await chatList("chats", "", "Conversations", 3), all3);
+  await ev(`document.querySelector('.chats a[href="/chat/2"]').click()`);
+  await until(`location.pathname === "/chat/2"`, "a click on a Conversation");
+
+  // The Conversation pane (ticket 06). Conversation 1 has a live Chat Run (7) whose stream replays its questions 1.5 s after the page opens: until then the pane draws
+  // the history (the session file) and the Run's saved transcript, so a live Conversation never opens empty. It is a fresh page load each time, as after a reload.
+  streamDelay = 1500;
+  await open("/chat/1");
+  for (const t of ["earlier hello", "earlier reply", "Which colour?"]) await paneIn(t);
+  assert(!(await paneText()).includes("Sure?"), "the stream has not replayed yet");
+  // The header: the Agent with its Role, the Conversation, when it started; and `close`, back to the Conversations.
+  assert.strictEqual(await ev(`document.querySelector(".pi-start span").innerText`), "dev, implementer · Conversation 1 · started 2026-01-01 00:00 UTC");
+  assert.strictEqual(await ev(`document.querySelector(".pi-start a.pi-close").getAttribute("href")`), "/chat");
+  // The Operator's message on a block and the Agent's as Markdown; a tool call is a box with its output; a Chat Memory update is an event of its own, not a box.
+  assert.strictEqual(await ev(`document.querySelector(".pi-user").innerText`), "earlier hello");
+  assert.strictEqual(await ev(`document.querySelector(".pi-asst").textContent`), "earlier reply");
+  assert.strictEqual(await background(".pi-user") !== "rgba(0, 0, 0, 0)" && await background(".pi-asst"), "rgba(0, 0, 0, 0)", "the Operator's message sits on a block, the Agent's does not");
+  assert.deepStrictEqual(await ev(`[...document.querySelectorAll(".pi-tool")].map((t) => t.querySelector(".pi-tool-title").innerText + "|" + t.querySelector(".pi-out").innerText)`), ["$ id|root"]);
+  assert.deepStrictEqual(await ev(`[...document.querySelectorAll(".pi-memory")].map((e) => e.innerText)`), ["Chat Memory updated Memory saved."]);
+  // The stream replays the Run's questions: each is drawn, and only that Conversation's Agent's light flares for them.
+  await paneIn("Sure?");
+  await until(`document.querySelector('a[aria-label^="dev,"] .dot').getAnimations().length > 0`, "dev's light flaring");
+  assert.deepStrictEqual(Object.entries(await flaring()).filter(([, n]) => n).map(([a]) => a), ["dev"], "only the Conversation's Agent flares");
+  streamDelay = 0;
+  // The footer: the Agent is here, with what the Run has used since it joined, and the model.
+  assert.deepStrictEqual(await footer(), ["dev is here · 1.5k tokens · $0.012 since it joined", "acme/mk1"]);
+  // ask_operator. A question the stream says is answered is read-only: no selector, the answer shown.
+  const ask = (t) => `[...document.querySelectorAll(".pi-ask")].find((e) => e.querySelector(".pi-ask-title").textContent === ${JSON.stringify(t)})`;
+  const answeredAs = (t) => ev(`[...document.querySelectorAll(".pi-custom")].map((e) => e.innerText).find((x) => x.startsWith("asked ${t}"))`);
+  const answered = (t, a) => until(`[...document.querySelectorAll(".pi-custom")].some((e) => e.innerText === ${JSON.stringify(`asked ${t} → ${a}`)})`, `${t} answered ${a}`);
+  assert.strictEqual(await answeredAs("Already done?"), "asked Already done? → No");
+  assert.strictEqual(await ev(`!!${ask("Already done?")}`), false);
+  // A choice: ↑/↓ move the → (and stop at the ends), Enter answers with the chosen option.
+  const arrow = (k, code) => key(k, { code: k, windowsVirtualKeyCode: code });
+  const chosen = (t) => ev(`${ask(t)}.querySelector(".pi-opt.on").innerText.trim()`);
+  await ev(`${ask("Which colour?")}.focus()`);
+  assert.strictEqual(await chosen("Which colour?"), "→ red");
+  await arrow("ArrowDown", 40); await arrow("ArrowDown", 40);
+  assert.strictEqual(await chosen("Which colour?"), "→ blue");
+  await arrow("ArrowUp", 38);
+  assert.strictEqual(await chosen("Which colour?"), "→ red");
+  await arrow("ArrowDown", 40);
+  await enter();
+  await answered("Which colour?", "blue");
+  assert.deepStrictEqual(posts.q1, [{ value: "blue" }]);
+  // A click answers too (a confirm's Yes); a 409 says so and leaves the question closed, the keys with it.
+  await ev(`[...${ask("Sure?")}.querySelectorAll(".pi-opt")].find((o) => o.innerText.includes("Yes")).click()`);
+  await until(`${ask("Sure?")}.innerText.includes("Already answered")`, "Already answered");
+  assert.deepStrictEqual(posts.q2, [{ confirmed: true }]);
+  await ev(`${ask("Sure?")}.focus()`);
+  await enter();
+  await sleep(200);
+  assert.strictEqual(posts.q2.length, 1, "a taken question posts nothing more");
+  await ev(`[...${ask("Pick one")}.querySelectorAll(".pi-opt")].find((o) => o.innerText.includes("y")).click()`);
+  await answered("Pick one", "y");
+  assert.deepStrictEqual(posts.q6, [{ value: "y" }]);
+  // A text question takes a typed answer.
+  await ev(`${ask("Your name?")}.querySelector("input").focus()`);
+  for (const c of "Ada") await key(c, { text: c });
+  await enter();
+  await answered("Your name?", "Ada");
+  assert.deepStrictEqual(posts.q3, [{ value: "Ada" }]);
+  // Esc leaves it unanswered: the Agent is told it was cancelled. An answered question posts nothing. Focus returns to the composer.
+  await ev(`${ask("Skip this?")}.focus()`);
+  await key("Escape", { code: "Escape", windowsVirtualKeyCode: 27 });
+  await answered("Skip this?", "cancelled");
+  assert.deepStrictEqual(posts.q5, [{ cancelled: true }]);
+  assert(!posts.q4, "an answered question posts nothing");
+  assert.strictEqual(await ev(`document.activeElement === document.querySelector(".pi textarea")`), true, "back to the composer");
+
+  // The composer. It is focused on open (a question waiting for its answer has the focus instead, as above). Shift+Enter is a new line and `/` is text; Esc moves focus to
+  // the line and keeps the draft; Enter sends the message, which the Run's stream then shows, and clears it.
+  await submit("chat 2");
+  await until(`location.pathname === "/chat/2" && document.activeElement === document.querySelector(".pi textarea")`, "the composer focused on open");
+  assert.deepStrictEqual(await footer(), ["dev is away · your next message brings it back", "acme/mk1"]);
+  const composer = () => ev(`document.querySelector(".pi textarea").value`);
+  await key("/", { code: "Slash", text: "/" });
+  assert.deepStrictEqual([await composer(), await ev(`document.activeElement === document.querySelector(".pi textarea")`)], ["/", true], "/ is text");
+  await key("Enter", { code: "Enter", windowsVirtualKeyCode: 13, text: "\r", modifiers: 8 });
+  await key("b", { text: "b" });
+  assert.strictEqual(await composer(), "/\nb");
+  assert.deepStrictEqual(messages, [], "Shift+Enter sends nothing");
+  await key("Escape", { code: "Escape", windowsVirtualKeyCode: 27 });
+  assert.strictEqual(await ev(`document.activeElement === document.querySelector(${JSON.stringify(LINE)})`), true, "Esc moves focus to the line");
+  assert.strictEqual(await composer(), "/\nb", "the draft stays");
+  await ev(`document.querySelector(".pi textarea").focus()`);
+  await enter();
+  await until(`[...document.querySelectorAll(".pi-user")].some((e) => e.innerText === "/\\nb")`, "the message in the pane");
+  assert.deepStrictEqual(messages, [{ conv: 2, text: "/\nb" }]);
+  assert.strictEqual(await composer(), "", "sent: the composer is clear");
+  await paneIn("Hello back.");
+  assert.strictEqual(await ev(`document.querySelector(".pi-working")`), null, "nothing is working after the reply");
+  // A blank message is not sent. "Working…" shows while the Agent is in a tool call, until its result arrives.
+  await enter();
+  assert.strictEqual(messages.length, 1);
+  await ev(`document.querySelector(".pi textarea").focus()`);
+  for (const c of "slow one") await key(c, { text: c });
+  await enter();
+  await until(`!!document.querySelector(".pi-working")`, "Working…");
+  assert.strictEqual(await ev(`document.querySelector(".pi-working").innerText`), "⠋ Working…");
+  const run51 = chatRuns[convs[2].run];
+  assert.strictEqual(messages.length, 2);
+  run51.items[run51.items.length - 1] = tool("s1", "sleep 9", "slept");
+  chatEmit(convs[2].run, run51.items.length - 1, run51.items.at(-1));
+  await until(`!document.querySelector(".pi-working") && document.querySelector(".pi-tool.ok .pi-out")?.innerText === "slept"`, "the tool call done");
+
+  // `chat <name>` starts a Conversation with a chatable Agent and opens it; `chat <name> <message>` sends the message too, the rest of the line as typed (a word that looks like a flag
+  // is part of it); `chat <id>` reopens one. The Agent being chatable is the API's to say, on the line.
+  await submit("chat dev");
+  await until(`location.pathname === "/chat/41" && !!document.querySelector(".pi-start")`, "chat dev to the new Conversation");
+  assert.deepStrictEqual([created, messages.length], [["dev"], 2], "a Conversation, and no message");
+  assert((await ev(`document.querySelector(".pi-start span").innerText`)).startsWith("dev, implementer · Conversation 41 · started "));
+  assert.strictEqual(await ev(`document.querySelectorAll(".pi-user").length`), 0);
+  await until(`document.activeElement === document.querySelector(".pi textarea")`, "the composer focused");
+  await submit("chat boss what broke last night?");
+  await until(`location.pathname === "/chat/42" && [...document.querySelectorAll(".pi-user")].some((e) => e.innerText === "what broke last night?")`, "chat boss <message>");
+  assert.deepStrictEqual([created, messages.at(-1)], [["dev", "boss"], { conv: 42, text: "what broke last night?" }]);
+  await paneIn("Hello back.");
+  await submit("chat dev --help   me");
+  await until(`location.pathname === "/chat/43" && [...document.querySelectorAll(".pi-user")].some((e) => e.innerText === "--help   me")`, "a message that looks like a flag");
+  assert.strictEqual(await output(), "");
+  for (const [command, error] of [["chat pa", "chat: pa is not chatable"], ["chat nobody", "chat: no Agent named nobody"], ["chat 99", "chat: no Conversation 99"], ["chat 1 hello", "chat: an id takes no message"], ["chat", "chat: usage: chat <name|id> [message…]"]]) {
+    await submit(command);
+    await outputHas(error);
+    assert.strictEqual(await pathname(), "/chat/43", `${command} goes nowhere`);
+  }
+  assert.deepStrictEqual([created, messages.length], [["dev", "boss", "dev", "pa", "nobody"], 4], "no message to a Conversation that was not started");
+  await submit("chat 1");
+  await until(`location.pathname === "/chat/1"`, "chat 1");
+  await paneIn("earlier reply");
+
+  // Agent output cannot inject markup or script: HTML in it is text, a link to javascript: is no link, and GFM (a table, bold) is rendered.
+  await submit("chat dev markdown please");
+  await until(`location.pathname === "/chat/44" && !!document.querySelector(".pi-asst table")`, "the Markdown reply");
+  assert.deepStrictEqual(await ev(`[...document.querySelectorAll(".pi-asst table tr")].map((r) => [...r.children].map((c) => c.tagName + c.innerText).join(" "))`), ["THa THb", "TD1 TD2"]);
+  assert.strictEqual(await ev(`document.querySelector(".pi-asst strong").innerText`), "bold");
+  assert.deepStrictEqual(await ev(`["img", "script", 'a[href^="javascript"]', "[onerror]"].map((s) => document.querySelectorAll(".pi " + s).length)`), [0, 0, 0, 0]);
+  assert((await ev(`document.querySelector(".pi-asst").textContent`)).includes('<img src=x onerror="window.pwned=1">'), "the HTML is shown as text");
+  await sleep(300);
+  assert.strictEqual(await ev("typeof window.pwned"), "undefined", "nothing ran");
+  // The Agent page: no button unless paused; declining posts nothing; confirming POSTs and the page shows it unpaused with who unpaused it.
+  await cdp("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/agents/ok` });
+  await text("Last unpause: -");
+  // The Escalation count (ticket 45, still the old header's until ticket 08): the open items assigned to the Operator, each figure linking to its assigned-to-me view in Gitea.
   const href = async (t) => ev(`(() => { const a = [...document.querySelectorAll("a")].find(a => a.textContent.trim() === ${JSON.stringify(t)}); return a?.getAttribute("href") ?? null; })()`);
   await until(`[...document.querySelectorAll("a")].some(a => a.textContent.trim() === "Escalated issues: 2")`, "the Escalation count");
   assert.strictEqual(await href("Escalated issues: 2"), "/gitea/issues?type=assigned&state=open");
   assert.strictEqual(await href("Escalated pull requests: 1"), "/gitea/pulls?type=assigned&state=open");
-  // A question the stream says is answered is read-only: no buttons, the answer shown.
-  assert.strictEqual(await ev(`(() => { let e = [...document.querySelectorAll("*")].find(x => !x.children.length && x.textContent === "Already done?"); return e.parentElement.innerText + "|" + e.parentElement.querySelectorAll("button").length })()`), "Already done?\nAnswer: No|0");
-
-  // A choice cannot be submitted before one is picked.
-  assert.strictEqual(await ev(disabled(button("Which colour?", "Answer"))), true);
-  await ev(`${card("Which colour?")}.querySelector('input[value="blue"]').click()`);
-  await click("Which colour?", "Answer");
-  await text("Answer: blue");
-  assert.deepStrictEqual(posts.q1, [{ value: "blue" }]);
-
-  // A 409 says so and leaves the card closed.
-  await click("Sure?", "Yes");
-  await text("Already answered");
-  assert.deepStrictEqual(posts.q2, [{ confirmed: true }]);
-  await until(disabled(button("Sure?", "No")), "No disabled");
-
-  // Free text.
-  await ev(`(() => { const t = ${card("Your name?")}.querySelector("textarea"); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(t, "Ada"); t.dispatchEvent(new Event("input", { bubbles: true })); })()`);
-  await click("Your name?", "Answer");
-  await text("Answer: Ada");
-  assert.deepStrictEqual(posts.q3, [{ value: "Ada" }]);
-
-  await click("Skip this?", "Cancel");
-  await text("Answer: Cancelled");
-  assert.deepStrictEqual(posts.q5, [{ cancelled: true }]);
-  assert(!posts.q4, "an answered card posts nothing");
-
-  // The Agent page: no button unless paused; declining posts nothing; confirming POSTs and the page shows it unpaused with who unpaused it.
-  await cdp("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/agents/ok` });
-  await text("Last unpause: -");
   assert.strictEqual(await ev(`[...document.querySelectorAll("button")].some(b => b.textContent === "Unpause")`), false);
   await cdp("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/agents/pa` });
   const unpause = `[...document.querySelectorAll("button")].find(b => b.textContent === "Unpause")`;
@@ -273,22 +446,6 @@ server.listen(0, "127.0.0.1", async () => {
   await until(`!document.body.innerText.includes("Conversation #2")`, "the last change replaced");
   await text("by the Operator (op)");
   assert.deepStrictEqual(memPuts, [{ content: edited }]);
-
-  // The command line over the field (ticket command-line-ui/02).
-  const base = `http://127.0.0.1:${server.address().port}`;
-  const open = async (p) => (await cdp("Page.navigate", { url: base + p }), await text(`ferro:${p}$`));
-  const LINE = `input[aria-label="Command line"]`;
-  const light = (name) => `a[aria-label^="${name},"]`;
-  const rect = (sel) => ev(`(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; })()`);
-  const key = async (k, extra = {}) => { await cdp("Input.dispatchKeyEvent", { type: "keyDown", key: k, ...extra }); await cdp("Input.dispatchKeyEvent", { type: "keyUp", key: k }); };
-  const enter = () => key("Enter", { code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
-  // Typed key by key, over whatever the line holds, as the Operator would.
-  const typed = async (s) => { await ev(`(() => { const l = document.querySelector(${JSON.stringify(LINE)}); l.focus(); l.select(); })()`); for (const c of s) await key(c, { text: c }); };
-  const submit = async (s) => (await typed(s), await enter());
-  const output = () => ev(`document.querySelector("output")?.innerText ?? ""`);
-  const lineValue = () => ev(`document.querySelector(${JSON.stringify(LINE)}).value`);
-  const pathname = () => ev("location.pathname");
-  const outputHas = (t) => until(`document.querySelector("output")?.innerText.includes(${JSON.stringify(t)})`, `${t} in the output area`);
 
   // The line and the tree sit in the same place and at the same size on every view, and the prompt is the URL's path.
   let first;
@@ -448,7 +605,7 @@ server.listen(0, "127.0.0.1", async () => {
   // help lists every command; help <command> shows its flags and an example.
   await submit("help");
   await until(`document.querySelector("output").innerText.includes("help [command]")`, "the help block");
-  for (const c of ["home", "runs", "run <id>", "agents", "agent <name>", "chats", "chat <id>", "help"]) assert((await output()).includes(c), `help lists ${c}`);
+  for (const c of ["home", "runs", "run <id>", "agents", "agent <name>", "chats [--agent A]", "chat <name|id> [message…]", "help"]) assert((await output()).includes(c), `help lists ${c}`);
   assert.strictEqual(await lineValue(), "");
   await submit("help agent");
   await outputHas("agent <name>");
@@ -548,11 +705,6 @@ server.listen(0, "127.0.0.1", async () => {
 
   // The Task Run pane (ticket command-line-ui/05). Every Run in the lights is live or not by the latest Runs; only the open one has a stream.
   paneRuns = true;
-  const paneText = () => ev(`document.querySelector(".pi")?.innerText ?? ""`);
-  const paneIn = (t) => until(`document.querySelector(".pi")?.innerText.includes(${JSON.stringify(t)})`, `${t} in the pane`);
-  const footer = () => ev(`[...document.querySelectorAll(".pi-footer-row span")].map((s) => s.innerText)`);
-  const flaring = () => ev(`Object.fromEntries([...document.querySelectorAll("a.node")].map((a) => [a.getAttribute("aria-label").split(",")[0], a.querySelector(".dot").getAnimations().length]))`);
-  const background = (sel) => ev(`getComputedStyle(document.querySelector(${JSON.stringify(sel)})).backgroundColor`);
   const noDialogs = () => assert.strictEqual(dialogs.length, 2, "no browser confirm() beyond the Agent page's");
   eventRequests.length = 0;
   await open("/runs/8");
@@ -561,7 +713,7 @@ server.listen(0, "127.0.0.1", async () => {
   assert.strictEqual(await ev(`document.querySelector(".pi-start span").innerText`), "dev, implementer · Task Run 8 · ferro/r#1 · issue");
   assert.strictEqual(await ev(`document.querySelector(".pi-start span a").getAttribute("href")`), "http://x/i");
   assert.strictEqual(await ev(`document.querySelector(".pi-start a.pi-close").innerText`), "close");
-  // The first prompt is the task; the Agent's text is plain (no Markdown renderer yet); a tool call is a box, pending while it has no result.
+  // The first prompt is the task; the Agent's text is Markdown; a tool call is a box, pending while it has no result.
   assert.strictEqual(await ev(`document.querySelector(".pi-custom").innerText`), "the task fix the bug in x");
   assert.strictEqual(await ev(`document.querySelector(".pi-asst").textContent`), "Reading the code.");
   assert.strictEqual(await ev(`document.querySelector(".pi-tool.pending .pi-tool-title").innerText`), "$ ls");
@@ -602,7 +754,11 @@ server.listen(0, "127.0.0.1", async () => {
   // A finished Run: no stream, no cancel; its saved transcript, the exit reason and the cost.
   await paneIn("Fixed it.");
   assert.deepStrictEqual(eventRequests, ["/api/runs/8/events"], "no stream for a finished Run");
-  assert.strictEqual(await ev(`document.querySelector(".pi-asst").textContent`), "Fixed it.\nSecond line");
+  // The Agent's text is Markdown here too, and raw HTML in it is text, not an element.
+  assert.strictEqual(await ev(`document.querySelector(".pi-asst strong").innerText`), "Fixed");
+  assert.strictEqual(await ev(`document.querySelectorAll(".pi img, .pi script, .pi [onerror]").length`), 0);
+  assert((await ev(`document.querySelector(".pi-asst").textContent`)).includes('<img src=x onerror="window.pwned=4">'));
+  assert.strictEqual(await ev("typeof window.pwned"), "undefined");
   assert.deepStrictEqual(await ev(`[...document.querySelectorAll(".pi-tool")].map((t) => t.className.replace("pi-tool ", ""))`), ["ok", "ok", "err", "pending"]);
   assert.strictEqual(await ev(`document.querySelector(".pi-readonly button")`), null, "no cancel on a finished Run");
   assert.strictEqual(await ev(`document.querySelector(".pi-readonly").innerText`), "Finished. A Task Run takes no messages.");

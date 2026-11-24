@@ -2,7 +2,7 @@
 // the answer (whatever view the URL names) next to the tree, and a ticker along the bottom. It is plain React and CSS.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { answer, ask, useAsking } from "./confirm.js";
-import { click, lookup, navigate, prefetch, route, useJSON, useRoute } from "./data.js";
+import { click, lookup, navigate, prefetch, route, startChat, useJSON, useRoute } from "./data.js";
 import { live, parse } from "./line.js";
 import { runsApi } from "./runs.jsx";
 
@@ -96,6 +96,11 @@ function Line({ path, ferro }) {
     let c = parse(text, ferro);
     if (c.type === "empty") return;
     if (c.type === "error") return setOut([c.message, c.suggestion && `did you mean "${c.suggestion}"?`].filter(Boolean).join("\n"));
+    if (c.type === "start") {
+      const started = await startChat(c.start);
+      setOut(started.error ?? "");
+      return started.to && (setText(""), navigate(started.to));
+    }
     if (c.check) {
       const found = await lookup(c.check.url).catch((e) => e); // a failure other than "not there" is told too, not taken for "there"
       if (found === null) return setOut(c.check.error);
@@ -130,7 +135,7 @@ function needs(key) {
   if (r.view === "chat") return prefetch(`/api/conversations/${r.id}`);
   if (r.view === "agent") return prefetch(`/api/agents/${enc(r.id)}`).then((a) => a?.chatable && prefetch(`/api/agents/${enc(r.id)}/memory`));
   if (r.view === "agents") return prefetch("/api/agents");
-  if (r.view === "chats") return Promise.all([prefetch("/api/agents"), prefetch("/api/conversations")]);
+  if (r.view === "chats") return prefetch("/api/conversations");
   return prefetch(runsApi(search));
 }
 

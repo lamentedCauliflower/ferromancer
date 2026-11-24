@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { cached, click, getJSON, navigate, route } from "./data.js";
-import { TaskRun } from "./pane.jsx";
+import { ChatsView } from "./chats.jsx";
+import { cached, click, failure, getJSON, route } from "./data.js";
+import { Conversation, TaskRun } from "./pane.jsx";
 import { RunsView, duration } from "./runs.jsx";
 import { Shell } from "./shell.jsx";
 import { createRoot } from "react-dom/client";
@@ -8,14 +9,9 @@ import { Theme } from "@astryxdesign/core/theme";
 import { Heading } from "@astryxdesign/core/Heading";
 import { Badge } from "@astryxdesign/core/Badge";
 import { Button } from "@astryxdesign/core/Button";
-import { Card } from "@astryxdesign/core/Card";
 import { Link } from "@astryxdesign/core/Link";
 import { Table } from "@astryxdesign/core/Table";
 import { Banner } from "@astryxdesign/core/Banner";
-import { CodeBlock } from "@astryxdesign/core/CodeBlock";
-import { ChatComposer, ChatLayout, ChatMessage, ChatMessageBubble, ChatMessageList, ChatToolCalls } from "@astryxdesign/core/Chat";
-import { Markdown } from "@astryxdesign/core/Markdown";
-import { RadioList, RadioListItem } from "@astryxdesign/core/RadioList";
 import { Text } from "@astryxdesign/core/Text";
 import { TextArea } from "@astryxdesign/core/TextArea";
 import { Timestamp } from "@astryxdesign/core/Timestamp";
@@ -189,180 +185,6 @@ function MemoryEditor({ name }) {
   );
 }
 
-const failure = (r) => r.text().then((t) => Promise.reject(new Error(`${r.status} ${t}`)));
-
-// Only chatable Agents are offered; starting a Conversation opens it. Below them, every Conversation the Operator has had, the most recently
-// used first (ticket 54): its title is the first message, and opening one shows its history.
-function ChatStart() {
-  const chatable = (as) => as.filter((a) => a.chatable);
-  const [agents, setAgents] = useState(() => chatable(cached("/api/agents") ?? []));
-  const [conversations, setConversations] = useState(() => cached("/api/conversations") ?? []);
-  const [error, setError] = useState(null);
-  useEffect(() => {
-    getJSON("/api/agents").then((as) => setAgents(chatable(as)), (e) => setError(e.message));
-    getJSON("/api/conversations").then(setConversations, (e) => setError(e.message));
-  }, []);
-  const start = (agent) =>
-    fetch("/api/conversations", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ agent }) })
-      .then((r) => (r.ok ? r.json() : failure(r)))
-      .then((c) => navigate(`/chat/${c.id}`), (e) => setError(e.message));
-  const chatColumns = [
-    { key: "name", header: "Agent", renderCell: (a) => <Nav to={`/agents/${a.name}`}>{a.name}</Nav> },
-    { key: "description", header: "Description" },
-    { key: "health", header: "Health", renderCell: (a) => <Health agent={a} /> },
-    { key: "chat", header: "", renderCell: (a) => <Button label="New Conversation" onClick={() => start(a.name)} /> },
-  ];
-  const conversationColumns = [
-    { key: "agent", header: "Agent", renderCell: (c) => <Nav to={`/agents/${c.agent}`}>{c.agent}</Nav> },
-    { key: "title", header: "Conversation", renderCell: (c) => <Nav to={`/chat/${c.id}`}>{c.title ?? "(no messages yet)"}</Nav> },
-    { key: "updated_at", header: "Last activity", renderCell: (c) => <Timestamp value={c.updated_at} format="date_time" /> },
-  ];
-  return (
-    <VStack gap={4} padding={4}>
-      <Heading level={1}>Chat</Heading>
-      {error && <Banner status="error" title={`Could not start a Conversation: ${error}`} />}
-      <Table data={agents} columns={chatColumns} idKey="name" />
-      <Heading level={2}>Conversations</Heading>
-      <Table data={conversations} columns={conversationColumns} idKey="id" />
-    </VStack>
-  );
-}
-
-const shown = (a) => (a.cancelled ? "Cancelled" : a.confirmed != null ? (a.confirmed ? "Yes" : "No") : a.value);
-
-// A question the Agent asked (`ask_operator`). The answer is Pi's own response fields: `value` (a choice's option or free text),
-// `confirmed`, or `cancelled`. It shows read-only once answered, whether the stream says so or our POST did (the stream then
-// agrees); a 409 means someone else answered first or the Run is over, and the stream already carries the answer if there is one.
-function QuestionCard({ item, conversation }) {
-  const [value, setValue] = useState("");
-  const [sent, setSent] = useState(null);
-  const [taken, setTaken] = useState(false);
-  const [error, setError] = useState(null);
-  const answer = item.answer ?? sent;
-  const submit = (body) =>
-    fetch(`/api/conversations/${conversation}/questions/${encodeURIComponent(item.id)}/answer`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
-      .then((r) => (r.status === 204 ? setSent(body) : r.status === 409 ? setTaken(true) : failure(r)))
-      .catch((e) => setError(e.message));
-  return (
-    <ChatMessage sender="assistant">
-      <Card maxWidth={480}>
-        <VStack gap={3}>
-          <Text weight="bold">{item.title}</Text>
-          {answer ? (
-            <Text>Answer: {shown(answer)}</Text>
-          ) : (
-            <>
-              {taken && <Banner status="warning" title="Already answered" />}
-              {error && <Banner status="error" title={`Could not answer: ${error}`} />}
-              {item.kind === "choice" && (
-                <RadioList label={item.title} isLabelHidden value={value} onChange={setValue} isDisabled={taken}>
-                  {item.options.map((o) => <RadioListItem key={o} label={o} value={o} />)}
-                </RadioList>
-              )}
-              {item.kind === "text" && <TextArea label={item.title} isLabelHidden value={value} onChange={setValue} isDisabled={taken} />}
-              <HStack gap={2}>
-                {item.kind === "confirm" ? (
-                  <>
-                    <Button label="Yes" isDisabled={taken} onClick={() => submit({ confirmed: true })} />
-                    <Button label="No" isDisabled={taken} onClick={() => submit({ confirmed: false })} />
-                  </>
-                ) : (
-                  <Button label="Answer" isDisabled={taken || value === ""} onClick={() => submit({ value })} />
-                )}
-                <Button label="Cancel" variant="secondary" isDisabled={taken} onClick={() => submit({ cancelled: true })} />
-              </HStack>
-            </>
-          )}
-        </VStack>
-      </Card>
-    </ChatMessage>
-  );
-}
-
-// One entry of a Chat Run's transcript: the Operator's message, the Agent's (Markdown, as it arrives), a question, or a tool call with its status.
-function ChatItem({ item, conversation }) {
-  if (item.type === "question") return <QuestionCard item={item} conversation={conversation} />;
-  if (item.type === "message") {
-    const user = item.role === "user";
-    return (
-      <ChatMessage sender={user ? "user" : "assistant"}>
-        <ChatMessageBubble variant={user ? "filled" : "ghost"}>{user ? item.text : <Markdown>{item.text}</Markdown>}</ChatMessageBubble>
-      </ChatMessage>
-    );
-  }
-  // A Chat Memory change (the `memory` tool) is a step of its own, not one more tool call: the memory becomes part of every later Chat
-  // Run's prompt, so it must be visible (ticket 58). ponytail: the outcome, not the new memory itself, which the Agent page shows in full.
-  if (item.name === "memory") {
-    return (
-      <ChatMessage sender="assistant">
-        <ChatMessageBubble variant="ghost">
-          <VStack gap={1}>
-            <Badge variant={item.is_error ? "error" : "info"} label={item.is_error ? "Chat Memory not saved" : "Chat Memory updated"} />
-            <Text>{item.result ?? "..."}</Text>
-          </VStack>
-        </ChatMessageBubble>
-      </ChatMessage>
-    );
-  }
-  const call = {
-    key: item.id,
-    name: item.name,
-    target: item.args?.command ?? JSON.stringify(item.args),
-    status: item.result == null ? "running" : item.is_error ? "error" : "complete",
-    resultDetail: item.result != null && <CodeBlock code={item.result} title="Result" />,
-  };
-  return (
-    <ChatMessage sender="assistant">
-      <ChatMessageBubble variant="ghost"><ChatToolCalls calls={[call]} /></ChatMessageBubble>
-    </ChatMessage>
-  );
-}
-
-// The reply streams from the Chat Run's events (the Run page's stream): each message goes to the Run, which stays up between
-// them, so the stream is opened once per Run. The history of earlier Runs (and of before this page was opened) comes from
-// `GET /api/conversations/{id}`, which parses the Conversation's session file; both render as the same items.
-function Conversation({ id }) {
-  const [run, setRun] = useState(null);
-  const [history, setHistory] = useState(() => cached(`/api/conversations/${id}`)?.history ?? []);
-  const [turns, setTurns] = useState({}); // Run id to its transcript
-  const [error, setError] = useState(null);
-  const [loadError, setLoadError] = useState(null);
-  // After a reload the Run is not known either, but the Conversation names its live one, whose stream replays it from its start.
-  // The history stops where that Run began (`GET /api/conversations/{id}` copies the session file out when the Run starts), so nothing shows twice.
-  useEffect(() => {
-    getJSON(`/api/conversations/${id}`)
-      .then((c) => (setHistory(c.history ?? []), setRun((r) => r ?? c.run), setLoadError(null)), (e) => setLoadError(e.status === 404 ? "no such Conversation" : e.message));
-  }, [id]);
-  useEffect(() => {
-    if (run == null) return;
-    const es = new EventSource(`/api/runs/${run}/events`);
-    es.addEventListener("item", (e) => {
-      const { index, item } = JSON.parse(e.data);
-      setTurns((ts) => ({ ...ts, [run]: Object.assign([...(ts[run] ?? [])], { [index]: item }) }));
-    });
-    es.addEventListener("end", () => es.close());
-    return () => es.close();
-  }, [run]);
-  const send = (text) =>
-    fetch(`/api/conversations/${id}/messages`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) })
-      .then((r) => (r.ok ? r.json() : failure(r)))
-      .then((m) => (setError(null), setRun(m.run)), (e) => setError(e.message));
-  return (
-    <VStack gap={2} padding={4}>
-      <Heading level={1}>Conversation #{id}</Heading>
-      <Nav to="/chat">All chatable Agents</Nav>
-      {error && <Banner status="error" title={`Could not send: ${error}`} />}
-      {loadError && <Banner status="error" title={`Could not load the Conversation: ${loadError}`} />}
-      <ChatLayout composer={<ChatComposer onSubmit={send} />}>
-        <ChatMessageList>
-          {history.map((item, i) => <ChatItem key={`history-${i}`} item={item} conversation={id} />)}
-          {Object.values(turns).flatMap((items) => items).map((item, i) => <ChatItem key={i} item={item} conversation={id} />)}
-        </ChatMessageList>
-      </ChatLayout>
-    </VStack>
-  );
-}
-
 // Ends this Ferro's session only; Gitea has its own, so its sign-out is offered after.
 function SignedOut() {
   return (
@@ -395,6 +217,7 @@ function OldViews({ at }) {
   const r = route(at.split("?")[0]);
   const signOut = () => fetch("/auth/logout", { method: "POST" }).then((r) => r.ok && setOut(true));
   if (r.view === "run" && !out) return <TaskRun key={r.id} id={r.id} />; // the pane has its own look, not the design system's
+  if (r.view === "chat" && !out) return <Conversation key={r.id} id={r.id} />;
   return (
     <Theme theme={neutralTheme} mode="dark">
       {out ? (
@@ -405,7 +228,7 @@ function OldViews({ at }) {
             <HStack gap={4}><Nav to="/">Runs</Nav><Nav to="/agents">Agents</Nav><Nav to="/chat">Chat</Nav><Escalations /></HStack>
             <Button label="Sign out" onClick={signOut} />
           </HStack>
-          {r.view === "chat" ? <Conversation key={r.id} id={r.id} /> : r.view === "chats" ? <ChatStart /> : r.view === "agent" ? <AgentDetail key={r.id} name={r.id} /> : r.view === "agents" ? <AgentList /> : <RunsView search={at.split("?")[1] ?? ""} />}
+          {r.view === "chats" ? <ChatsView search={at.split("?")[1] ?? ""} /> : r.view === "agent" ? <AgentDetail key={r.id} name={r.id} /> : r.view === "agents" ? <AgentList /> : <RunsView search={at.split("?")[1] ?? ""} />}
         </>
       )}
     </Theme>

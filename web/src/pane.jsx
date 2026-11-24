@@ -1,8 +1,11 @@
-// The Pi-style pane (ported from the prototype's PiChat): the transcript like Pi's terminal, a tool call a box shaded by how it went, the footer. Here the
-// Task Run's half, read only; ticket 06 adds the Conversation's (its composer, questions, Markdown) over the same `Item` and `Tool`.
+// The Pi-style pane (ported from the prototype's PiChat): the transcript like Pi's terminal, a tool call a box shaded by how it went, the footer. A Conversation
+// has a composer and takes `ask_operator` questions; a Task Run is read only. Both draw the same `Item`, with the Agent's Markdown rendered by react-markdown: raw HTML in
+// it is shown as text, never made an element, and nothing here sets innerHTML.
 import { useEffect, useRef, useState } from "react";
+import Markdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { ask } from "./confirm.js";
-import { click, prefetch, redirect, refresh, useJSON, useStream } from "./data.js";
+import { click, failure, post, prefetch, redirect, refresh, useJSON, useStream } from "./data.js";
 import { cancelConfirm, live } from "./line.js";
 import { duration } from "./runs.jsx";
 
@@ -27,15 +30,61 @@ function Tool({ it }) {
   );
 }
 
-// One entry of a transcript. `task`: the first prompt of a Task Run, which is the task.
-// ponytail: the Agent's text is plain until ticket 06 brings the Markdown renderer.
-export function Item({ it, task }) {
+// ask_operator, drawn as Pi's selector: the chosen line marked with →. ↑/↓ and Enter, or a click, answer; Esc leaves it unanswered (the Agent is told it was cancelled); a
+// text question takes a typed answer. The answer is Pi's own response fields (`value`, `confirmed` or `cancelled`), shown once answered, whether the stream says so or our
+// POST did. A 409 means someone else answered first or the Run is over: the stream then carries the answer, if there is one. It takes the focus when it appears, and gives
+// it back to the composer.
+function Ask({ q, conv }) {
+  const [sel, setSel] = useState(0);
+  const [typed, setTyped] = useState("");
+  const [sent, setSent] = useState(null);
+  const [taken, setTaken] = useState(false);
+  const [error, setError] = useState(null);
+  const box = useRef();
+  useEffect(() => (box.current?.querySelector("input") ?? box.current)?.focus({ preventScroll: true }), []);
+  const opts = q.kind === "choice" ? q.options : q.kind === "confirm" ? ["Yes", "No"] : [];
+  const answer = (body) =>
+    post(`/api/conversations/${conv}/questions/${encodeURIComponent(q.id)}/answer`, body)
+      .then((r) => (r.status === 204 ? (setSent(body), document.querySelector(".pi textarea")?.focus()) : r.status === 409 ? setTaken(true) : failure(r)))
+      .catch((e) => setError(e.message));
+  const pick = (i) => answer(q.kind === "confirm" ? { confirmed: i === 0 } : { value: opts[i] });
+  const given = q.answer ?? sent;
+  if (given) return <div className="pi-custom"><span className="pi-label">asked</span> {q.title} <span className="pi-muted">→</span> {given.value ?? (given.cancelled ? "cancelled" : given.confirmed ? "Yes" : "No")}</div>;
+  const key = (e) => {
+    if (taken) return;
+    if (e.key === "ArrowDown") (e.preventDefault(), setSel((s) => Math.min(s + 1, opts.length - 1)));
+    else if (e.key === "ArrowUp") (e.preventDefault(), setSel((s) => Math.max(s - 1, 0)));
+    else if (e.key === "Enter" && opts.length) (e.preventDefault(), pick(sel));
+    else if (e.key === "Escape") answer({ cancelled: true });
+  };
+  return (
+    <div className="pi-ask" role="group" aria-label={q.title} tabIndex={0} ref={box} onKeyDown={key}>
+      <div className="pi-ask-title">{q.title}</div>
+      {opts.map((o, i) => <div key={o} className={i === sel ? "pi-opt on" : "pi-opt"} onMouseEnter={() => setSel(i)} onClick={() => !taken && pick(i)}>{i === sel ? "→ " : "  "}{o}</div>)}
+      {q.kind === "text" && <input className="pi-ask-input" aria-label={q.title} value={typed} placeholder="type the answer, Enter" onChange={(e) => setTyped(e.target.value)} onKeyDown={(e) => e.key === "Enter" && typed && !taken && answer({ value: typed })} />}
+      {taken && <div className="pi-muted">Already answered</div>}
+      {error && <div className="pi-muted">Could not answer: {error}</div>}
+      <div className="pi-ask-hint">{opts.length ? "↑ ↓ and Enter, or click" : "type the answer and Enter"} · Esc leaves it unanswered</div>
+    </div>
+  );
+}
+
+// One entry of a transcript. `task`: the first prompt of a Task Run, which is the task. `conv`: the Conversation, whose questions these are.
+export function Item({ it, task, conv }) {
   if (it.type === "message") {
     if (task && it.role === "user") return <div className="pi-custom"><span className="pi-label">the task</span> {it.text}</div>;
-    return it.role === "user" ? <div className="pi-user">{it.text}</div> : <div className="pi-asst">{it.text}</div>;
+    return it.role === "user" ? <div className="pi-user">{it.text}</div> : <div className="pi-asst"><Markdown remarkPlugins={[remarkGfm]}>{it.text}</Markdown></div>;
   }
+  if (it.type === "question") return <Ask q={it} conv={conv} />;
+  // A Chat Memory change is an event of its own, not one more tool call: the memory becomes part of every later Chat Run's prompt, so it must be seen.
+  // ponytail: the outcome, not the new memory itself, which the Agent page shows in full.
+  if (it.name === "memory") return <div className="pi-custom pi-memory"><span className="pi-label">{it.is_error ? "Chat Memory not saved" : "Chat Memory updated"}</span> {it.result ?? "..."}</div>;
   return <Tool it={it} />;
 }
+
+const Footer = ({ left, model }) => <div className="pi-footer"><div className="pi-footer-row"><span>{left}</span><span>{model}</span></div></div>;
+// What a pane says for an id the API does not know.
+const Gone = ({ what, see }) => <section className="pi"><div className="pi-log"><div className="pi-start"><span>No {what} in this Ferro. <a href={see[0]} onClick={click(see[0])}>See {see[1]}</a>.</span></div></div></section>;
 
 const usd = (x) => (x == null ? "-" : `$${x.toFixed(4)}`);
 
@@ -54,7 +103,7 @@ export function TaskRun({ id }) {
   const log = useRef();
   useEffect(() => { if (log.current && r && live(r)) log.current.scrollTop = log.current.scrollHeight; }, [items.length, items.at(-1)?.result]);
   if (chat) return null;
-  if (missing) return <section className="pi"><div className="pi-log"><div className="pi-start"><span>No Task Run #{id} in this Ferro. <a href="/" onClick={click("/")}>See the latest Task Runs</a>.</span></div></div></section>;
+  if (missing) return <Gone what={`Task Run #${id}`} see={["/", "the latest Task Runs"]} />;
   const a = agents.find((x) => x.name === r?.agent);
   return (
     <section className="pi" aria-label={`Task Run ${id}`}>
@@ -64,7 +113,7 @@ export function TaskRun({ id }) {
           <a href="/" onClick={click("/")} className="pi-close">close</a>
         </div>
         {items.map((it, i) => <Item key={i} it={it} task={i === 0} />)}
-        {r && live(r) && <div className="pi-working pi-muted">⠋ Working...</div>}
+        {r && live(r) && <div className="pi-working pi-muted">⠋ Working…</div>}
         {r?.transcript_expired && <div className="pi-custom">Transcript expired after {r.retention_days} days.</div>}
         {r?.exit_reason && <div className="pi-custom"><span className="pi-label">ended</span> {r.exit_reason}</div>}
       </div>
@@ -72,12 +121,65 @@ export function TaskRun({ id }) {
         <span>{r && live(r) ? "A Task Run takes no messages; it works from its issue." : "Finished. A Task Run takes no messages."}</span>
         {r && live(r) && <button className="pi-cancel" onClick={() => ask(cancelConfirm(r.id))}>cancel</button>}
       </div>
-      <div className="pi-footer">
-        <div className="pi-footer-row">
-          <span>{r ? `${r.state.replace("_", " ")} · ${duration(r)} · ${usd(r.cost)}` : ""}</span>
-          <span>{a?.model}</span>
+      <Footer left={r ? `${r.state.replace("_", " ")} · ${duration(r)} · ${usd(r.cost)}` : ""} model={a?.model} />
+    </section>
+  );
+}
+
+const k = (n) => (n < 1000 ? `${n}` : n < 1e6 ? `${(n / 1000).toFixed(1)}k` : `${(n / 1e6).toFixed(1)}M`);
+
+// A Conversation: its history (the session file as it was when the live Chat Run began, so nothing shows twice), then the Run's own transcript, drawn from its saved
+// copy until the stream replays it, so a live Conversation never opens empty. A message goes to the Run, which stays up between messages, so the stream is opened once per Run.
+// The composer is focused on open; Esc in it moves focus to the line, and `/` in it is text.
+export function Conversation({ id }) {
+  const url = `/api/conversations/${id}`;
+  const c = useJSON(url);
+  const agents = useJSON("/api/agents", 5000) ?? [];
+  const [missing, setMissing] = useState(false);
+  useEffect(() => { prefetch(url).then((x) => setMissing(x === null), () => {}); }, [url]);
+  const [sent, setSent] = useState(null); // the Run a message went to, until its stream ends
+  const [text, setText] = useState("");
+  const [error, setError] = useState(null);
+  const runId = sent ?? c?.run ?? null;
+  const stream = useStream(runId, () => (setSent(null), refresh()));
+  const run = useJSON(runId ? `/api/runs/${runId}` : null, 5000);
+  const all = [...(c?.history ?? []), ...(stream.length ? stream : run?.transcript ?? [])].filter(Boolean);
+  const last = all.at(-1);
+  const log = useRef(), box = useRef();
+  useEffect(() => box.current?.focus({ preventScroll: true }), []);
+  useEffect(() => { if (log.current) log.current.scrollTop = log.current.scrollHeight; }, [all.length, last?.result, last?.answer]);
+  if (missing) return <Gone what={`Conversation #${id}`} see={["/chat", "the Conversations"]} />;
+  const a = agents.find((x) => x.name === c?.agent);
+  const say = () => {
+    const t = text.trim();
+    if (!t) return;
+    setText("");
+    post(`${url}/messages`, { text: t }).then((r) => (r.ok ? r.json() : failure(r)))
+      .then((m) => (setError(null), setSent(m.run), refresh()), (e) => (setError(e.message), setText((x) => x || t)));
+  };
+  // Busy: a tool call has no result yet, or the Operator's message has no reply.
+  const working = runId != null && last && ((last.type === "tool_call" && last.result == null) || (last.type === "message" && last.role === "user"));
+  return (
+    <section className="pi" aria-label={`Conversation ${id}`}>
+      <div className="pi-log" ref={log}>
+        <div className="pi-muted pi-start">
+          <span>{c ? `${c.agent}, ${a?.title ?? a?.role} · Conversation ${id} · started ${c.created_at.slice(0, 16).replace("T", " ")} UTC` : "Loading…"}</span>
+          <a href="/chat" onClick={click("/chat")} className="pi-close">close</a>
         </div>
+        {all.map((it, i) => <Item key={i} it={it} conv={id} />)}
+        {working && <div className="pi-working pi-muted">⠋ Working…</div>}
+        {error && <div className="pi-custom">Could not send: {error}</div>}
       </div>
+      <div className="pi-editor">
+        <textarea ref={box} rows={Math.min(8, Math.max(1, text.split("\n").length))} value={text} aria-label={`Message to ${c?.agent ?? "the Agent"}`}
+          placeholder={`Write to ${c?.agent ?? "the Agent"} · Enter sends · Shift+Enter new line · Esc leaves for the line`}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey) (e.preventDefault(), say());
+            else if (e.key === "Escape") document.querySelector(".line input").focus();
+          }} />
+      </div>
+      <Footer left={run && live(run) ? `${c.agent} is here · ${k(run.tokens ?? 0)} tokens · $${(run.cost ?? 0).toFixed(3)} since it joined` : `${c?.agent ?? "the Agent"} is away · your next message brings it back`} model={a?.model} />
     </section>
   );
 }

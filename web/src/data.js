@@ -41,6 +41,22 @@ export const click = (to) => (e) => {
   navigate(to);
 };
 
+export const failure = (r) => r.text().then((t) => Promise.reject(new Error(`${r.status} ${t}`)));
+// A POST (with a JSON body when given) that answers with the response, or a failed one standing for a network error.
+export const post = (url, body) =>
+  fetch(url, { method: "POST", ...(body && { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }) })
+    .catch((e) => ({ ok: false, status: 0, text: async () => e.message }));
+
+// `chat <name> [message]`: a new Conversation with the Agent, the message sent into it, and where to go ({ to }). { error } is what the line says: the API's own reason when it
+// refuses the Conversation (not chatable, unknown, paused), or that the message did not go (the Conversation is there to try again in).
+export async function startChat({ agent, message }) {
+  const made = await post("/api/conversations", { agent });
+  if (!made.ok) return { error: `chat: ${(await made.text()).trim()}` };
+  const { id } = await made.json();
+  const sent = message && (await post(`/api/conversations/${id}/messages`, { text: message }));
+  return { to: `/chat/${id}`, error: sent && !sent.ok ? `chat: could not send: ${sent.status} ${await sent.text()}`.trim() : undefined };
+}
+
 // Every GET is remembered by URL, so a view drawn again starts from what it last showed instead of empty, then refreshes.
 const cache = new Map();
 export const cached = (url) => cache.get(url) ?? null;

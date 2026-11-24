@@ -69,7 +69,22 @@ body { margin: 0; background: var(--field); color: var(--bone); }
 .pi-start a { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
 .pi-start a:hover { color: var(--ochre); }
 .pi-user { background: var(--pi-user-bg); padding: 1em 1.2ch; margin-top: 1.5em; border-left: 2px solid var(--ochre); white-space: pre-wrap; word-break: break-word; }
-.pi-asst { padding: 0 1ch; margin-top: 1.5em; word-break: break-word; white-space: pre-wrap; } /* pre-wrap until the Markdown renderer (ticket 06) */
+/* The Agent's Markdown, bare, in Pi's Markdown colours. */
+.pi-asst { padding: 0 1ch; margin-top: 1.5em; word-break: break-word; }
+.pi-asst > :first-child { margin-top: 0; }
+.pi-asst > :last-child { margin-bottom: 0; }
+.pi-asst p { margin: 0 0 1.5em; }
+.pi-asst :is(h1, h2, h3, h4) { color: var(--ochre); font-size: 15px; margin: 0 0 .5em; }
+.pi-asst code { color: var(--ochre); background: color-mix(in srgb, var(--ochre) 8%, transparent); padding: 0 .3em; font: 12.5px ui-monospace, monospace; }
+.pi-asst pre { overflow-x: auto; margin: 0 0 1.5em; }
+.pi-asst pre code { color: var(--green); background: none; padding: 0; }
+.pi-asst :is(ul, ol) { padding-left: 3ch; margin: 0 0 1.5em; }
+.pi-asst li::marker { color: var(--ochre); }
+.pi-asst a { color: var(--blue); text-decoration: underline; text-underline-offset: 3px; }
+.pi-asst blockquote { border-left: 1px solid var(--dim); color: var(--dim); padding-left: 1ch; margin: 0 0 1.5em; }
+.pi-asst table { border-collapse: collapse; margin: 0 0 1.5em; display: block; overflow-x: auto; }
+.pi-asst :is(th, td) { border: 1px solid var(--line); padding: .2em 1ch; text-align: left; }
+.pi-asst th { color: var(--ochre); }
 .pi-tool { margin-top: 1em; padding: 1em 1.2ch; font: 12.5px/1.5 ui-monospace, "DejaVu Sans Mono", monospace; }
 .pi-tool.pending { background: var(--pi-pending-bg); }
 .pi-tool.ok { background: var(--pi-ok-bg); }
@@ -78,10 +93,19 @@ body { margin: 0; background: var(--field); color: var(--bone); }
 .pi-out { color: var(--dim); white-space: pre-wrap; word-break: break-word; margin-top: .8em; cursor: pointer; }
 .pi-custom { background: var(--pi-custom-bg); color: var(--dim); padding: 1.5em 1ch; margin-top: 1.5em; white-space: pre-wrap; }
 .pi-label { color: var(--ochre); }
+/* ask_operator: the selector for an unanswered question, under a clay rule (clay means "needs you"). */
+.pi-ask { margin-top: 1.5em; padding: .75em 1ch; border-top: 1px solid var(--clay); border-bottom: 1px solid var(--clay); outline: none; }
+.pi-ask-title { font-weight: 600; font-size: 16px; color: var(--clay); margin-bottom: .6em; }
+.pi-opt { white-space: pre; cursor: pointer; }
+.pi-opt.on { color: var(--ochre); }
+.pi-ask-hint { margin-top: .75em; color: var(--dim); }
+.pi-ask-input { width: 100%; box-sizing: border-box; background: transparent; border: 0; color: var(--bone); font: inherit; outline: none; }
 .pi-working { padding: 1.5em 1.2ch 0; animation: pi-pulse 1s ease-in-out infinite alternate; }
 @keyframes pi-pulse { to { opacity: .35; } }
 /* The editor's place between two rules (a Task Run's is read only), then the footer. */
 .pi-editor { border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); padding: 0 1ch; }
+.pi-editor textarea { display: block; width: 100%; box-sizing: border-box; resize: none; background: transparent; border: 0; outline: none; color: var(--bone); font: inherit; padding: 8px 0; caret-color: var(--ochre); }
+.pi-editor textarea::placeholder { color: var(--dim); }
 .pi-readonly { display: flex; justify-content: space-between; align-items: center; gap: 2ch; color: var(--dim); padding: 8px 1.2ch; }
 .pi-cancel { all: unset; cursor: pointer; color: var(--clay); border: 1px solid var(--clay); padding: 0 .6em; font-size: 12px; }
 .pi-cancel:hover { background: color-mix(in srgb, var(--clay) 15%, transparent); }

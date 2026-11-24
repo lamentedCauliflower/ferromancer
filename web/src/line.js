@@ -15,6 +15,7 @@
 //   { type: "go", to, check? }               open `to`; first GET `check.url`, and if there is no such thing print `check.error` instead; `check.then(found)` may
 //                                            answer { error } (print it, open nothing) or { to } (open that instead), or nothing (go on)
 //   { type: "confirm", confirm, check? }     ask `confirm` on the line (confirm.js); `check` as above, which says whether to ask at all
+//   { type: "start", start }                 `startChat(start)` (data.js): a new Conversation with start.agent, start.message sent into it, and open it
 //   { type: "print", lines }                 a block for the output area
 //   { type: "error", message, suggestion? }  one line for the output area, and a command to offer ("did you mean")
 // and each carries `tokens`, the words of the line with their spans: { text, start, end, as, spec? }. `as` is "command", "sub", "flag", "value", "arg" or "rest" for
@@ -67,10 +68,17 @@ const COMMANDS = {
     args: [{ name: "name", pattern: NAME, from: "agents" }], about: "open an Agent", example: "agent tomas",
     go: ([name]) => ({ to: `/agents/${encodeURIComponent(name)}`, check: { url: `/api/agents/${encodeURIComponent(name)}`, error: `agent: no Agent named ${name}` } }),
   },
-  chats: { about: "every Conversation, and the Agents to start one with", example: "chats", go: () => ({ to: "/chat" }) },
+  chats: {
+    about: "every Conversation, newest first", example: "chats --agent maren", flags: { agent: { meta: "A", from: "agents" } },
+    go: (_, flags) => ({ to: flags.agent ? `/chat?agent=${encodeURIComponent(flags.agent)}` : "/chat" }),
+  },
   chat: {
-    args: [{ name: "id", pattern: ID }], about: "open a Conversation", example: "chat 12",
-    go: ([id]) => ({ to: `/chat/${id}`, check: { url: `/api/conversations/${id}`, error: `chat: no Conversation ${id}` } }),
+    args: [{ name: "name|id", pattern: NAME, from: "agents" }, { name: "message…", optional: true, rest: true }],
+    about: "start a Conversation with an Agent, sending the message if given, or open one by its id", example: "chat maren what broke last night?",
+    // A number is a Conversation's id, anything else an Agent's name.
+    go: ([who, message]) => !ID.test(who) ? { start: { agent: who, message } }
+      : message ? { error: "chat: an id takes no message" }
+      : { to: `/chat/${who}`, check: { url: `/api/conversations/${who}`, error: `chat: no Conversation ${who}` } },
   },
   help: {
     args: [{ name: "command", pattern: NAME, from: "commands", optional: true }], about: "every command, or one command's usage and an example", example: "help run",
@@ -117,7 +125,7 @@ export function parse(line, ferro) {
   const args = [], flags = {};
   for (; i < tokens.length; i++) {
     const t = tokens[i];
-    if (t.text.startsWith("--")) {
+    if (t.text.startsWith("--") && !spec.args?.[args.length]?.rest) { // a message may start with `--`
       const f = t.text.slice(2), s = spec.flags && own(spec.flags, f) && spec.flags[f];
       if (!s) return fail(`unknown flag ${t.text}`);
       [t.as, t.spec] = ["flag", s];
@@ -141,7 +149,7 @@ export function parse(line, ferro) {
   }
   if (args.length < (spec.args ?? []).filter((a) => !a.optional).length) return fail(`usage: ${usage(name, spec)}`);
   const r = spec.go(args, flags, ferro);
-  return r.error ? { type: "error", tokens, message: r.error } : r.lines ? { type: "print", tokens, lines: r.lines } : { type: r.confirm ? "confirm" : "go", tokens, ...r };
+  return r.error ? { type: "error", tokens, message: r.error } : r.lines ? { type: "print", tokens, lines: r.lines } : { type: r.confirm ? "confirm" : r.start ? "start" : "go", tokens, ...r };
 }
 
 // The Agent or Run the word names, else the command it is a typo of.
