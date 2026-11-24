@@ -128,7 +128,7 @@ const helpFor = (name) => {
 // The URL of the `runs` list with these filters (the flags' own names are its query's, in the table's order), and the command that says the same.
 export function runsLink(flags) {
   const q = new URLSearchParams(Object.keys(COMMANDS.runs.flags).filter((f) => flags[f] !== undefined).map((f) => [f, flags[f]]));
-  return { to: q.size ? `/?${q}` : "/", command: ["runs", ...[...q].map(([f, v]) => `--${f} ${v}`)].join(" ") };
+  return { to: q.size ? `/runs?${q}` : "/runs", command: ["runs", ...[...q].map(([f, v]) => `--${f} ${v}`)].join(" ") };
 }
 
 export function parse(line, ferro) {

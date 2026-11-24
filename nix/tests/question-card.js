@@ -4,7 +4,9 @@
 // The Agent note (ticket command-line-ui/07, replacing the Agent page of ticket 44): everything about an Agent beside the tree; `agent unpause` and the note's
 // own control ask `[y/N]` on the line (declined by default, never a browser dialog, cleared by a navigation), a not-paused Agent is an error line, and the last
 // unpause (who, when) is shown.
-// The Escalation count (ticket 45, still the old header's until ticket 08): the figures render and each links to its assigned-to-me view in Gitea.
+// The home note (ticket command-line-ui/08, replacing the home page and header of tickets 45 and 54): who is working on what and for how long, every open question
+// across the Conversations, paused and broken Agents, "Nothing needs you."; the lights' need labels ("asks you", "paused", "broken", in that order) and the Escalation
+// counts on "you", each a link to its assigned-to-me view in Gitea (ticket 45); the ticker of the last 6 finished Task Runs; the `agents` list.
 // The Conversation list and history (ticket 54, now `chats` and the pane): every Conversation, newest first with its title, and opening one shows its session's
 // messages and tool calls rendered as the live chat renders them.
 // The Chat Memory editor (ticket 58, now in the note): a chatable Agent's memory with its byte counter, "not saved yet" while edited, and when and in which
@@ -77,16 +79,21 @@ const chatRun = { ...detail(20, "running"), trigger: null, repo: null, issue: nu
 // The command line (ticket command-line-ui/02): the Agents as the tree draws them (boss over nap, sick, dev and pa; ok under "you"), the latest Runs
 // (boss has a live one until `liveBoss` is cleared), and a slow Agent page (`slowOk` ms) for the old-view-held check.
 let liveBoss = true, slowOk = 0, slowList = false, bigTree = false;
+// The home note (ticket command-line-ui/08): the open questions the API lists (`asked`), the Escalation counts, a calm Ferro (every Agent healthy and unpaused), and the
+// Runs (live, or finished) added to the latest ones.
+let asks = [], esc = { issues: 2, pulls: 1 }, calm = false, extraRuns = [];
+const asked = (id, conversation, agent, title) => ({ run: 7, id, kind: "confirm", title, options: [], conversation, agent });
 const summary = (name, role, reports_to, extra = {}) => ({ ...agent(name, false, null), role, reports_to, ...extra });
 // bigTree: the 15 Agents the layout is for: boss over three leads, each over four implementers.
 const bigList = () => [summary("boss", "owner", null), ...[1, 2, 3].flatMap((l) => [summary(`lead${l}`, "planner", "boss"), ...[1, 2, 3, 4].map((i) => summary(`dev${l}${i}`, "implementer", `lead${l}`))])];
-const agentList = () => bigTree ? bigList() : [
+const agentList = () => bigTree ? bigList() : calm ? baseList().map((a) => ({ ...a, paused: false, paused_until: null, healthy: true, reason: null })) : baseList();
+const baseList = () => [
   summary("boss", "owner", null, { chatable: true, title: "Lead planner" }), summary("dev", "implementer", "boss", { chatable: true, model: "acme/mk1" }), summary("pa", "reviewer", "boss", { paused: paused, paused_until: paused ? "2099-01-01T00:00:00Z" : null }),
   summary("nap", "planner", "boss", { paused: true, paused_until: "2099-01-01T00:00:00Z" }), summary("sick", "planner", "boss", { healthy: false, reason: "no key" }), summary("ok", "implementer", null),
   summary("constructor", "implementer", "ok"), summary("valueOf", "implementer", "constructor"), // names like Object.prototype's members are valid Agent names, as a leaf and as a manager
 ];
-const row = (id, agent, state, trigger) => ({ id, agent, state, trigger, repo: "ferro/r", issue: id, started_at: "2026-01-01T00:00:00Z", ended_at: ["running", "starting"].includes(state) ? null : "2026-01-01T00:01:00Z" });
-const runList = () => ({ runs: [row(11, "boss", liveBoss ? "running" : "succeeded", "issue"), row(12, "dev", "failed", "issue"), ...(paneRuns && runState[8] === "running" ? [row(8, "dev", "running", "issue")] : [])], next: null });
+const row = (id, agent, state, trigger) => ({ id, agent, state, trigger, conversation: null, repo: "ferro/r", issue: id, started_at: "2026-01-01T00:00:00Z", ended_at: ["running", "starting"].includes(state) ? null : "2026-01-01T00:01:00Z" });
+const runList = () => ({ runs: [row(11, "boss", liveBoss ? "running" : "succeeded", "issue"), row(12, "dev", "failed", "issue"), ...(paneRuns && runState[8] === "running" ? [row(8, "dev", "running", "issue")] : []), ...extraRuns], next: null });
 // The Task Runs of the lists (ticket command-line-ui/04): 130 of them, and a Chat Run (200) that `task=true` leaves out. Ferro/r#14 is the item whose Runs lie
 // beyond the latest 60 (125, 70 and 3), and every request of a list is recorded.
 const taskRun = (id) => {
@@ -109,7 +116,7 @@ const server = http.createServer((req, res) => {
     const [, , , , , qid] = req.url.split("/");
     if (req.url.endsWith("/events")) eventRequests.push(req.url);
     if (req.url.startsWith("/evil")) return evil.push(req.url), res.writeHead(404).end();
-    if (req.url === "/api/runs/14" || req.url === "/api/conversations/5" || (broken && (req.url === "/api/conversations" || (req.url.startsWith("/api/runs?") && req.url.includes("task=true"))))) return res.writeHead(500).end("boom");
+    if (req.url === "/api/runs/14" || req.url === "/api/conversations/5" || (broken && (req.url === "/api/conversations" || req.url === "/api/questions" || (req.url.startsWith("/api/runs?") && req.url.includes("task=true"))))) return res.writeHead(500).end("boom");
     if (req.url === "/api/runs?limit=60") listPolls.push(Date.now());
     const [conv, sent, chat] = [req.url.match(/^\/api\/conversations\/(\d+)$/), req.url.match(/^\/api\/conversations\/(\d+)\/messages$/), req.url.match(/^\/api\/runs\/(\d+)(\/events)?$/)];
     if (req.url === "/api/conversations" && req.method === "GET") return res.end(JSON.stringify(Object.values(convs).sort((a, b) => b.updated_at.localeCompare(a.updated_at)).map(({ run, history, ...c }) => c)));
@@ -148,7 +155,8 @@ const server = http.createServer((req, res) => {
     if (req.url === "/api/runs/9999") return res.writeHead(404).end("no such Run");
     if (req.url === "/api/runs/99999999999999999999999") return res.writeHead(400).end("invalid id"); // the API's Path<i64> refuses it
     if (req.url === "/api/agents/ok" && slowOk) return setTimeout(() => res.end(JSON.stringify(agent("ok", false, null))), slowOk);
-    if (req.url === "/api/escalations") return res.end(JSON.stringify({ issues: 2, pulls: 1 }));
+    if (req.url === "/api/escalations") return res.end(JSON.stringify(esc));
+    if (req.url === "/api/questions") return res.end(JSON.stringify(asks));
     if (req.url === "/api/runs/10") return res.end(JSON.stringify(expired));
     if (req.url === "/api/runs/9") return res.end(JSON.stringify(run9()));
     if (req.url === "/api/runs/20") return res.end(JSON.stringify(chatRun));
@@ -261,10 +269,11 @@ server.listen(0, "127.0.0.1", async () => {
   };
   // A failed request says so in place of "Loading…" (ticket command-line-ui/06a), in each of the four views.
   broken = true;
-  for (const [p, error] of [["/chat", "Could not load Conversations: 500 boom"], ["/", "Could not load Task Runs: 500 boom"], ["/runs/14", "Could not load Task Run: 500 boom"], ["/chat/5", "Could not load Conversation: 500 boom"]]) {
+  for (const [p, error] of [["/chat", "Could not load Conversations: 500 boom"], ["/runs", "Could not load Task Runs: 500 boom"], ["/", "Could not load the home note: 500 boom"], ["/runs/14", "Could not load Task Run: 500 boom"], ["/chat/5", "Could not load Conversation: 500 boom"]]) {
     await open(p);
     await text(error);
     assert(!(await ev("document.body.innerText")).includes("Loading…"), `${p}: no Loading… beside the error`);
+    assert(!(await ev("document.body.innerText")).includes("Nothing needs you."), `${p}: no claim that nothing needs the Operator when it is not known`);
   }
   broken = false;
   await open("/chat");
@@ -293,7 +302,7 @@ server.listen(0, "127.0.0.1", async () => {
   await ev(`document.querySelector('a.run[href="/runs/9"]').click()`);
   await until(`location.pathname === "/runs/9" && !!document.querySelector(".pi-close")`, "Run 9 from the filtered list");
   await ev(`document.querySelector(".pi-close").click()`);
-  await until(`location.pathname === "/" && location.search === ${JSON.stringify(filtered)} && document.querySelector(".runs h1")?.innerText === "Task Runs by boss, in state failed"`, "close to the filtered Task Runs");
+  await until(`location.pathname === "/runs" && location.search === ${JSON.stringify(filtered)} && document.querySelector(".runs h1")?.innerText === "Task Runs by boss, in state failed"`, "close to the filtered Task Runs");
 
   // The Conversation pane (ticket 06). Conversation 1 has a live Chat Run (7) whose stream replays its questions 1.5 s after the page opens: until then the pane draws
   // the history (the session file) and the Run's saved transcript, so a live Conversation never opens empty. It is a fresh page load each time, as after a reload.
@@ -461,18 +470,13 @@ server.listen(0, "127.0.0.1", async () => {
   assert.deepStrictEqual([created.length - made, messages.length - sentBefore, Object.keys(convs).length - convsBefore], [1, 1, 1], "one Conversation, one message");
   slowStart = 0;
   // The Agent note (ticket command-line-ui/07): the Agent's own facts, its Task Runs (each a link, no Chat Run) and, when chatable, its Conversations; an unpaused
-  // Agent has no unpause control. The Escalation count (ticket 45, still the old header's until ticket 08): the open items assigned to the Operator, each figure
-  // linking to its assigned-to-me view in Gitea.
+  // Agent has no unpause control.
   const never = "last unpause: never", by = "last unpause: op,";
   const note = () => ev(`document.querySelector(".note")?.innerText ?? ""`);
   const noteIn = (t) => until(`document.querySelector(".note")?.innerText.includes(${JSON.stringify(t)})`, `${t} in the note`);
   const control = `[...document.querySelectorAll(".note button")].find((b) => b.textContent === "unpause")`;
   await open("/agents/ok");
   await noteIn(never);
-  const href = async (t) => ev(`(() => { const a = [...document.querySelectorAll("a")].find(a => a.textContent.trim() === ${JSON.stringify(t)}); return a?.getAttribute("href") ?? null; })()`);
-  await until(`[...document.querySelectorAll("a")].some(a => a.textContent.trim() === "Escalated issues: 2")`, "the Escalation count");
-  assert.strictEqual(await href("Escalated issues: 2"), "/gitea/issues?type=assigned&state=open");
-  assert.strictEqual(await href("Escalated pull requests: 1"), "/gitea/pulls?type=assigned&state=open");
   assert.strictEqual(await ev(`!!(${control})`), false, "no unpause control for an Agent that is not paused");
   for (const t of ["ok", "d", "implementer · m · reports to you · $2.0000 of $1.0000 today · timeout 60 s · Runs at once up to the Ferro's cap"]) assert((await note()).includes(t), `the note says ${t}: ${await note()}`);
   assert.deepStrictEqual(await ev(`[...document.querySelectorAll(".note a.run")].map((a) => a.getAttribute("href"))`), ["/runs/31"], "its Task Runs, each a link, and no Chat Run");
@@ -630,10 +634,12 @@ server.listen(0, "127.0.0.1", async () => {
 
   // The `agents` list shows the Title too, or the Role when there is none.
   await open("/agents");
-  await until(`[...document.querySelectorAll("tr")].some((r) => r.innerText.includes("boss"))`, "the agents table");
-  const cells = (n) => ev(`[...document.querySelectorAll("tr")].find((r) => r.innerText.startsWith(${JSON.stringify(n)})).innerText.split("\\t").map((c) => c.trim())`);
-  assert.deepStrictEqual((await cells("boss")).slice(0, 3), ["boss", "Lead planner", "owner"]);
-  assert.deepStrictEqual((await cells("dev")).slice(0, 3), ["dev", "implementer", "implementer"]);
+  await until(`document.querySelectorAll(".agents a.run").length === 8`, "the agents list");
+  const cells = (n) => ev(`(a => [a.getAttribute("href"), ...[...a.children].map((c) => c.innerText)])([...document.querySelectorAll(".agents a.run")].find((a) => a.firstChild.innerText === ${JSON.stringify(n)}))`);
+  assert.deepStrictEqual(await cells("boss"), ["/agents/boss", "boss", "Lead planner", "owner", "idle"]);
+  assert.deepStrictEqual(await cells("dev"), ["/agents/dev", "dev", "implementer", "implementer", "idle"]);
+  assert.deepStrictEqual(await cells("nap"), ["/agents/nap", "nap", "planner", "planner", "paused"]);
+  assert.deepStrictEqual(await cells("sick"), ["/agents/sick", "sick", "planner", "planner", "broken"]);
 
   // The viewed Agent's light is marked, and a click on a light opens its Agent. The old view stays until the new one's data is in (here 400 ms
   // late): no frame of the page without one of the two Agent pages, and the prompt already names the new path.
@@ -678,7 +684,7 @@ server.listen(0, "127.0.0.1", async () => {
   assert.strictEqual(await ev("document.activeElement.tagName"), "TEXTAREA");
 
   // Each navigation command lands on today's URL for its view, and the line clears.
-  for (const [command, to] of [["home", "/"], ["agents", "/agents"], ["runs", "/"], ["run 9", "/runs/9"], ["agent pa", "/agents/pa"], ["chats", "/chat"], ["chat 1", "/chat/1"]]) {
+  for (const [command, to] of [["home", "/"], ["agents", "/agents"], ["runs", "/runs"], ["run 9", "/runs/9"], ["agent pa", "/agents/pa"], ["chats", "/chat"], ["chat 1", "/chat/1"]]) {
     await submit(command);
     await until(`location.pathname === ${JSON.stringify(to)}`, `${command} to ${to}`);
     await until(`document.querySelector(${JSON.stringify(LINE)}).value === ""`, `the line cleared after ${command}`);
@@ -764,7 +770,7 @@ server.listen(0, "127.0.0.1", async () => {
   // Types `command`, waits for the list it should open (its URL's query and its heading) and its rows.
   const list = async (command, query, title) => {
     await submit(command);
-    await until(`location.pathname === "/" && location.search === ${JSON.stringify(query)} && document.querySelector(".runs h1")?.innerText === ${JSON.stringify(title)} && !!document.querySelector(".runs a.run, .runs p")`, `${command} to ${query} titled ${title}`);
+    await until(`location.pathname === "/runs" && location.search === ${JSON.stringify(query)} && document.querySelector(".runs h1")?.innerText === ${JSON.stringify(title)} && !!document.querySelector(".runs a.run, .runs p")`, `${command} to ${query} titled ${title}`);
     return rows();
   };
   const ids = (rs) => rs.map((r) => r.id);
@@ -777,12 +783,12 @@ server.listen(0, "127.0.0.1", async () => {
   assert.deepStrictEqual(tr[0], { href: "/runs/130", id: 130, agent: "dev", item: "ferro/s#5", state: "succeeded", duration: "1m 0s" });
   assert(listRequests.every((u) => !u.includes("task=true") || u.includes("limit=60")), `60 a tr: ${listRequests}`);
   // The older line names the same command with the cursor, and clicking it shows the next tr, then the last, which has no older line.
-  assert.deepStrictEqual(await older(), ["… older: runs --before 71", "/?before=71"]);
+  assert.deepStrictEqual(await older(), ["… older: runs --before 71", "/runs?before=71"]);
   await ev(`document.querySelector(".runs a.older").click()`);
   await until(`location.search === "?before=71" && document.querySelector(".runs h1")?.innerText === "Task Runs older than #71" && document.querySelector(".runs a.run")?.innerText.includes("#70")`, "the next tr");
   tr = await rows();
   assert.deepStrictEqual([tr.length, tr[0].id, tr[59].id], [60, 70, 11]);
-  assert.deepStrictEqual(await older(), ["… older: runs --before 11", "/?before=11"]);
+  assert.deepStrictEqual(await older(), ["… older: runs --before 11", "/runs?before=11"]);
   tr = await list("runs --before 11", "?before=11", "Task Runs older than #11");
   assert.deepStrictEqual(ids(tr), [10, 9, 8, 7, 6, 5, 4, 3, 2, 1]);
   assert.strictEqual(await older(), null, "no older line on the last tr");
@@ -810,22 +816,22 @@ server.listen(0, "127.0.0.1", async () => {
   tr = await list("runs --repo ferro/r", "?repo=ferro%2Fr", "Task Runs in ferro/r");
   assert.strictEqual(tr.length, 60);
   const cursor = tr[59].id;
-  assert.deepStrictEqual(await older(), [`… older: runs --repo ferro/r --before ${cursor}`, `/?repo=ferro%2Fr&before=${cursor}`]);
+  assert.deepStrictEqual(await older(), [`… older: runs --repo ferro/r --before ${cursor}`, `/runs?repo=ferro%2Fr&before=${cursor}`]);
   await ev(`document.querySelector(".runs a.older").click()`);
   await until(`location.search === "?repo=ferro%2Fr&before=${cursor}" && document.querySelector(".runs h1")?.innerText === "Task Runs in ferro/r, older than #${cursor}" && !!document.querySelector(".runs a.run")`, "the next tr of the repo");
   tr = await rows();
   assert(tr.length > 0 && tr.every((r) => r.item.startsWith("ferro/r#") && r.id < cursor), "the same filters");
   // A reload reopens the same list from the URL alone, and a command from a filtered list unfilters it.
-  await cdp("Page.navigate", { url: `${base}/?agent=dev&state=failed` });
+  await cdp("Page.navigate", { url: `${base}/runs?agent=dev&state=failed` });
   await until(`document.querySelector(".runs h1")?.innerText === "Task Runs by dev, in state failed" && !!document.querySelector(".runs a.run")`, "the reloaded list");
   assert.deepStrictEqual(ids(await rows()), wanted);
-  assert.strictEqual(await ev(`document.querySelector(".prompt").innerText`), "ferro:/$");
+  assert.strictEqual(await ev(`document.querySelector(".prompt").innerText`), "ferro:/runs$");
   await submit("home");
-  await until(`location.search === "" && document.querySelector(".runs h1")?.innerText === "Task Runs" && document.querySelectorAll(".runs a.run").length === 60`, "home from a filtered list");
+  await until(`location.pathname === "/" && location.search === "" && !!document.querySelector(".home") && !document.querySelector(".runs h1")`, "home from a filtered list is the home note, not the Task Runs");
   await submit("runs --agent dev");
   await until(`location.search === "?agent=dev" && document.querySelector(".runs h1")?.innerText === "Task Runs by dev"`, "a filter again");
   await submit("runs");
-  await until(`location.search === "" && document.querySelector(".runs h1")?.innerText === "Task Runs" && document.querySelector(".runs a.run")?.innerText.includes("#130")`, "runs from a filtered list");
+  await until(`location.pathname === "/runs" && location.search === "" && document.querySelector(".runs h1")?.innerText === "Task Runs" && document.querySelector(".runs a.run")?.innerText.includes("#130")`, "runs from a filtered list");
   assert.strictEqual(await ev("document.querySelectorAll('.runs a.run').length"), 60);
   // A list that is empty says so.
   tr = await list("runs --agent nobody", "?agent=nobody", "Task Runs by nobody");
@@ -845,6 +851,71 @@ server.listen(0, "127.0.0.1", async () => {
   }
   await submit("help runs");
   for (const f of ["--agent A", "--state S", "--repo R", "--trigger T", "--item repo#N", "--before ID", "example: runs --agent tomas --state failed"]) await outputHas(f);
+
+  // The home note (ticket command-line-ui/08): who is working on what and for how long, then what needs the Operator. A page opened with nothing asked yet learns of the
+  // questions by polling. Each sentence links where it says; a Chat Run is "talking with you" and links to its Conversation.
+  const homeLines = () => ev(`[...document.querySelectorAll(".home p")].map((p) => p.innerText.replace(/, \\d\\S*( \\d\\S*)? in\\./, ", D in."))`);
+  const homeIs = (lines) => until(`JSON.stringify([...document.querySelectorAll(".home p")].map((p) => p.innerText.replace(/, \\d\\S*( \\d\\S*)? in\\./, ", D in."))) === ${JSON.stringify(JSON.stringify(lines))}`, `the home note ${lines.join(" | ")}`);
+  const homeLinks = () => ev(`[...document.querySelectorAll(".home a")].map((a) => a.getAttribute("href"))`);
+  const names = () => ev(`[...document.querySelectorAll("a.node")].map((a) => a.getAttribute("aria-label"))`);
+  const needs = () => ev(`Object.fromEntries([...document.querySelectorAll("a.node")].map((a) => [a.getAttribute("aria-label").split(",")[0], a.querySelector(".need")?.innerText ?? null]))`);
+  const escLinks = () => ev(`[...document.querySelectorAll('[aria-label="Agents"] .need a')].map((a) => [a.innerText, a.getAttribute("href")])`);
+  const [issues, pulls] = ["/gitea/issues?type=assigned&state=open", "/gitea/pulls?type=assigned&state=open"];
+  liveBoss = true; paused = true; calm = false; asks = []; esc = { issues: 2, pulls: 1 };
+  extraRuns = [{ ...row(21, "dev", "running", null), conversation: 1 }];
+  await open("/");
+  await until(`!!document.querySelector(".home p")`, "the home note");
+  assert(!(await homeLines()).includes("dev asks you: Deploy now?"));
+  asks = [asked("q9", 1, "dev", "Deploy now?"), asked("q8", 2, "nap", "Which colour?"), asked("q7", 3, "sick", "Why?"), asked("q6", 3, "boss", "Wait?")];
+  await homeIs([
+    "boss is on ferro/r#11, D in.", "dev is talking with you, D in.",
+    "dev asks you: Deploy now?", "nap asks you: Which colour?", "sick asks you: Why?", "boss asks you: Wait?",
+    "pa is paused until 2099-01-01 00:00 UTC. Type agent unpause pa.", "nap is paused until 2099-01-01 00:00 UTC. Type agent unpause nap.",
+    "sick is broken: no key.", "2 issues and 1 pull request are assigned to you in Gitea.",
+  ]);
+  assert.deepStrictEqual(await homeLinks(), [
+    "/agents/boss", "/runs/11", "/agents/dev", "/chat/1", "/agents/dev", "/chat/1", "/agents/nap", "/chat/2", "/agents/sick", "/chat/3", "/agents/boss", "/chat/3",
+    "/agents/pa", "/agents/nap", "/agents/sick", issues, pulls,
+  ]);
+  // The lights: the need label under each, "broken", then "paused", then "asks you", and part of the accessible name (a paused or broken light's state is its label already).
+  assert.deepStrictEqual(await names(), ["boss, Lead planner: working, asks you", "dev, implementer: working, asks you", "pa, reviewer: paused", "nap, planner: paused", "sick, planner: broken", "ok, implementer: idle", "constructor, implementer: idle", "valueOf, implementer: idle"]);
+  assert.deepStrictEqual(await needs(), { boss: "asks you", dev: "asks you", pa: "paused", nap: "paused", sick: "broken", ok: null, constructor: null, valueOf: null });
+  assert.strictEqual(await ev(`getComputedStyle(document.querySelector(${JSON.stringify(light("nap"))}).querySelector(".need")).color`), "rgb(211, 70, 77)");
+  // "you" shows the Escalation counts, each a link to the Operator's assigned view in Gitea.
+  assert.deepStrictEqual(await escLinks(), [["2 issues", issues], ["1 pull request", pulls]]);
+  // The unpause command in the note asks on the line, like the note's own control; declined, nothing is posted.
+  const unpaused = unpauses.length;
+  await ev(`[...document.querySelectorAll(".home button")].find((b) => b.textContent === "agent unpause pa").click()`);
+  await outputHas(sure);
+  await submit("n");
+  await outputHas("declined");
+  assert.strictEqual(unpauses.length, unpaused);
+  // `agents` says working, idle or what it needs, by the same precedence.
+  await submit("agents");
+  await until(`document.querySelectorAll(".agents a.run").length === 8`, "the agents list");
+  assert.deepStrictEqual(Object.fromEntries(await Promise.all(["boss", "dev", "pa", "nap", "sick", "ok"].map(async (n) => [n, (await cells(n)).at(-1)]))), { boss: "asks you", dev: "asks you", pa: "paused", nap: "paused", sick: "broken", ok: "idle" });
+  // Nothing needs the Operator: the note says so, and the field has no label and no count.
+  calm = true; liveBoss = false; asks = []; esc = { issues: 0, pulls: 0 };
+  extraRuns = [row(61, "dev", "succeeded", "issue"), row(62, "boss", "timed_out", "review"), { ...row(63, "dev", "succeeded", null), conversation: 1 }, row(64, "boss", "cancelled", "issue"),
+    row(65, "dev", "interrupted", "rework"), row(66, "boss", "failed", "issue"), row(67, "dev", "succeeded", "issue")];
+  await submit("home");
+  await homeIs(["No Task Run is going, and nobody is talking with you.", "Nothing needs you."]);
+  assert.deepStrictEqual(await homeLinks(), []);
+  assert.deepStrictEqual(Object.values(await needs()).filter(Boolean), []);
+  assert.deepStrictEqual(await escLinks(), []);
+  assert((await names()).every((n) => /: (idle|working)$/.test(n)), `no state beyond idle: ${await names()}`);
+  // An Escalation alone is not "nothing": the note says so, with the links.
+  esc = { issues: 1, pulls: 0 };
+  await homeIs(["No Task Run is going, and nobody is talking with you.", "1 issue and 0 pull requests are assigned to you in Gitea."]);
+  assert.deepStrictEqual(await escLinks(), [["1 issue", issues], ["0 pull requests", pulls]]);
+  // The ticker: the last 6 finished Task Runs, never a Chat Run (63) nor a seventh (66, 67), each a link coloured by state: clay for a Run that failed, timed out or was interrupted.
+  const ticker = () => ev(`[...document.querySelectorAll("footer a")].map((a) => [a.getAttribute("href"), a.innerText, getComputedStyle(a).color])`);
+  const [clay, dimmed] = ["rgb(211, 70, 77)", "rgb(0, 147, 163)"];
+  await until(`document.querySelectorAll("footer a").length === 6 && document.querySelector("footer a:nth-child(3)").getAttribute("href") === "/runs/61"`, "the ticker");
+  assert.deepStrictEqual(await ticker(), [["/runs/11", "11 boss succeeded", dimmed], ["/runs/12", "12 dev failed", clay], ["/runs/61", "61 dev succeeded", dimmed], ["/runs/62", "62 boss timed out", clay], ["/runs/64", "64 boss cancelled", dimmed], ["/runs/65", "65 dev interrupted", clay]]);
+  await ev(`document.querySelector('footer a[href="/runs/61"]').click()`);
+  await until(`location.pathname === "/runs/61"`, "a click on the ticker");
+  calm = false; extraRuns = []; esc = { issues: 2, pulls: 1 }; paused = false;
 
   // The Task Run pane (ticket command-line-ui/05). Every Run in the lights is live or not by the latest Runs; only the open one has a stream.
   paneRuns = true;
@@ -920,7 +991,7 @@ server.listen(0, "127.0.0.1", async () => {
   await open("/runs/9");
   await paneIn("Fixed it.");
   await ev(`document.querySelector(".pi-close").click()`);
-  await until(`location.pathname === "/" && !!document.querySelector(".runs h1")`, "close to the Runs");
+  await until(`location.pathname === "/runs" && !!document.querySelector(".runs h1")`, "close to the Runs");
 
   // A Chat Run is only ever its Conversation: its id on the line, and an old /runs/<id> link, both end at /chat/1; the URL is replaced (one history entry), and
   // no stream opens for the Run (the Conversation has its own). The command asks the API, not the cache: Run 9, seen already, is now a Chat Run.

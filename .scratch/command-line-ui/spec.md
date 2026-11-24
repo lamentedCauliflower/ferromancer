@@ -253,7 +253,7 @@ The UI wears the Operator's base16 Deep Oceanic Next palette. Everything that ca
 
 - Every GET is cached by URL. A view drawn again starts from what it last showed, then refreshes. Navigation keeps the old view up until the new view's data is in, or for at most 600 ms.
 - Any mutation (send, cancel, unpause, save, answer) triggers a refresh of everything shown.
-- Routes are unchanged: `/`, `/runs`-with-filters as query parameters on `/`, `/runs/:id`, `/agents`, `/agents/:name`, `/chat`, `/chat/:id`. Commands navigate to these.
+- Routes are unchanged but for the Task Run list: `/` (the home note), `/runs` (the Task Run list, its filters as query parameters), `/runs/:id`, `/agents`, `/agents/:name`, `/chat`, `/chat/:id`. Commands navigate to these.
 - Any 401 from the API sets `location` to `/auth/login`. `logout` POSTs the Ferro logout, then navigates to Gitea's sign-out. There is no signed-out page.
 
 ### Look

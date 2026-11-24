@@ -35,10 +35,13 @@ body { margin: 0; background: var(--field); color: var(--bone); }
 .node .sub { position: absolute; left: 14px; top: -.8em; white-space: nowrap; font-size: 11px; color: var(--dim); letter-spacing: .04em; }
 .working .sub { color: var(--bone); }
 .node:hover .name { color: var(--ochre); }
+/* What the Agent needs of the Operator (clay means "needs you"), under its Title; on "you", the Escalation links. */
+.node .need { position: absolute; left: 14px; top: 6px; white-space: nowrap; font-size: 11px; letter-spacing: .06em; color: var(--clay); }
+.node .need a:hover { text-decoration: underline; }
 
 .answer { grid-area: answer; min-width: 0; overflow: auto; }
 .ticker { grid-area: ticker; display: flex; gap: 18px; flex-wrap: wrap; padding: 10px 24px; font-size: 12px; color: var(--dim); }
-.ticker .failed, .ticker .timed_out { color: var(--clay); }
+.ticker .failed, .ticker .timed_out, .ticker .interrupted { color: var(--clay); }
 
 /* The Task Run list: a row per Run, each a link. */
 .runs { padding: 16px 24px; font: 15px/1.6 ui-monospace, "DejaVu Sans Mono", monospace; }
@@ -49,6 +52,7 @@ body { margin: 0; background: var(--field); color: var(--bone); }
 .runs .agent { min-width: 10ch; }
 .runs .item { flex: 1; color: var(--dim); }
 .runs .failed, .runs .timed_out { color: var(--clay); }
+.runs .need { color: var(--clay); }
 .runs .older { display: block; margin-top: 12px; color: var(--blue); }
 .note p { margin: 0 0 10px; }
 .note .quiet { color: var(--dim); }

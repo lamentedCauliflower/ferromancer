@@ -7,7 +7,7 @@ import { runsLink, unpauseConfirm } from "./line.js";
 import { duration } from "./runs.jsx";
 
 const usd = (x) => `$${x.toFixed(4)}`;
-const utc = (iso) => `${iso.slice(0, 16).replace("T", " ")} UTC`; // RFC 3339, as the API has its times
+export const utc = (iso) => `${iso.slice(0, 16).replace("T", " ")} UTC`; // RFC 3339, as the API has its times
 // The cap is in bytes of UTF-8, as the backend counts it, not in characters.
 const bytes = (s) => new TextEncoder().encode(s).length;
 

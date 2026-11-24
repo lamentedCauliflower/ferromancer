@@ -1,4 +1,4 @@
-//! `GET /api/escalations`: how many open items are assigned to the Operator, for the UI's header (ticket 45).
+//! `GET /api/escalations`: how many open items are assigned to the Operator, for the UI's "you" light and home note (ticket 45).
 //! Gitea's own search answers it as the Operator (an Escalation assigns to them), so it is one request per type rather than one
 //! per repo, and the items themselves are listed in Gitea: its assigned-to-me views, which the UI links to.
 use crate::provision::{self, Config, Gitea};

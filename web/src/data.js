@@ -9,7 +9,8 @@ export function route(path) {
   if ((m = path.match(/^\/chat\/(\d+)\/?$/))) return { view: "chat", id: m[1] };
   if (/^\/chat\/?$/.test(path)) return { view: "chats" };
   if (/^\/agents\/?$/.test(path)) return { view: "agents" };
-  return { view: "runs" };
+  if (/^\/runs\/?$/.test(path)) return { view: "runs" };
+  return { view: "home" };
 }
 
 // The URL's path and query, so a change of filter counts as a new view.

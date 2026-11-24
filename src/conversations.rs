@@ -2,6 +2,7 @@
 //! `GET /api/conversations`: every Conversation, the most recently used first, with its title and last activity.
 //! `GET /api/conversations/{id}`: one Conversation with its history, parsed from its Pi session file.
 //! `GET /api/conversations/{id}/questions`: the questions its Chat Run's Agent has asked (`ask_operator`) and the Operator has not yet answered.
+//! `GET /api/questions`: those of every Conversation at once, each with its Conversation and Agent, newest first (the home note and the lights' "asks you").
 //! `POST /api/conversations/{id}/questions/{qid}/answer`: answers one, which Pi receives.
 //! `POST /api/conversations/{id}/messages {text}`: posts a message to its Chat Run (started, resuming the session, when none is live) and returns the Run's id at once (202); the reply streams from `/api/runs/{id}/events`.
 use crate::{provision::Config, runs::Item, supervisor::{self, Supervisor}};
@@ -32,7 +33,8 @@ pub fn router(db: PgPool, cfg: Arc<Config>, supervisor: Arc<Supervisor>, gitea: 
         .route("/api/conversations/{id}/messages", post(message))
         .route("/api/conversations/{id}/questions", get(questions))
         .route("/api/conversations/{id}/questions/{qid}/answer", post(answer))
-        .with_state(Chats { db, cfg, supervisor, gitea, conversations_dir })
+        .with_state(Chats { db: db.clone(), cfg, supervisor, gitea, conversations_dir })
+        .merge(Router::new().route("/api/questions", get(open_questions)).with_state(db))
 }
 
 fn ise(e: impl std::fmt::Display) -> Failure {
@@ -194,6 +196,23 @@ async fn questions(State(s): State<Chats>, Path(id): Path<i64>) -> Result<Json<V
         .bind(id).fetch_all(&s.db).await.map(Json).map_err(ise)
 }
 
+#[derive(Serialize, sqlx::FromRow)]
+struct Open {
+    #[serde(flatten)]
+    #[sqlx(flatten)]
+    question: Question,
+    conversation: i64,
+    agent: String,
+}
+
+/// Every pending question of every Conversation, newest first: the same rows as `questions`, from the `questions` table, so no session file is read. Only live
+/// Runs are asked of, a few at once (`runs_state_id`), each joined to its questions by their key.
+async fn open_questions(State(db): State<PgPool>) -> Result<Json<Vec<Open>>, Failure> {
+    sqlx::query_as("select q.run, q.id, q.kind, q.title, q.options, r.conversation, r.agent from questions q join runs r on r.id = q.run
+                    where r.conversation is not null and q.answer is null and r.state in ('starting', 'running') order by q.asked_at desc, q.run desc, q.id")
+        .fetch_all(&db).await.map(Json).map_err(ise)
+}
+
 /// The body is Pi's own response: `{"value": ...}` (one of the options for a `choice`, any text for `text`), `{"confirmed": true|false}`
 /// for a `confirm`, or `{"cancelled": true}` for any, which the Agent is told is no answer. 204 when Pi has it; 404 for no such question,
 /// 409 when it was answered already or its Run is over, 422 for an answer that does not fit the question.
@@ -227,6 +246,32 @@ mod tests {
     use super::*;
 
     /// A real Pi session's lines (docs/session-format.md) and the fake Pi's flatter one: the messages in order, each tool call with its result, the rest skipped.
+    /// `GET /api/questions`: the open questions of every Conversation (six here, more than the four the prototype looked at), each with its Conversation and Agent, newest first;
+    /// an answered one and one whose Run is over are left out.
+    #[tokio::test]
+    async fn open_questions_cover_every_conversation_and_leave_out_answered_ones() {
+        let (db, _pg) = crate::testdb::migrated().await;
+        let mut asked = Vec::new(); // (Conversation, question id), in the order asked
+        for n in 1..=6 {
+            let agent = if n % 2 == 0 { "b" } else { "a" };
+            let conversation: i64 = sqlx::query_scalar("insert into conversations (agent) values ($1) returning id").bind(agent).fetch_one(&db).await.unwrap();
+            let run: i64 = sqlx::query_scalar("insert into runs (agent, workspace_user, state, conversation) values ($1, 'pool1', 'running', $2) returning id").bind(agent).bind(conversation).fetch_one(&db).await.unwrap();
+            let answer = (n == 3).then_some(r#"{"confirmed":true}"#);
+            sqlx::query("insert into questions (run, id, kind, title, answer, asked_at) values ($1, $2, 'confirm', $3, $4, now() + $5 * interval '1 second')")
+                .bind(run).bind(format!("q{n}")).bind(format!("Question {n}?")).bind(answer).bind(n).execute(&db).await.unwrap();
+            if n != 3 {
+                asked.push((conversation, format!("q{n}"), agent));
+            }
+        }
+        // Conversation 1 asks again and its Run ends: that one is no longer open.
+        let over: i64 = sqlx::query_scalar("insert into runs (agent, workspace_user, state, conversation) values ('a', 'pool1', 'succeeded', $1) returning id").bind(asked[0].0).fetch_one(&db).await.unwrap();
+        sqlx::query("insert into questions (run, id, kind, title) values ($1, 'old', 'text', 'Gone?')").bind(over).execute(&db).await.unwrap();
+        let got: Vec<(i64, String, String)> = open_questions(State(db.clone())).await.unwrap().0.into_iter().map(|q| (q.conversation, q.question.id, q.agent)).collect();
+        let want: Vec<_> = asked.into_iter().rev().map(|(c, id, a)| (c, id, a.to_string())).collect();
+        assert_eq!(got, want);
+        assert_eq!(got.len(), 5);
+    }
+
     #[test]
     fn a_session_becomes_the_chat_items_it_holds() {
         let session = [

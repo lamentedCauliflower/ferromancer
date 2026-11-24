@@ -110,14 +110,14 @@ export function TaskRun({ id }) {
   const log = useRef();
   useEffect(() => { if (log.current && r && live(r)) log.current.scrollTop = log.current.scrollHeight; }, [items.length, items.at(-1)?.result]);
   if (chat) return null;
-  if (missing) return <Gone what={`Task Run #${id}`} see={["/", "the latest Task Runs"]} />;
+  if (missing) return <Gone what={`Task Run #${id}`} see={["/runs", "the latest Task Runs"]} />;
   const a = agents.find((x) => x.name === r?.agent);
   return (
     <section className="pi" aria-label={`Task Run ${id}`}>
       <div className="pi-log" ref={log}>
         <div className="pi-muted pi-start">
           <span>{r ? <>{r.agent}, {a?.title ?? a?.role} · Task Run {r.id} · {r.item_url ? <a href={r.item_url}>{r.repo}#{r.issue}</a> : "no item"} · {r.trigger ?? "manual"}</> : loading("Task Run", error)}</span>
-          <a href="/" onClick={close("/")} className="pi-close">close</a>
+          <a href="/runs" onClick={close("/runs")} className="pi-close">close</a>
         </div>
         {items.map((it, i) => <Item key={i} it={it} task={i === 0} />)}
         {r && live(r) && <div className="pi-working pi-muted">⠋ Working…</div>}

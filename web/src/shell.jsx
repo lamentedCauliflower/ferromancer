@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { answer, ask, useAsking } from "./confirm.js";
 import { click, lookup, navigate, prefetch, route, startChat, useJSON, useRoute } from "./data.js";
+import { Escalations, needOf, stateOf } from "./home.jsx";
 import { live, parse } from "./line.js";
 import { runsApi } from "./runs.jsx";
 
@@ -25,22 +26,21 @@ function layout(agents) {
   return { pos, kids, w: x, h: Math.max(...[...pos.values()].map((p) => p.y)) + 1 };
 }
 
-// Lit while the Agent has a live Run, dim when idle, a ring when paused, clay red when unhealthy.
-const stateOf = (a, runs) => (!a.healthy ? "broken" : a.paused ? "paused" : runs.some((r) => r.agent === a.name && live(r)) ? "working" : "idle");
-
 // `flare` counts the steps of the open Run, for its Agent's light only; each lights the dot afresh (the key restarts the animation).
-function Light({ a, p, state, here, flare }) {
+// Under it, what the Agent needs of the Operator (home.jsx `needOf`); a paused or broken light's state says so already, so its name does not say it twice.
+function Light({ a, p, state, need, here, flare }) {
   const to = `/agents/${encodeURIComponent(a.name)}`;
   return (
-    <a href={to} onClick={click(to)} className={`node ${state}`} style={{ left: p.x * SX, top: p.y * SY }} aria-current={here ? "page" : undefined} aria-label={`${a.name}, ${a.title ?? a.role}: ${state}`}>
+    <a href={to} onClick={click(to)} className={`node ${state}`} style={{ left: p.x * SX, top: p.y * SY }} aria-current={here ? "page" : undefined} aria-label={`${a.name}, ${a.title ?? a.role}: ${state}${need && need !== state ? `, ${need}` : ""}`}>
       <span className="name">{a.name}</span>
       <span className="sub">{a.title ?? a.role}</span>
       <span key={flare} className={flare ? "dot flare" : "dot"} />
+      {need && <span className="need">{need}</span>}
     </a>
   );
 }
 
-function Tree({ agents, runs, here, flare }) {
+function Tree({ agents, runs, asks, esc, here, flare }) {
   const { pos, kids, w, h } = layout(agents);
   // In the narrow single column the tree is zoomed by the ratio of its box to its canvas, measured at no zoom, so any number of Agents fits.
   const box = useRef();
@@ -67,7 +67,8 @@ function Tree({ agents, runs, here, flare }) {
           <span className="name">you</span>
           <span className="dot" />
         </span>
-        {agents.map((a) => <Light key={a.name} a={a} p={pos.get(a.name)} state={stateOf(a, runs)} here={here === a.name} flare={here === a.name ? flare : 0} />)}
+        {esc && esc.issues + esc.pulls > 0 && <span className="node" style={{ left: pos.get("@op").x * SX, top: 0 }}><span className="need"><Escalations esc={esc} /></span></span>}
+        {agents.map((a) => <Light key={a.name} a={a} p={pos.get(a.name)} state={stateOf(a, runs)} need={needOf(a, asks)} here={here === a.name} flare={here === a.name ? flare : 0} />)}
       </div>
     </div>
   );
@@ -140,9 +141,9 @@ function needs(key) {
   if (r.view === "run") return prefetch(`/api/runs/${r.id}`);
   if (r.view === "chat") return prefetch(`/api/conversations/${r.id}`);
   if (r.view === "agent") return prefetch(`/api/agents/${enc(r.id)}`).then((a) => a?.chatable && Promise.all([prefetch(`/api/agents/${enc(r.id)}/memory`), prefetch("/api/conversations")]));
-  if (r.view === "agents") return prefetch("/api/agents");
   if (r.view === "chats") return prefetch("/api/conversations");
-  return prefetch(runsApi(search));
+  if (r.view === "runs") return prefetch(runsApi(search));
+  return Promise.resolve(); // the home note and `agents` read what the shell polls
 }
 
 // The view a URL names, held back until its data is in or 600 ms have passed: the old view stays up meanwhile.
@@ -159,14 +160,16 @@ function useShown(wanted) {
   return shown;
 }
 
-// `children` draws the answer for the view held up (a path with its query).
+// `children(shown, ferro)` draws the answer for the view held up (a path with its query), from what the shell polls: null until it is in.
 export function Shell({ children }) {
   const wanted = useRoute();
   const shown = useShown(wanted);
   useEffect(() => ask(null), [wanted]); // a question on the line is about the view the Operator left
   const r = route(shown.split("?")[0]);
-  const agents = useJSON("/api/agents", 5000)[0] ?? [];
-  const runs = useJSON("/api/runs?limit=60", 5000)[0]?.runs ?? [];
+  const [agents, agentsError] = useJSON("/api/agents", 5000), [latest, runsError] = useJSON("/api/runs?limit=60", 5000);
+  const [asks, asksError] = useJSON("/api/questions", 5000), [esc] = useJSON("/api/escalations", 5000);
+  const runs = latest?.runs;
+  const ferro = { agents, runs, asks, esc, error: agentsError ?? runsError ?? asksError };
   // The Agent being viewed: the Agent note's own, or the Agent of the open Run or Conversation.
   const [open] = useJSON(r.view === "run" ? `/api/runs/${r.id}` : r.view === "chat" ? `/api/conversations/${r.id}` : null);
   const here = r.view === "agent" ? r.id : open?.agent;
@@ -180,11 +183,11 @@ export function Shell({ children }) {
   useEffect(() => setSteps(0), [shown]);
   return (
     <div className="shell">
-      <Line path={wanted.split("?")[0]} ferro={{ agents, runs }} />
-      <Tree agents={agents} runs={runs} here={here} flare={steps} />
-      <main className="answer">{children(shown)}</main>
+      <Line path={wanted.split("?")[0]} ferro={{ agents: agents ?? [], runs: runs ?? [] }} />
+      <Tree agents={agents ?? []} runs={runs ?? []} asks={asks ?? []} esc={esc} here={here} flare={steps} />
+      <main className="answer">{children(shown, ferro)}</main>
       <footer className="ticker">
-        {runs.filter((x) => x.trigger && !live(x)).slice(0, 6).map((x) => <a key={x.id} href={`/runs/${x.id}`} onClick={click(`/runs/${x.id}`)} className={x.state}>{x.id} {x.agent} {x.state.replace("_", " ")}</a>)}
+        {(runs ?? []).filter((x) => x.trigger && !live(x)).slice(0, 6).map((x) => <a key={x.id} href={`/runs/${x.id}`} onClick={click(`/runs/${x.id}`)} className={x.state}>{x.id} {x.agent} {x.state.replace("_", " ")}</a>)}
       </footer>
     </div>
   );
