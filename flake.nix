@@ -164,6 +164,9 @@
           in
           assert lib.assertMsg (guest.microvm.vcpu == 4 && guest.microvm.mem == 8192) "the default vm size must be 4 vCPU and 8192 MiB";
           assert lib.assertMsg (guest.ferromancer.rootUrl == "http://localhost/gitea/") "the address must reach Gitea's ROOT_URL";
+          # A build collects garbage first when under a tenth of the 20 GiB store volume is free, until a quarter is.
+          assert lib.assertMsg (guest.nix.settings.min-free == 2147483648 && guest.nix.settings.max-free == 5368709120)
+            "the store volume must trigger garbage collection when low (got min-free ${toString guest.nix.settings.min-free or null})";
           assert lib.assertMsg (lib.hasInfix "qemu hangs" (failures { services.ferromancer.vm.memory = 2048; }))
             "2048 MiB must be refused with the qemu hang named:\n${failures { services.ferromancer.vm.memory = 2048; }}";
           assert lib.assertMsg (failures { services.ferromancer.vm.memory = 2047; } == "") "2047 MiB must be accepted";

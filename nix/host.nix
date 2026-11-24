@@ -187,7 +187,7 @@ in
     vm.nixStoreSize = lib.mkOption {
       type = lib.types.ints.positive;
       default = 20;
-      description = "Size in GiB of the Nix store volume: the writable layer over the guest's read-only store, which Runs fill with what they build and download (shared by all of them) and a weekly garbage collection trims. The volume is sparse: it takes host disk only as it fills. It is a volume of its own, so that a Run that fills it never reaches Postgres or Gitea. Raise it if Runs build or download a lot. The default is 20. Applies only when the image is created: changing it later does not resize an existing image.";
+      description = "Size in GiB of the Nix store volume: the writable layer over the guest's read-only store, which Runs fill with what they build and download (shared by all of them) and garbage collection trims, weekly and whenever a build finds under a tenth of it free (down to three quarters full). The volume is sparse: it takes host disk only as it fills. It is a volume of its own, so that a Run that fills it never reaches Postgres or Gitea. Raise it if Runs build or download a lot. The default is 20. Applies only when the image is created: changing it later does not resize an existing image.";
     };
     vm.chatIdleSeconds = lib.mkOption {
       type = lib.types.ints.positive;

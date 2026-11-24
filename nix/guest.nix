@@ -33,7 +33,7 @@ let
       - Transcript retention: ${toString cfg.runRetentionDays} days. Your transcript is deleted that long after your Run ends: comments and commits are what lasts.
       - State volume: ${toString cfg.stateSize} GiB. Every repository, comment and transcript lives in it, so keep large binaries out of git.
       - Workspaces volume: ${toString cfg.workspacesSize} GiB. The Workspaces of all running Runs share it (clones, build output, container images); when it is full, Runs fail on writes.
-      - Nix store volume: ${toString cfg.nixStoreSize} GiB. What every Run builds or downloads with nix lands here, and a weekly garbage collection trims it; when it is full, builds fail.
+      - Nix store volume: ${toString cfg.nixStoreSize} GiB. What every Run builds or downloads with nix lands here, and garbage collection trims it, weekly and whenever a build finds under a tenth of it free; when it is full anyway, builds fail.
     '';
   } // lib.mapAttrs' (n: a: lib.nameValuePair "agents/${n}.md" ''
     # ${n}
@@ -443,6 +443,10 @@ in
       experimental-features = [ "nix-command" "flakes" ];
       substituters = [ "https://devenv.cachix.org" ];
       trusted-public-keys = [ "devenv.cachix.org-1:w1cLUi8dv3hnoSPGAuibQv+f9TZLr6cv/Hm9XgU50cw=" ];
+      # A build that finds under a tenth of the store volume free collects garbage first, until a quarter is: Runs that build a lot (a VM
+      # image per commit) would otherwise fill it well before the weekly collection below.
+      min-free = cfg.nixStoreSize * 1024 * 1024 * 1024 / 10;
+      max-free = cfg.nixStoreSize * 1024 * 1024 * 1024 / 4;
     };
     # What no Run roots (its `result` and `.devenv/gc` links go with its Workspace) is collected, so the caches live at most a week;
     # what a live Run holds is safe: its links are indirect roots the root GC follows into the Workspace, and the processes it runs
