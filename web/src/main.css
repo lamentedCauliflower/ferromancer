@@ -68,7 +68,8 @@ body { margin: 0; background: var(--field); color: var(--bone); }
 .working .name { color: var(--ochre); }
 .idle .name { color: var(--dim); }
 .node[aria-current] .name { color: var(--bone); text-decoration: underline; text-underline-offset: 4px; }
-.node .sub { position: absolute; left: 14px; top: -.8em; white-space: nowrap; font-size: 11px; color: var(--dim); letter-spacing: .04em; }
+/* A long Title stops short of the next light (SX, 132px, apart) and ends in an ellipsis; the whole of it is the light's tooltip and accessible name. */
+.node .sub { position: absolute; left: 14px; top: -.8em; max-width: 104px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--dim); letter-spacing: .04em; }
 .working .sub { color: var(--bone); }
 .node:hover .name { color: var(--ochre); }
 /* What the Agent needs of the Operator (clay means "needs you"), under its Title; on "you", the Escalation links. */

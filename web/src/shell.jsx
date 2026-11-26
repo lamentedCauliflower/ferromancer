@@ -34,7 +34,7 @@ function Light({ a, p, state, need, here, flare, named }) {
   return (
     <a href={to} onClick={click(to)} className={`node ${state}${named ? " hint" : ""}`} style={{ left: p.x * SX, top: p.y * SY }} aria-current={here ? "page" : undefined} aria-label={`${a.name}, ${a.title ?? a.role}: ${state}${need && need !== state ? `, ${need}` : ""}`}>
       <span className="name">{a.name}</span>
-      <span className="sub">{a.title ?? a.role}</span>
+      <span className="sub" title={a.title ?? a.role}>{a.title ?? a.role}</span>
       <span key={flare} className={flare ? "dot flare" : "dot"} />
       {need && <span className="need">{need}</span>}
     </a>
