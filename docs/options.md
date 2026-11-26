@@ -610,7 +610,7 @@ strings concatenated with “\\n”
 
 
 
-Whether this Agent’s Runs have the ` subagent ` tool, which starts child Pi processes on the Agent’s model to work in parallel or in their own context\. Their spend counts toward the Agent’s ` dailyCostCap `\. Off by default: each child multiplies a Run’s cost, so opt in only the Agents whose work earns it\.
+Whether this Agent’s Runs have the ` subagent ` tool, which starts child Pi processes on the Agent’s model to work in parallel or in their own context\. Their spend counts toward the Agent’s ` dailyCostCap `\. Not recommended, and off by default: each child multiplies a Run’s cost\. Leave it off unless an Agent’s work cannot be done without it\.
 
 
 
