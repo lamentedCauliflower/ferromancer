@@ -177,17 +177,19 @@ fn rules(cfg: &Config, repo: &str) -> Vec<Value> {
     }
     // In the order Gitea answers a rule's teams (by name), so `differs` finds nothing to write.
     let writers = [team_name("implementer"), team_name("owner")];
-    vec![main_rule(), json!({ "rule_name": "**", "priority": 2, "enable_push": true, "enable_push_whitelist": true,
+    vec![main_rule(&cfg.operator), json!({ "rule_name": "**", "priority": 2, "enable_push": true, "enable_push_whitelist": true,
         "push_whitelist_usernames": [cfg.operator], "push_whitelist_teams": writers, "enable_force_push": false, "enable_merge_whitelist": false })]
 }
 
-fn main_rule() -> Value {
+/// The Operator is on the merge whitelist and the admin override is allowed, so the Operator merges without anyone's approval; no Agent is an admin
+/// (ticket 68), so an Agent's merge still takes a reviewer's approval.
+fn main_rule(operator: &str) -> Value {
     let reviewers = team_name("reviewer");
     json!({ "branch_name": "main", "rule_name": "main", "priority": 1, "enable_push": false, "enable_push_whitelist": false,
         "push_whitelist_usernames": [], "push_whitelist_teams": [],
-        "enable_merge_whitelist": true, "merge_whitelist_usernames": [], "merge_whitelist_teams": [reviewers],
+        "enable_merge_whitelist": true, "merge_whitelist_usernames": [operator], "merge_whitelist_teams": [reviewers],
         "required_approvals": 1, "block_on_official_review_requests": true, "enable_approvals_whitelist": true, "approvals_whitelist_username": [], "approvals_whitelist_teams": [reviewers],
-        "block_admin_merge_override": true, "protected_file_patterns": "", "unprotected_file_patterns": "" })
+        "block_admin_merge_override": false, "protected_file_patterns": "", "unprotected_file_patterns": "" })
 }
 
 /// Makes every org repo standard (ADR 0002). Agents act only through their Role team, so any direct collaborator

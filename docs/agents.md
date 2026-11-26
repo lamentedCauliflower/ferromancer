@@ -77,9 +77,9 @@ changes nothing, and Gitea's refusal is the edge of the Role, where the Agent Es
 | implementer | Push feature branches, open pull requests, file issues | Push to `main`; merge |
 | reviewer | Review pull requests, merge them | Push to a pull request's branch: it requests the change, and the author's Rework makes it |
 
-- No one pushes to `main`: it changes when a reviewer merges, and a merge takes one approval from a reviewer. A pull request with an open
+- No one pushes to `main`: it changes when a reviewer or the Operator merges. A reviewer's merge takes one approval from a reviewer; the Operator can merge without one (Gitea's admin override, "Merge without waiting for approval"). A pull request with an open
   review request cannot merge until that reviewer has answered, so reviewers requested in series all review.
-- A Ferro with no reviewer merges nothing, and one with no owner can create no repository. Declare an Agent of each Role the work needs.
+- A Ferro with no reviewer merges only what the Operator merges, and one with no owner can create no repository. Declare an Agent of each Role the work needs.
 - `reportsTo` names another Agent for display, in the Config Mirror and the web interface. It grants nothing: it changes no Role and
   no Agent's work. It must name a declared Agent and form no cycle, or the build fails.
 - `title` is an optional job name such as "Lead planner", shown under the Agent's name in the web interface (the Role when there is none). It is display-only

@@ -604,6 +604,32 @@ mod tests {
         ferro.wait("select count(*) from claims", 0, 10).await;
     }
 
+    /// The Operator merges into `main` without anyone's approval (the admin override, `force_merge`), and no Agent can: an implementer is not on the merge
+    /// whitelist, and a reviewer still needs an approval, override or not (no Agent is ever an admin, ticket 68).
+    #[tokio::test]
+    async fn the_operator_merges_into_main_without_approval_and_no_agent_can() {
+        let mut ferro = Ferro::start(agents(), held_script()).await;
+        repo(&ferro, "om").await;
+        ferro.pass().await;
+        let number = pull_request(&ferro, "om", "feat", "main", "unreviewed", "").await;
+        let path = format!("/repos/ferro/om/pulls/{number}/merge");
+        let force = json!({ "Do": "merge", "force_merge": true });
+        for agent in ["dev", "rev"] {
+            let token: String = sqlx::query_scalar("select token from agent_tokens where agent = $1").bind(agent).fetch_one(&ferro.db).await.unwrap();
+            let call = reqwest::Client::new().post(format!("{}{path}", ferro.gitea.api)).header("Authorization", format!("token {token}"));
+            let (status, body) = send(call, &path, Some(force.clone())).await;
+            assert!(!status.is_success(), "{agent} merged an unapproved pull request: {status} {body}");
+        }
+        let (status, body) = raw(&ferro, Method::POST, &path, Some(json!({ "Do": "merge" }))).await;
+        assert!(!status.is_success(), "without the override the approval is still required, for the Operator too: {status} {body}");
+        until!(10, 100, async {
+            let (status, body) = raw(&ferro, Method::POST, &path, Some(force.clone())).await;
+            assert!(status.is_success() || body.contains("Please try again later"), "the Operator's override: {status} {body}");
+            if status.is_success() { Ok(()) } else { Err("not mergeable yet".to_string()) }
+        });
+        merged(&ferro, "om", number).await;
+    }
+
     /// The `sweep` check's third and fourth scenarios (ticket 123): a draft pull request that closes an issue parks it, even assigned and commented on;
     /// closed without merging, the issue is Runnable again. And a pull request that closes an issue need not target the default branch (a stacked one):
     /// Gitea closes the issue when it merges into whatever its base is, which is why `closing_pulls` counts every closing pull request.
