@@ -208,7 +208,7 @@ pub async fn detail(State((db, retention_days)): State<(PgPool, u32)>, Path(id):
     // Only the path the row recorded is ever read.
     let file: Option<String> = sqlx::query_scalar("select session_file from runs where id = $1").bind(id).fetch_one(&db).await.map_err(fail)?;
     let session = match file {
-        Some(f) => tokio::fs::read(f).await.ok().map(|b| String::from_utf8_lossy(&b).into_owned()),
+        Some(f) => tokio::fs::read(f).await.ok().map(|b| crate::redact::redact(String::from_utf8_lossy(&b).into_owned())),
         None => None,
     };
     let (transcript, usage) = match session.as_deref().map(parse) {
@@ -302,7 +302,7 @@ pub async fn events(State(db): State<PgPool>, Path(id): Path<i64>, headers: Head
             // The state first: a Run that is over by now has written everything the read below sees.
             let Ok((state, file)) = sqlx::query_as::<_, (String, Option<String>)>(row).bind(id).fetch_one(&db).await else { return };
             let text = match file {
-                Some(f) => tokio::fs::read(f).await.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default(),
+                Some(f) => tokio::fs::read(f).await.map(|b| crate::redact::redact(String::from_utf8_lossy(&b).into_owned())).unwrap_or_default(),
                 None => String::new(),
             };
             if text.len() != size {

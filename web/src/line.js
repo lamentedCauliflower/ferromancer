@@ -80,7 +80,7 @@ const COMMANDS = {
           confirm: cancelConfirm(id),
           check: {
             url: `/api/runs/${id}`, error: `run cancel: no Task Run ${id}`,
-            then: (r) => (r.conversation != null ? { error: `run cancel: Run ${id} is a Chat Run, not a Task Run` } : !live(r) ? { error: `run cancel: Task Run ${id} is ${r.state}` } : undefined),
+            then: (r) => (r.conversation != null ? { error: `run cancel: Run ${id} is a Chat Run, not a Task Run` } : !live(r) ? { error: `run cancel: Task Run ${id} has ended (${r.state.replace("_", " ")})` } : undefined),
           },
         }),
       },
@@ -143,8 +143,7 @@ const usage = (name, c) => [name, ...(c.args ?? []).map((a) => (a.optional ? `[$
 const withSubs = ([name, c]) => [[name, c], ...Object.entries(c.sub ?? {}).map(([verb, s]) => [`${name} ${verb}`, s])];
 const helpAll = () => {
   const rows = Object.entries(COMMANDS).flatMap(withSubs).map(([name, c]) => [usage(name, c), c.about]);
-  const width = Math.max(...rows.map(([u]) => u.length)) + 2;
-  return rows.map(([u, about]) => u.padEnd(width) + about);
+  return rows.flatMap(([u, about]) => [u, `    ${about}`]); // a column would wrap: the `runs` usage alone is 85 characters
 };
 const helpFor = (name) => {
   const c = own(COMMANDS, name) && COMMANDS[name];
@@ -160,6 +159,7 @@ export function runsLink(flags) {
 export function parse(line, ferro) {
   const tokens = [...line.matchAll(/\S+/g)].map((m) => ({ text: m[0], start: m.index, end: m.index + m[0].length }));
   if (!tokens.length) return { type: "empty", tokens };
+  if (tokens[0].text.length > 1 && tokens[0].text.startsWith("/")) Object.assign(tokens[0], { text: tokens[0].text.slice(1), start: tokens[0].start + 1 }); // `/help`: a `/` typed from habit, or pasted
   const word = tokens[0].text;
   if (!own(COMMANDS, word)) return { type: "error", tokens, message: `ferro: no such command: ${word}`, suggestion: suggest(word, ferro) };
   tokens[0].as = "command";

@@ -518,6 +518,7 @@ in
       environment.FERRO_OAUTH_FILE = oauthFile;
       environment.FERRO_GITEA_TOKEN_FILE = tokenFile;
       environment.FERRO_WEBHOOK_SECRET_FILE = hookSecretFile;
+      environment.FERRO_KEY_HASHES = "/run/ferromancer/key-hashes"; # written by ExecStartPre below
       environment.FERRO_LISTEN = "127.0.0.1:${toString backendPort}";
       environment.FERRO_WEB = "${cfg.package.web}";
       environment.DATABASE_URL = "postgres://ferromancer@localhost/ferromancer?host=/run/postgresql"; # socket wins over host; peer auth
@@ -528,6 +529,18 @@ in
         RuntimeDirectory = "ferromancer";
         RuntimeDirectoryMode = "0700";
         # No credentials: not the Operator's password (only bootstrap reads it), not provider keys (a missing one is its Agents' health, provisioning asks ferro-run).
+        # Only each key's length and SHA-256, written as root before the start, so a key an Agent printed into its transcript is redacted (src/redact.rs).
+        ExecStartPre = "+" + pkgs.writeShellScript "ferromancer-key-hashes" ''
+          out="$RUNTIME_DIRECTORY/key-hashes"
+          : > "$out"
+          for f in ${lib.escapeShellArgs (map (p: p.apiKeyFile) (lib.attrValues cfg.providers) ++ lib.optional (cfg.webSearchKeyFile != null) cfg.webSearchKeyFile)}; do
+            [ -s "$f" ] || continue
+            k=$(${pkgs.coreutils}/bin/cat "$f") # as ferro-run's `$(cat …)` reads it: trailing newlines dropped
+            printf '%s %s\n' "''${#k}" "$(printf %s "$k" | ${pkgs.coreutils}/bin/sha256sum | ${pkgs.coreutils}/bin/cut -d' ' -f1)" >> "$out"
+          done
+          ${pkgs.coreutils}/bin/chown ferromancer: "$out"
+          ${pkgs.coreutils}/bin/chmod 0400 "$out"
+        '';
         Restart = "on-failure";
         RestartSec = 2;
       };
@@ -558,6 +571,7 @@ in
         HTTP_PORT = giteaPort;
         ROOT_URL = config.ferromancer.rootUrl;
         PUBLIC_URL_DETECTION = "never"; # never trust the Host header
+        LANDING_PAGE = "login"; # signed out (`logout` ends at Gitea's `/`), the login, not Gitea's marketing home
       };
       settings.admin.DISABLE_REGULAR_ORG_CREATION = true;
       # Gitea's issue search is SQL (`db`), not the bleve index: the index is on-disk state that Gitea writes without fsync and

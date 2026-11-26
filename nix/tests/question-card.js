@@ -50,6 +50,7 @@ let broken = false; // the lists answer 500 while it is set; Run 14 and Conversa
 let slowStart = 0, cost8 = null; // ms a POST /api/conversations waits to answer; Run 8's cost, which the Run's poll has to show
 let lapsed = null; // the method whose API calls answer 401, as a session that has expired does
 const left = []; // every request for the Gitea login, the Ferro's logout and Gitea's sign-out, in order (ticket command-line-ui/10)
+let lastLogin = null; // the last URL the Gitea login was asked for at, with its `next`
 let holdAgents = false, leaveDelay = 0; const heldAgents = []; // /api/agents left open while holdAgents is set; ms Gitea's sign-out takes to answer, as through the proxy (ticket command-line-ui/11a)
 const evil = []; // every request for the image an Agent's Markdown names
 // The Task Run pane (ticket command-line-ui/05). Runs 8 and 13 are live until cancelled (by `run cancel` and by the pane's control), 9 is finished with a
@@ -125,7 +126,7 @@ const server = http.createServer((req, res) => {
     const [, , , , , qid] = req.url.split("/");
     if (req.url.endsWith("/events")) eventRequests.push(req.url);
     if (lapsed === req.method && req.url.startsWith("/api/")) return res.writeHead(401).end();
-    if (["/auth/login", "/auth/logout", "/gitea/user/logout"].includes(req.url)) return left.push(`${req.method} ${req.url}`), setTimeout(() => res.writeHead(req.method === "POST" ? 204 : 200, { "content-type": "text/html" }).end("<title>elsewhere</title>"), req.url === "/gitea/user/logout" ? leaveDelay : 0);
+    if (["/auth/login", "/auth/logout", "/gitea/user/logout"].includes(req.url.split("?")[0])) return left.push(`${req.method} ${req.url.split("?")[0]}`), (lastLogin = req.url), setTimeout(() => res.writeHead(req.method === "POST" ? 204 : 200, { "content-type": "text/html" }).end("<title>elsewhere</title>"), req.url === "/gitea/user/logout" ? leaveDelay : 0);
     if (req.url.startsWith("/evil")) return evil.push(req.url), res.writeHead(404).end();
     if (req.url === "/api/runs/14" || req.url === "/api/conversations/5" || (broken && (req.url === "/api/conversations" || req.url === "/api/questions" || (req.url.startsWith("/api/runs?") && req.url.includes("task=true"))))) return res.writeHead(500).end("boom");
     if (req.url === "/api/runs?limit=60") listPolls.push(Date.now());
@@ -343,7 +344,7 @@ server.listen(0, "127.0.0.1", async () => {
   assert.deepStrictEqual(Object.entries(await flaring()).filter(([, n]) => n).map(([a]) => a), ["dev"], "only the Conversation's Agent flares");
   streamDelay = 0;
   // The footer: the Agent is here, with what the Run has used since it joined, and the model.
-  assert.deepStrictEqual(await footer(), ["dev is here · 1.5k tokens · $0.012 since it joined", "acme/mk1"]);
+  assert.deepStrictEqual(await footer(), ["dev is here · 1.5k tokens · $0.01 since it joined", "acme/mk1"]);
   // ask_operator. A question the stream says is answered is read-only: no selector, the answer shown.
   const ask = (t) => `[...document.querySelectorAll(".pi-ask")].find((e) => e.querySelector(".pi-ask-title").textContent === ${JSON.stringify(t)})`;
   const answeredAs = (t) => ev(`[...document.querySelectorAll(".pi-custom")].map((e) => e.innerText).find((x) => x.startsWith("asked ${t}"))`);
@@ -492,7 +493,7 @@ server.listen(0, "127.0.0.1", async () => {
   await open("/agents/ok");
   await noteIn(never);
   assert.strictEqual(await ev(`!!(${control})`), false, "no unpause control for an Agent that is not paused");
-  for (const t of ["ok", "d", "implementer · m · reports to you · $2.0000 of $1.0000 today · timeout 60 s · Runs at once up to the Ferro's cap"]) assert((await note()).includes(t), `the note says ${t}: ${await note()}`);
+  for (const t of ["ok", "d", "implementer · m · reports to you · $2.00 of $1.00 today · timeout 60 s · Runs at once up to the Ferro's cap"]) assert((await note()).includes(t), `the note says ${t}: ${await note()}`);
   assert.deepStrictEqual(await ev(`[...document.querySelectorAll(".note a.run")].map((a) => a.getAttribute("href"))`), ["/runs/31"], "its Task Runs, each a link, and no Chat Run");
   assert((await note()).includes("runs --agent ok"), "and where the rest are");
   assert(!(await note()).includes("Conversations") && !(await note()).includes("Chat Memory"), "no Conversations or Chat Memory for an Agent that is not chatable");
@@ -635,8 +636,8 @@ server.listen(0, "127.0.0.1", async () => {
   }
   assert.strictEqual(await ev(`document.querySelector("output").getAttribute("aria-live")`), "polite");
   // An empty line shows examples of what it takes, naming an Agent of this Ferro, and the row under it says how to use it (ticket command-line-ui/12).
-  assert.strictEqual(await ev(`document.querySelector(${JSON.stringify(LINE)}).placeholder`), "runs --state failed   agent boss   chat boss");
-  assert.strictEqual(await ev(`document.querySelector(".line .hint").innerText`), "/ to type · Tab completes · ↑↓ history · help lists what it takes");
+  assert.strictEqual(await ev(`document.querySelector(${JSON.stringify(LINE)}).placeholder`), "chat boss");
+  assert.strictEqual(await ev(`document.querySelector(".line .hint").innerText`), "/ to type · Tab completes · Esc then Tab leaves the line · ↑↓ history · help lists what it takes");
   // The top bar over the line: `ferro`, home; the clock in UTC; `sign out` (its click is with `logout`, below).
   assert.deepStrictEqual(await ev(`[...document.querySelector("header.top").children].map((e) => [e.tagName, e.innerText, e.getAttribute("href")])`).then((r) => r.map(([t, x, h]) => [t, /^\d\d:\d\d UTC$/.test(x) ? "HH:MM UTC" : x, h])),
     [["A", "ferro", "/"], ["SPAN", "HH:MM UTC", null], ["BUTTON", "sign out", null]]);
@@ -889,7 +890,7 @@ server.listen(0, "127.0.0.1", async () => {
   for (const f of ["--agent A", "--state S", "--repo R", "--trigger T", "--item repo#N", "--before ID", "example: runs --agent tomas --state failed"]) await outputHas(f);
 
   // The home note (ticket command-line-ui/08): who is working on what and for how long, then what needs the Operator. A page opened with nothing asked yet learns of the
-  // questions by polling. Each sentence links where it says; a Chat Run is "talking with you" and links to its Conversation.
+  // questions by polling. Each sentence links where it says; a Chat Run "has a Conversation open with you" and links to its Conversation.
   const homeLines = () => ev(`[...document.querySelectorAll(".home p")].map((p) => p.innerText.replace(/, \\d\\S*( \\d\\S*)? in\\./, ", D in."))`);
   const homeIs = (lines) => until(`JSON.stringify([...document.querySelectorAll(".home p")].map((p) => p.innerText.replace(/, \\d\\S*( \\d\\S*)? in\\./, ", D in."))) === ${JSON.stringify(JSON.stringify(lines))}`, `the home note ${lines.join(" | ")}`);
   const homeLinks = () => ev(`[...document.querySelectorAll(".home a")].map((a) => a.getAttribute("href"))`);
@@ -904,7 +905,7 @@ server.listen(0, "127.0.0.1", async () => {
   assert(!(await homeLines()).includes("dev asks you: Deploy now?"));
   asks = [asked("q9", 1, "dev", "Deploy now?"), asked("q8", 2, "nap", "Which colour?"), asked("q7", 3, "sick", "Why?"), asked("q6", 3, "boss", "Wait?")];
   await homeIs([
-    "boss is on ferro/r#11, D in.", "dev is talking with you, D in.",
+    "boss is on ferro/r#11, D in.", "dev has a Conversation open with you, D in.",
     "dev asks you: Deploy now?", "nap asks you: Which colour?", "sick asks you: Why?", "boss asks you: Wait?",
     "pa is paused until 2099-01-01 00:00 UTC. Type agent unpause pa.", "nap is paused until 2099-01-01 00:00 UTC. Type agent unpause nap.",
     "sick is broken: no key.", "2 issues and 1 pull request are assigned to you in Gitea.",
@@ -996,7 +997,7 @@ server.listen(0, "127.0.0.1", async () => {
   assert.deepStrictEqual([eventRequests, openStreams.size], [["/api/runs/8/events"], 1], "no light opens a stream");
   // A live Run is polled: its cost rising shows in the footer without a reload.
   cost8 = 0.5;
-  await until(`[...document.querySelectorAll(".pi-footer-row span")].some((s) => s.innerText.endsWith("· $0.5000"))`, "the footer following the cost");
+  await until(`[...document.querySelectorAll(".pi-footer-row span")].some((s) => s.innerText.endsWith("· $0.50"))`, "the footer following the cost");
   // Each step flares the open Run's Agent's light, and no other: still before a step, then lit on dev only. The steps also show in the pane, boxes shaded by how they went.
   await sleep(1300);
   assert.deepStrictEqual(Object.values(await flaring()).filter(Boolean), [], "no flare without a step");
@@ -1030,7 +1031,7 @@ server.listen(0, "127.0.0.1", async () => {
   assert.strictEqual(await ev(`document.querySelector(".pi-readonly button")`), null, "no cancel on a finished Run");
   assert.strictEqual(await ev(`document.querySelector(".pi-readonly").innerText`), "Finished. A Task Run takes no messages.");
   assert((await paneText()).includes("ended completed"), "the exit reason");
-  assert.strictEqual((await footer())[0].replace(/ · \S+( \S+)? · /, " · D · "), "succeeded · D · $0.0123");
+  assert.strictEqual((await footer())[0].replace(/ · \S+( \S+)? · /, " · D · "), "succeeded · D · $0.01");
   // An expired transcript says so (ticket 36), and the exit reason is still there.
   await open("/runs/10");
   await paneIn("Transcript expired after 45 days.");
@@ -1106,7 +1107,7 @@ server.listen(0, "127.0.0.1", async () => {
   for (let i = 0; i < 50 && openStreams.size; i++) await sleep(100);
   assert.strictEqual(openStreams.size, 0, "its stream closed");
   // Refused, with nothing asked: a finished Run, one that is not there, a Chat Run, no id. An Enter after it posts nothing.
-  for (const [command, error] of [["run cancel 9", "run cancel: Task Run 9 is succeeded"], ["run cancel 8", "run cancel: Task Run 8 is cancelled"], ["run cancel 9999", "run cancel: no Task Run 9999"],
+  for (const [command, error] of [["run cancel 9", "run cancel: Task Run 9 has ended (succeeded)"], ["run cancel 8", "run cancel: Task Run 8 has ended (cancelled)"], ["run cancel 9999", "run cancel: no Task Run 9999"],
     ["run cancel 20", "run cancel: Run 20 is a Chat Run, not a Task Run"], ["run cancel", "run cancel: usage: run cancel <id>"]]) {
     await submit(command);
     await outputHas(error);
@@ -1395,6 +1396,7 @@ server.listen(0, "127.0.0.1", async () => {
     await until(`location.pathname === "/auth/login"`, `${method} 401 to the login`);
     lapsed = null;
     assert(left.includes("GET /auth/login"), `${method}: the login was asked for`);
+    assert.strictEqual(lastLogin, "/auth/login?next=%2F", `${method}: the login returns to the page`);
   }
   await open("/");
   left.length = 0;

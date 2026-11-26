@@ -106,7 +106,7 @@ async fn history(State(s): State<Chats>, Path(id): Path<i64>) -> Result<Json<Det
     // A live Chat Run's own file is its pool user's (0600, in a directory `ferro-run` chowns to it), so the history is the copy the backend took when the Run
     // started (`Supervisor::chat`), which stops where the Run's stream begins; with no Run live the file is the backend's again and is the whole history.
     let file = if run.is_some() { supervisor::history_path(&s.conversations_dir, id) } else { s.conversations_dir.join(id.to_string()).join("session.jsonl") };
-    let session = tokio::fs::read(file).await.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    let session = tokio::fs::read(file).await.map(|b| crate::redact::redact(String::from_utf8_lossy(&b).into_owned())).unwrap_or_default();
     Ok(Json(Detail { history: session_items(&session), conversation, run }))
 }
 

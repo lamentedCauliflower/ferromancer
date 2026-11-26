@@ -2,11 +2,10 @@
 // editor. It asks on the line to unpause (confirm.js), like `agent unpause`. `focus` (`memory <name>`) puts the caret in the editor.
 import { useEffect, useRef, useState } from "react";
 import { ask } from "./confirm.js";
-import { api, click, failure, loading, navigate, refresh, startChat, useJSON } from "./data.js";
+import { api, click, failure, loading, navigate, refresh, startChat, usd, useDraft, useJSON } from "./data.js";
 import { runsLink, unpauseConfirm } from "./line.js";
 import { duration } from "./runs.jsx";
 
-const usd = (x) => `$${x.toFixed(4)}`;
 export const utc = (iso) => `${iso.slice(0, 16).replace("T", " ")} UTC`; // RFC 3339, as the API has its times
 // The cap is in bytes of UTF-8, as the backend counts it, not in characters.
 const bytes = (s) => new TextEncoder().encode(s).length;
@@ -16,10 +15,14 @@ const bytes = (s) => new TextEncoder().encode(s).length;
 function Memory({ name, focus }) {
   const url = `/api/agents/${encodeURIComponent(name)}/memory`;
   const [memory, error] = useJSON(url);
-  const [text, setText] = useState(null); // null: not edited, the file as it stands
+  const [text, setText] = useDraft(`memory:${name}`, null); // null: not edited, the file as it stands; an edit survives leaving the note
   const [failed, setFailed] = useState(null);
   const box = useRef();
-  useEffect(() => { if (focus && memory) box.current.focus(); }, [focus, memory != null]);
+  useEffect(() => {
+    if (!focus || !memory) return;
+    box.current.focus();
+    box.current.nextElementSibling?.scrollIntoView({ block: "nearest" }); // the counter, "not saved yet" and save, which the note's box may hide
+  }, [focus, memory != null]);
   useEffect(() => { if (text === memory?.content) setText(null); }, [memory]); // after a save, the edit stays until the reload shows it
   if (!memory) return <p>{loading("Chat Memory", error)}</p>;
   const value = text ?? memory.content, size = bytes(value), over = size > memory.max_bytes, dirty = value !== memory.content, last = memory.last_change;
@@ -32,7 +35,8 @@ function Memory({ name, focus }) {
       <p className="quiet">
         {last ? <>last changed {utc(new Date(last.at * 1000).toISOString())} {last.conversation != null ? <>in <a href={`/chat/${last.conversation}`} onClick={click(`/chat/${last.conversation}`)}>Conversation #{last.conversation}</a></> : `by the Operator${last.actor ? ` (${last.actor})` : ""}`}</> : "never changed"}
       </p>
-      <textarea ref={box} rows={7} value={value} aria-label="Chat Memory (Markdown)" spellCheck={false} onChange={(e) => setText(e.target.value)} />
+      <textarea ref={box} rows={7} value={value} aria-label="Chat Memory (Markdown)" spellCheck={false} onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => e.key === "Escape" && document.querySelector(".line input").focus()} />
       <p className="quiet">
         {size} / {memory.max_bytes} bytes{dirty && <span className="bad"> · not saved yet</span>}{over && <span className="bad"> · Over the cap: shorten it. Nothing over the cap is saved.</span>}{" "}
         <button disabled={over || !dirty} onClick={save}>save</button>

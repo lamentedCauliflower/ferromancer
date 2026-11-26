@@ -52,7 +52,8 @@ export const close = (plain) => (e) => {
 // Every API call goes through here: a session that has lapsed answers 401, and the page goes to the Gitea login whichever call found out. Once the page is on its
 // way out (by a 401 or by `logout`) no later 401 starts another navigation: it would replace the first, and `logout`'s Gitea sign-out with it.
 let leaving = false;
-export const api = (url, init) => fetch(url, init).then((r) => (r.status === 401 && !leaving && ((leaving = true), location.assign("/auth/login")), r));
+// The login returns to this page (`next`) once signed in again.
+export const api = (url, init) => fetch(url, init).then((r) => (r.status === 401 && !leaving && ((leaving = true), location.assign(`/auth/login?next=${encodeURIComponent(location.pathname + location.search)}`)), r));
 
 // `logout`: the Ferro's session ends with a POST, then the page goes to Gitea's sign-out, which has a session of its own that would sign the Operator straight back in.
 // The page is leaving from the POST on, so a poll that finds the session gone meanwhile cannot send it to the login; the POST failing frees it again.
@@ -78,6 +79,22 @@ export async function startChat({ agent, message }) {
   const { id } = await made.json();
   const sent = message && (await post(`/api/conversations/${id}/messages`, { text: message }));
   return { to: `/chat/${id}`, error: sent && !sent.ok ? `chat: could not send: ${sent.status} ${await sent.text()}`.trim() : undefined };
+}
+
+// Money, one way everywhere: cents, or four places under a cent so a cheap Run is not $0.00. null is "-".
+export const usd = (x) => (x == null ? "-" : `$${x.toFixed(x < 0.01 ? 4 : 2)}`);
+
+// What the Operator has typed and not yet sent or saved, by where (`key`), so leaving a view and coming back finds it still there, for as long as the page lives.
+// `empty` is the value that means no draft; setting it forgets the draft.
+const drafts = new Map();
+export function useDraft(key, empty) {
+  const [value, setValue] = useState(() => (drafts.has(key) ? drafts.get(key) : empty));
+  const set = (x) => setValue((old) => {
+    const v = typeof x === "function" ? x(old) : x;
+    v === empty ? drafts.delete(key) : drafts.set(key, v);
+    return v;
+  });
+  return [value, set];
 }
 
 // Every GET is remembered by URL, so a view drawn again starts from what it last showed instead of empty, then refreshes.

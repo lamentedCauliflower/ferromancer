@@ -26,7 +26,7 @@ export function Home({ ferro: { agents, runs, asks, esc, escError, error } }) {
     <section className="runs note home">
       {going.length ? going.map((r) => (
         <p key={r.id}>
-          <To to={`/agents/${r.agent}`}>{r.agent}</To> {r.conversation != null ? <>is <To to={`/chat/${r.conversation}`}>talking with you</To></> : <>is on <To to={`/runs/${r.id}`}>{r.repo}#{r.issue}</To></>}, {duration(r)} in.
+          <To to={`/agents/${r.agent}`}>{r.agent}</To> {r.conversation != null ? <>has <To to={`/chat/${r.conversation}`}>a Conversation</To> open with you</> : <>is on <To to={`/runs/${r.id}`}>{r.repo}#{r.issue}</To></>}, {duration(r)} in.
         </p>
       )) : <p>No Task Run is going, and nobody is talking with you.</p>}
       {asks.map((q) => <p key={`${q.run}/${q.id}`} className="bad"><To to={`/agents/${q.agent}`}>{q.agent}</To> asks you: <To to={`/chat/${q.conversation}`}>{q.title}</To></p>)}

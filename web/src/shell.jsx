@@ -53,7 +53,7 @@ function Tree({ agents, runs, asks, esc, here, flare, named }) {
       const narrow = matchMedia("(max-width: 760px)").matches;
       el.style.setProperty("--s", 1);
       const room = (narrow ? el.clientWidth : parseFloat(getComputedStyle(el).maxWidth)) / el.scrollWidth; // a wide screen's box is as wide as the tree, up to its max-width
-      el.style.setProperty("--s", narrow ? Math.min(1, innerWidth / 740, room) : Math.max(1, Math.min(innerWidth / 1440, (innerHeight - 270) / 630, room)));
+      el.style.setProperty("--s", narrow ? Math.min(1, room) : Math.max(1, Math.min(innerWidth / 1440, (innerHeight - 270) / 630, room)));
     };
     fit();
     const watch = new ResizeObserver(fit); // the shell's width: a window resize, and a page scrollbar appearing, which no `resize` tells of
@@ -84,7 +84,7 @@ function Tree({ agents, runs, asks, esc, here, flare, named }) {
 // that is not there is told on the line rather than shown as an error page, and a Chat Run goes to its Conversation. While a question is asked (confirm.js) the
 // next Enter answers it, whatever the line holds. The keys are a shell's: Tab completes (a second Tab lists the candidates, each further one walks them), ↑/↓ walk the history,
 // Ctrl-C clears the line (copies when text is selected in it) and Esc the output and leaves the line. `onHint` is told the Agents the line names, as one string of names.
-function Line({ path, ferro, onHint }) {
+function Line({ path, ferro, onHint, lost }) {
   const [text, setText] = useState("");
   const [out, setOut] = useState("");
   const [list, setList] = useState(null); // the candidates a second Tab listed, where they go and the one walked to: { start, end, words, active }
@@ -190,18 +190,19 @@ function Line({ path, ferro, onHint }) {
       <header className="top">
         <a href="/" onClick={click("/")}>ferro</a>
         <Clock />
+        {lost && <span className="lost" role="status">lost contact with the Ferro · what you see may be stale · retrying</span>}
         <button type="button" onClick={signOut}>sign out</button>
       </header>
       <div className="line">
         <label>
           <span className="prompt">ferro:{path}$</span>
           <input ref={input} aria-label="Command line" value={text} spellCheck={false} autoComplete="off" autoCapitalize="off"
-            placeholder={["runs --state failed", eg && `agent ${eg.name}`, eg?.chatable && `chat ${eg.name}`].filter(Boolean).join("   ")}
+            placeholder={eg?.chatable ? `chat ${eg.name}` : "runs --state failed"} /* one example: at the line's size two do not fit 1440 */
             role="combobox" aria-autocomplete="list" aria-expanded={!!list} aria-controls={list ? "completions" : undefined} aria-activedescendant={list?.active >= 0 ? `completion-${list.active}` : undefined}
             onChange={(e) => (setText(e.target.value), (walking.current = null))} onKeyDown={keys} />
           <button type="button" className="tab" aria-label="Complete (Tab)" onMouseDown={(e) => e.preventDefault()} onClick={() => (tab(), input.current.focus())}>⇥</button>
         </label>
-        <p className="hint">/ to type · Tab completes · ↑↓ history · help lists what it takes</p>
+        <p className="hint">/ to type · Tab completes · Esc then Tab leaves the line · ↑↓ history · help lists what it takes</p>
         <output aria-live="polite">
           {asking ? asking.question : list ? (
             <ul id="completions" role="listbox" aria-label="Completions">
@@ -274,7 +275,7 @@ export function Shell({ children }) {
   useEffect(() => setSteps(0), [shown]);
   return (
     <div className="shell">
-      <Line path={wanted.split("?")[0]} ferro={{ agents: agents ?? [], runs: runs ?? [] }} onHint={setNamed} />
+      <Line path={wanted.split("?")[0]} ferro={{ agents: agents ?? [], runs: runs ?? [] }} onHint={setNamed} lost={ferro.error} />
       <Tree agents={agents ?? []} runs={runs ?? []} asks={asks ?? []} esc={esc} here={here} flare={steps} named={named ? named.split(" ") : null} />
       <main className="answer">{children(shown, ferro)}</main>
       <footer className="ticker">

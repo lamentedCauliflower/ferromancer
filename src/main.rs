@@ -5,6 +5,7 @@ mod escalations;
 mod hooks;
 mod memory;
 mod provision;
+mod redact;
 mod runnable;
 mod runs;
 mod scheduler;
@@ -14,7 +15,7 @@ mod testdb;
 #[cfg(test)]
 mod testgitea;
 
-use axum::{extract::State, http::StatusCode, middleware::from_fn_with_state, routing::{get, post}, Json, Router};
+use axum::{extract::{Request, State}, http::{header, HeaderValue, StatusCode}, middleware::{from_fn, from_fn_with_state, Next}, response::Response, routing::{get, post}, Json, Router};
 use sqlx::postgres::PgPoolOptions;
 use std::sync::Arc;
 use tower_http::services::{ServeDir, ServeFile};
@@ -130,9 +131,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .merge(auth::router(login))
         // Outermost, so the logout is covered too.
         .layer(from_fn_with_state(auth::ferro_url(), auth::csrf))
+        .layer(from_fn(no_store))
         .merge(hooks);
     axum::serve(tokio::net::TcpListener::bind(listen).await?, app).await?;
     Ok(())
+}
+
+/// Only the content-hashed `/assets/` may be cached. Every file in the Nix store has mtime 1, so `Last-Modified` never changes and a browser
+/// revalidating a cached index.html would get a 304 for a new build and run the old UI; it is not stored at all, nor are the API's answers.
+async fn no_store(req: Request, next: Next) -> Response {
+    let hashed = req.uri().path().starts_with("/assets/");
+    let mut res = next.run(req).await;
+    if !hashed {
+        res.headers_mut().entry(header::CACHE_CONTROL).or_insert(HeaderValue::from_static("no-store"));
+    }
+    res
 }
 
 /// What a failed pass failed at, and whether it was the provisioning: the loop retries that in 5 s, while protection's or the sweep's failure

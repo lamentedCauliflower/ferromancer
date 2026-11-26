@@ -111,17 +111,45 @@ fn session_id(headers: &HeaderMap) -> Option<&str> {
     headers.get(header::COOKIE)?.to_str().ok()?.split(';').find_map(|c| c.trim().strip_prefix(COOKIE)?.strip_prefix('='))
 }
 
-async fn login(State(a): State<Auth>) -> Result<Response, Failure> {
+#[derive(Deserialize)]
+struct Start {
+    /// Where to go once signed in: a path of this site (`local_path`).
+    next: Option<String>,
+    /// Set by the redirect to the configured address, so a proxy that rewrites Host cannot make it loop.
+    moved: Option<String>,
+}
+
+/// A path of this site, never `//host` or `/\host`, which a browser takes for another site.
+fn local_path(p: &str) -> Option<&str> {
+    (p.starts_with('/') && !p.starts_with("//") && !p.starts_with("/\\")).then_some(p)
+}
+
+/// Whether the request came to the host (and port) browsers are configured to reach this Ferro at. A missing Host counts as the same.
+fn same_host(headers: &HeaderMap, url: &str) -> bool {
+    let bare = |h: &str| h.strip_suffix(":80").or_else(|| h.strip_suffix(":443")).unwrap_or(h).to_ascii_lowercase();
+    let want = url.split_once("://").map_or(url, |(_, r)| r).split('/').next().unwrap_or_default();
+    headers.get(header::HOST).and_then(|h| h.to_str().ok()).is_none_or(|h| bare(h) == bare(want))
+}
+
+async fn login(State(a): State<Auth>, headers: HeaderMap, Query(q): Query<Start>) -> Result<Response, Failure> {
+    let next = q.next.as_deref().and_then(local_path);
+    // Gitea returns to the configured address only: a sign-in started at another one (`127.0.0.1` for `localhost`) would set its cookie where the callback
+    // never sees it. So it starts over there, once.
+    if q.moved.is_none() && !same_host(&headers, &a.url) {
+        let to = reqwest::Url::parse_with_params(&format!("{}/auth/login", a.url), next.map(|n| ("next", n)).into_iter().chain([("moved", "1")])).map_err(ise)?;
+        return Ok(Redirect::to(to.as_str()).into_response());
+    }
     let (id, verifier) = (random_secret().map_err(ise)?, random_secret().map_err(ise)?);
     let app = a.app()?;
     sqlx::query(&format!("delete from sessions where created_at < now() - interval '{LIFETIME}' or (login is null and created_at < now() - interval '{PENDING}')"))
         .execute(&a.pool)
         .await
         .map_err(ise)?;
-    let made = sqlx::query("insert into sessions (id, verifier) select $1, $2 where (select count(*) from sessions where login is null) < $3")
+    let made = sqlx::query("insert into sessions (id, verifier, next) select $1, $2, $4 where (select count(*) from sessions where login is null) < $3")
         .bind(&id)
         .bind(&verifier)
         .bind(MAX_PENDING)
+        .bind(next)
         .execute(&a.pool)
         .await
         .map_err(ise)?;
@@ -153,15 +181,16 @@ struct Callback {
 async fn callback(State(a): State<Auth>, headers: HeaderMap, Query(q): Query<Callback>) -> Result<Response, Failure> {
     let bad = |m: &str| (StatusCode::BAD_REQUEST, m.to_string());
     if session_id(&headers) != Some(&q.state) {
-        return Err(bad("this sign-in was not started by this browser"));
+        return Err(bad(&format!("this sign-in was not started by this browser: start again at {}/", a.url)));
     }
     // One try per sign-in: the row goes whatever happens next.
-    let verifier: Option<Option<String>> = sqlx::query_scalar(&format!("delete from sessions where id = $1 and login is null and created_at > now() - interval '{PENDING}' returning verifier"))
-        .bind(&q.state)
-        .fetch_optional(&a.pool)
-        .await
-        .map_err(ise)?;
-    let verifier = verifier.flatten().ok_or_else(|| bad("unknown, expired or used sign-in"))?;
+    let pending: Option<(Option<String>, Option<String>)> =
+        sqlx::query_as(&format!("delete from sessions where id = $1 and login is null and created_at > now() - interval '{PENDING}' returning verifier, next"))
+            .bind(&q.state)
+            .fetch_optional(&a.pool)
+            .await
+            .map_err(ise)?;
+    let (verifier, next) = pending.and_then(|(v, n)| Some((v?, n))).ok_or_else(|| bad("unknown, expired or used sign-in"))?;
     let app = a.app()?;
     let token: Value = a
         .http
@@ -200,7 +229,7 @@ async fn callback(State(a): State<Auth>, headers: HeaderMap, Query(q): Query<Cal
     }
     let id = random_secret().map_err(ise)?; // a fresh id: the one in the URL is not the session's
     sqlx::query("insert into sessions (id, login) values ($1, $2)").bind(&id).bind(user["login"].as_str().ok_or_else(|| ise("Gitea returned no login"))?).execute(&a.pool).await.map_err(ise)?;
-    Ok(([a.cookie(&id, 7 * 86400)], Redirect::to("/")).into_response())
+    Ok(([a.cookie(&id, 7 * 86400)], Redirect::to(next.as_deref().and_then(local_path).unwrap_or("/"))).into_response())
 }
 
 async fn logout(State(a): State<Auth>, headers: HeaderMap) -> Result<Response, Failure> {
@@ -243,7 +272,12 @@ pub async fn require(State(a): State<Auth>, mut req: Request, next: Next) -> Res
             next.run(req).await
         }
         Ok(None) if req.uri().path() == "/api" || req.uri().path().starts_with("/api/") => StatusCode::UNAUTHORIZED.into_response(),
-        Ok(None) => Redirect::to("/auth/login").into_response(),
+        Ok(None) => {
+            // Back to the page asked for, once signed in.
+            let here = req.uri().path_and_query().map_or("/", |p| p.as_str());
+            let q = reqwest::Url::parse_with_params("http://x/", [("next", here)]).ok().and_then(|u| u.query().map(String::from)).unwrap_or_default();
+            Redirect::to(&format!("/auth/login?{q}")).into_response()
+        }
         Err(e) => e.into_response(),
     }
 }
@@ -299,6 +333,20 @@ mod tests {
         assert!(!same_origin(&Method::POST, &h(&[("sec-fetch-site", "cross-site")]), url));
         // Origin wins over Sec-Fetch-Site when both are present.
         assert!(!same_origin(&Method::POST, &h(&[("origin", "https://evil.example"), ("sec-fetch-site", "same-origin")]), url));
+    }
+
+    #[test]
+    fn returns_only_to_a_path_of_this_site_and_starts_at_its_address() {
+        assert_eq!(local_path("/chat/1?x=1"), Some("/chat/1?x=1"));
+        for p in ["//evil.example/", "/\\evil.example", "https://evil.example/", "chat/1", ""] {
+            assert_eq!(local_path(p), None, "{p}");
+        }
+        let host = |h: &str| [(header::HOST, h.parse().unwrap())].into_iter().collect::<HeaderMap>();
+        assert!(same_host(&host("localhost:8080"), "http://localhost:8080"));
+        assert!(same_host(&host("Ferro.Lan"), "http://ferro.lan"));
+        assert!(same_host(&host("ferro.lan:443"), "https://ferro.lan/"));
+        assert!(!same_host(&host("127.0.0.1:8080"), "http://localhost:8080"));
+        assert!(same_host(&HeaderMap::new(), "http://localhost:8080"));
     }
 
     #[test]

@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ask } from "./confirm.js";
-import { cached, click, close, failure, loading, post, prefetch, redirect, refresh, useJSON, useStream } from "./data.js";
+import { cached, click, close, failure, loading, post, prefetch, redirect, refresh, usd, useDraft, useJSON, useStream } from "./data.js";
 import { cancelConfirm, live } from "./line.js";
 import { duration } from "./runs.jsx";
 
@@ -16,7 +16,7 @@ function Tool({ it }) {
   const [open, setOpen] = useState(false);
   const lines = it.result == null ? [] : it.result.replace(/\n+$/, "").split("\n");
   const hidden = open ? 0 : Math.max(0, lines.length - PREVIEW);
-  const title = it.name === "bash" ? `$ ${it.args?.command ?? "..."}` : `${it.name} ${it.args ? JSON.stringify(it.args) : ""}`;
+  const title = it.name === "bash" ? `$ ${it.args?.command ?? "..."}` : `${it.name} ${it.args ? JSON.stringify(it.args, (_, v) => (v === null ? undefined : v)) : ""}`;
   return (
     <div className={`pi-tool ${it.result == null ? "pending" : it.is_error ? "err" : "ok"}`} onClick={() => (hidden || open ? setOpen(!open) : null)}>
       <div className="pi-tool-title">{title}</div>
@@ -85,6 +85,7 @@ export function Item({ it, task, conv }) {
   if (it.type === "question") return <Ask q={it} conv={conv} />;
   // A Chat Memory change is an event of its own, not one more tool call: the memory becomes part of every later Chat Run's prompt, so it must be seen.
   // ponytail: the outcome, not the new memory itself, which the Agent's note shows in full.
+  if (it.name === "ask_operator" && it.result == null) return null; // while open its question is drawn as its own item, the selector; answered, the box keeps the answer
   if (it.name === "memory") return <div className="pi-custom pi-memory"><span className="pi-label">{it.is_error ? "Chat Memory not saved" : "Chat Memory updated"}</span> {it.result ?? "..."}</div>;
   return <Tool it={it} />;
 }
@@ -92,8 +93,6 @@ export function Item({ it, task, conv }) {
 const Footer = ({ left, model }) => <div className="pi-footer"><div className="pi-footer-row"><span>{left}</span><span>{model}</span></div></div>;
 // What a pane says for an id the API does not know.
 const Gone = ({ what, see }) => <section className="pi"><div className="pi-log"><div className="pi-start"><span>No {what} in this Ferro. <a href={see[0]} onClick={click(see[0])}>See {see[1]}</a>.</span></div></div></section>;
-
-const usd = (x) => (x == null ? "-" : `$${x.toFixed(4)}`);
 
 // A Task Run, read only: it works from its issue or pull request, so where a Conversation has its editor this says so, and the footer sits in the same place.
 // A Chat Run is no Task Run: its record names a Conversation, and the URL is replaced with that one.
@@ -108,7 +107,7 @@ export function TaskRun({ id }) {
   const stream = useStream(r && live(r) && !chat ? r.id : null, refresh);
   const items = (r && live(r) && stream.length ? stream : r?.transcript ?? []).filter(Boolean);
   const log = useRef();
-  useEffect(() => { if (log.current && r && live(r)) log.current.scrollTop = log.current.scrollHeight; }, [items.length, items.at(-1)?.result]);
+  useEffect(() => { if (log.current && r) log.current.scrollTop = log.current.scrollHeight; }, [items.length, items.at(-1)?.result]); // the outcome is at the end
   if (chat) return null;
   if (missing) return <Gone what={`Task Run #${id}`} see={["/runs", "the latest Task Runs"]} />;
   const a = agents.find((x) => x.name === r?.agent);
@@ -122,7 +121,7 @@ export function TaskRun({ id }) {
         {items.map((it, i) => <Item key={i} it={it} task={i === 0} />)}
         {r && live(r) && <div className="pi-working pi-muted">⠋ Working…</div>}
         {r?.transcript_expired && <div className="pi-custom">Transcript expired after {r.retention_days} days.</div>}
-        {r?.exit_reason && <div className="pi-custom"><span className="pi-label">ended</span> {r.exit_reason}</div>}
+        {r?.exit_reason && <div className="pi-custom"><span className="pi-label">ended</span> {r.exit_reason === "settled" ? "finished" : r.exit_reason}</div>}
       </div>
       <div className="pi-editor pi-readonly">
         <span>{r && live(r) ? "A Task Run takes no messages; it works from its issue." : "Finished. A Task Run takes no messages."}</span>
@@ -145,7 +144,7 @@ export function Conversation({ id }) {
   const [missing, setMissing] = useState(false);
   useEffect(() => { prefetch(url).then((x) => setMissing(x === null), () => {}); }, [url]);
   const [sent, setSent] = useState(null); // the Run a message went to, until its stream ends
-  const [text, setText] = useState("");
+  const [text, setText] = useDraft(`chat:${id}`, "");
   const [error, setError] = useState(null);
   const runId = sent ?? c?.run ?? null;
   const stream = useStream(runId, () => (setSent(null), refresh()));
@@ -153,7 +152,7 @@ export function Conversation({ id }) {
   const all = [...(c?.history ?? []), ...(stream.length ? stream : run?.transcript ?? [])].filter(Boolean);
   const last = all.at(-1);
   const log = useRef(), box = useRef();
-  useEffect(() => box.current?.focus({ preventScroll: true }), []);
+  useEffect(() => box.current?.focus({ preventScroll: !matchMedia("(max-width: 760px)").matches }), []); // in the one column the composer is below the tree
   useEffect(() => { if (log.current) log.current.scrollTop = log.current.scrollHeight; }, [all.length, last?.result, last?.answer]);
   if (missing) return <Gone what={`Conversation #${id}`} see={["/chat", "the Conversations"]} />;
   const a = agents.find((x) => x.name === c?.agent);
@@ -186,7 +185,7 @@ export function Conversation({ id }) {
             else if (e.key === "Escape") document.querySelector(".line input").focus();
           }} />
       </div>
-      <Footer left={run && live(run) ? `${c.agent} is here · ${k(run.tokens ?? 0)} tokens · $${(run.cost ?? 0).toFixed(3)} since it joined` : `${c?.agent ?? "the Agent"} is away · your next message brings it back`} model={a?.model} />
+      <Footer left={run && live(run) ? `${c.agent} is here · ${k(run.tokens ?? 0)} tokens · ${usd(run.cost ?? 0)} since it joined` : `${c?.agent ?? "the Agent"} is away · your next message brings it back`} model={a?.model} />
     </section>
   );
 }
