@@ -1,6 +1,6 @@
 # What every Run of the delivery flow does (`src/testgitea.rs`'s `the_whole_delivery_flow_runs_through_gitea` plays this one script for every Agent): act
 # through Gitea's API as the Agent running it (git's user.name), choosing by the state of Gitea, since a script cannot tell which item it was started on.
-import json, os, re, subprocess, sys, urllib.error, urllib.request  # argv[1] to argv[4]: the to-spec, to-tickets, implement and code-review skills, whose commands the owner, the planner, the implementer and the reviewer run
+import json, os, re, subprocess, sys, urllib.error, urllib.request  # argv[1] to argv[4]: the to-spec, to-tickets, implement and review skills, whose commands the owner, the planner, the implementer and the reviewer run
 
 sh = lambda *a: subprocess.check_output(a, text=True, stderr=subprocess.DEVNULL).strip()  # git push chatters on stderr
 who = sh("git", "config", "user.name")
@@ -108,7 +108,7 @@ elif who == "dev":  # the first ticket that is open and no longer blocked: do wh
     assert any(f"#{pull}" in c["body"] for c in ok("GET", f"/issues/{t}/comments"))
     print(f"ticket=#{t} pull=#{pull}")
 
-elif who == "rev":  # the pull request that asks me: do what the code-review skill says, its command blocks as they stand
+elif who == "rev":  # the pull request that asks me: do what the review skill says, its command blocks as they stand
     pull = next(p["number"] for p in ok("GET", "/pulls?state=open") if any(r["login"] == "rev" for r in p["requested_reviewers"] or []))
     cr = lambda needle, **env: skill(sys.argv[4], needle, setup=None, REPO=repo, N=str(pull), **env)
     ticket = re.match(r"Closes #(\d+)", ok("GET", f"/pulls/{pull}")["body"]).group(1)
@@ -117,7 +117,7 @@ elif who == "rev":  # the pull request that asks me: do what the code-review ski
     assert "diff --git" in cr("gt pr diff")
     cr("--approve")  # the formal review, its body as the skill's template has it
     review = next(r for r in ok("GET", f"/pulls/{pull}/reviews") if r["user"]["login"] == "rev")
-    assert review["state"] == "APPROVED" and review["body"].startswith("## Standards"), review
+    assert review["state"] == "APPROVED" and review["body"].startswith("## <each lens's heading") and "\n## Spec\n" in review["body"], review
     assert cr("LAST=$(", TICKET=ticket) == "last"  # I am the last of the ticket's Reviewers
     # The skill's merge block with a gt that answers 405 "Please try again later" twice (as gt words it once its own retry has run out), then is the real one.
     stub = os.path.expanduser("~/stub")

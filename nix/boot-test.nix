@@ -5,13 +5,13 @@ let
   inherit (pkgs) lib;
   package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
   # What the fake Pi does in a Task Run: ./boot-test/task-run.sh, which the Rust harness plays too (src/testgitea.rs), so the
-  # two cannot drift. It takes the code-review and implement skills, whose command blocks the Runs work by.
+  # two cannot drift. It takes the review and implement skills, whose command blocks the Runs work by.
   # A reviewer's Run (the pull request #2 of the repo it was seeded from, checked out at its head) approves, then merges; `rev2`
   # is told others follow it and tries to merge anyway (Gitea refuses: 405 "There are official review requests", ticket 79), and
   # a merge is retried while Gitea re-checks mergeability after a push or a rule change (405 "Please try again later", ticket 71).
   # A Task Run only (cwd is the seeded clone): acts in it as the Agent, comments, and closes the issue, since nothing else stops
   # the next sweep from starting another Run.
-  taskRun = "sh ${./boot-test/task-run.sh} ${./skills/code-review/SKILL.md} ${./skills/implement/SKILL.md}";
+  taskRun = "sh ${./boot-test/task-run.sh} ${./skills/review/SKILL.md} ${./skills/implement/SKILL.md}";
   py = "${pkgs.python3}/bin/python3";
   # A fixed OAuth2 JWT signing key for the check nodes (ticket 121): the guest's preStart finds a whole key and skips its 4096-bit RSA
   # generation, which every fresh VM paid 1.2 s for. Not a secret: the checks sign throwaway tokens in throwaway VMs, and `boot` still runs

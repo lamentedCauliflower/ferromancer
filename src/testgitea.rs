@@ -954,7 +954,7 @@ mod tests {
         eprintln!("the Rework trigger took {:?}", started.elapsed());
     }
 
-    /// The `review` check's fourth scenario (ticket 124): two reviewers in series through a Rework, by the code-review and implement skills' own commands
+    /// The `review` check's fourth scenario (ticket 124): two reviewers in series through a Rework, by the review and implement skills' own commands
     /// (ticket 50). The ticket names rev2 then rev. rev2 asks for changes, so the implementer's Rework asks again with rev2 first and rev, still pending,
     /// withdrawn and asked after it. rev2 reviews again, tries to push a fix of its own (refused: a reviewer reads code only, ticket 92), approves and tries to
     /// merge (Gitea refuses: rev is still to review), then rev asks for changes, the Rework asks rev alone, and rev, the last, approves and merges.
@@ -966,7 +966,7 @@ mod tests {
         let mut ferro = Ferro::start(reviewing_agents(), task_script()).await;
         unhealthy_ghoul(&mut ferro).await;
         repo(&ferro, "rw2").await;
-        // The ticket names both reviewers, in order: what the code-review and implement skills read to know who follows, and who asked for changes.
+        // The ticket names both reviewers, in order: what the review and implement skills read to know who follows, and who asked for changes.
         ferro.api(Method::POST, "/repos/ferro/rw2/issues", Some(json!({ "title": "two reviewers", "body": "## What to build\n\nA file.\n\n## Reviewers\n\n1. rev2\n2. rev\n" }))).await;
         opened(&ferro, "rw2", "dev", "feat", "main", "two in series", "Closes #1", &["dev"]).await;
         request_review(&ferro, "rw2", 2, &["rev2", "rev"]).await;
@@ -1203,7 +1203,7 @@ mod tests {
     }
 
     /// The `flow` check on the harness (ticket 125): the whole delivery flow with four Agents, one per Role (boss owner, plan planner, dev implementer, rev reviewer),
-    /// each Run playing `nix/boot-test/flow-pi.py`, the to-spec, to-tickets, implement and code-review skills' own commands. The Operator files an idea assigned to the
+    /// each Run playing `nix/boot-test/flow-pi.py`, the to-spec, to-tickets, implement and review skills' own commands. The Operator files an idea assigned to the
     /// owner; from there the Agents drive it through Gitea alone: idea #1 -> PRD #2 (plan) -> ticket #3, ticket #4 blocked by it, the PRD blocked by both (plan,
     /// assigning dev last) -> pull #5 closes #3 (dev), rev approves and merges -> #4 unblocked -> pull #6 closes #4 (dev), rev merges -> the PRD Runnable again (plan
     /// closes it). Seven Runs, and nothing twice.
@@ -1364,7 +1364,7 @@ mod tests {
     /// (git's user.name) would at this point, with the four skills whose command blocks it runs. Python, git, curl and `gt` are on the tests' path (devenv's
     /// `packages` and the `cargo-test` check's inputs), as the VM checks had them.
     fn flow_script() -> Value {
-        let files = ["nix/boot-test/flow-pi.py", "nix/skills/to-spec/SKILL.md", "nix/skills/to-tickets/SKILL.md", "nix/skills/implement/SKILL.md", "nix/skills/code-review/SKILL.md"];
+        let files = ["nix/boot-test/flow-pi.py", "nix/skills/to-spec/SKILL.md", "nix/skills/to-tickets/SKILL.md", "nix/skills/implement/SKILL.md", "nix/skills/review/SKILL.md"];
         json!([[{ "bash": format!("python3 {}", files.iter().map(|f| repo_file(f)).collect::<Vec<_>>().join(" ")) }]])
     }
 
@@ -1378,7 +1378,7 @@ mod tests {
 
     /// One Run's script: the hold, then the shared Task Run steps (`nix/boot-test/task-run.sh`, the VM checks' too).
     fn task_script() -> Value {
-        let steps = format!("sh {} {} {}", repo_file("nix/boot-test/task-run.sh"), repo_file("nix/skills/code-review/SKILL.md"), repo_file("nix/skills/implement/SKILL.md"));
+        let steps = format!("sh {} {} {}", repo_file("nix/boot-test/task-run.sh"), repo_file("nix/skills/review/SKILL.md"), repo_file("nix/skills/implement/SKILL.md"));
         json!([[{ "bash": HOLD }, { "bash": steps }]])
     }
 

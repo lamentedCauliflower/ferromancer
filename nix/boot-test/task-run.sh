@@ -1,6 +1,6 @@
 #!/bin/sh
 # What the fake Pi does in a Task Run (cwd is the seeded clone): the VM checks (nix/boot-test.nix) and the Rust harness beside
-# `src/testgitea.rs` play this same file, so the two cannot drift. $1 is the code-review skill's SKILL.md, $2 the implement
+# `src/testgitea.rs` play this same file, so the two cannot drift. $1 is the review skill's SKILL.md, $2 the implement
 # skill's: the Runs work by those command blocks as they stand.
 CODE_REVIEW=$1
 IMPLEMENT=$2
@@ -18,7 +18,7 @@ if [ "$(git config user.name)" = rev ] || [ "$(git config user.name)" = rev2 ]; 
   echo "head=$(git rev-parse HEAD)"
   echo "file=$(cat pr.txt)"
   [ -e pwned ] && echo pwned=yes || echo pwned=no
-  # rw2: two reviewers in series (rev2 is asked first) working by the code-review skill's own command blocks, run as they stand in its SKILL.md. rev2 asks for changes until
+  # rw2: two reviewers in series (rev2 is asked first) working by the review skill's own command blocks, run as they stand in its SKILL.md. rev2 asks for changes until
   # fix1.txt is there, then tries to push a small fix of its own (Gitea refuses: a reviewer reads code only), approves, and tries a merge anyway (Gitea refuses: rev still has to review). rev asks for changes until fix2.txt
   # is there, then approves and merges. The request for changes is the skill's approve command with its other flag.
   if [ "$repo" = ferro/rw2 ]; then

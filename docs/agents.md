@@ -57,6 +57,7 @@ username, unique ignoring case, and differs from the Operator's username and fro
         role = "reviewer"; # reviews and merges; never pushes
         description = "Reviews Rust pull requests against their ticket and merges them.";
         model = "anthropic/claude-sonnet-5-5";
+        skills = [ { builtin = "code-review"; } ]; # the code lens: a reviewer of docs or design declares another, or none and names its focus in `description`
         tools.exclude = [ "edit" "write" ]; # no edit or write tool in its Workspace; the Role, not this, decides what it can change in Gitea
         reportsTo = "boss";
       };
@@ -102,7 +103,9 @@ it. Each Role adds default skills, so an Agent of that Role needs no declaration
 | owner | `grill-with-docs`, `to-spec`, `domain-modeling` |
 | planner | `to-tickets` |
 | implementer | `implement`, `tdd` |
-| reviewer | `code-review` |
+| reviewer | `review` |
+
+`review` is how every reviewer works: it reads the pull request and its ticket, checks the ticket's acceptance criteria, submits a formal review and merges. What it looks for comes from **lens** skills. `code-review` is the lens for code (documented standards, the smell baseline and the repository's checks), and a reviewer has it only when declared, as above. A reviewer of docs, design or security declares a lens skill of its own, or none and names its focus in `description`.
 
 `skills` adds more. Each entry has exactly one source:
 

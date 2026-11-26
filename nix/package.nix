@@ -25,7 +25,7 @@ craneLib.buildPackage (common // {
     cargoTest = craneLib.cargoTest (common // {
       inherit cargoArtifacts;
       src = source [ ../Cargo.toml ../Cargo.lock ../src ../tests ../migrations ../nix/boot-test/task-run.sh ../nix/boot-test/flow-pi.py
-        ../nix/skills/code-review ../nix/skills/implement ../nix/skills/to-spec ../nix/skills/to-tickets ];
+        ../nix/skills/review ../nix/skills/implement ../nix/skills/to-spec ../nix/skills/to-tickets ];
       # postgresql: the tests that need real SQL start a throwaway server (src/testdb.rs); gitea, git and curl: the ones that run
       # the backend against a real Gitea, whose Runs clone, push and comment (src/testgitea.rs); gitea-cli: the review flow's Runs work
       # the skills' own `gt` commands (ticket 124); python3: the delivery flow's Run plays nix/boot-test/flow-pi.py (ticket 125);

@@ -370,12 +370,12 @@ ${failures ./nix/dev-vm-example.nix}";
             # GLOSSARY.md's "Avoid" terms (and bare "chat" and "memory") do not appear in the prompts.
             ! grep -nwiE 'instance|deployment|node|bot|worker|employee|permissions?|rank|session|job|heartbeat|thread|sandbox|container|home|lock|eligible|handoff|alert|ready|unblocked|admin|user|human|config repo|settings repo|knowledge base' ${./nix/prompts}/*.md
             ! grep -nwP 'chat|Chat(?! (Run|Memory))|(?<!Chat )[Mm]emory(?!`)' ${./nix/prompts}/*.md
-            # An owner's bundle has its Role's default skills (ticket 47), the planner's is to-tickets (ticket 48), the implementer's implement and tdd (ticket 49), the reviewer's code-review (ticket 50), and a skill says nothing of GitHub, local trackers or Claude Code.
+            # An owner's bundle has its Role's default skills (ticket 47), the planner's is to-tickets (ticket 48), the implementer's implement and tdd (ticket 49), the reviewer's review, with no lens until it declares one such as code-review (ticket 50), and a skill says nothing of GitHub, local trackers or Claude Code.
             # Every Agent also has the `ferro` skill (ticket docs/04), and its glossary is the repo's, copied whole.
             test "$(ls ${b.boss}/skills)" = "$(printf '%s\n' domain-modeling ferro grill-with-docs to-spec)"
             test "$(ls ${b.plan}/skills)" = "$(printf '%s\n' ferro to-tickets)"
             test "$(ls ${b.dev}/skills)" = "$(printf '%s\n' ferro implement tdd)"
-            test "$(ls ${b.rev}/skills)" = "$(printf '%s\n' code-review ferro)"
+            test "$(ls ${b.rev}/skills)" = "$(printf '%s\n' ferro review)"
             ${lib.concatMapStrings (n: ''
               test -r ${b.${n}}/skills/ferro/SKILL.md
               cmp ${./GLOSSARY.md} ${b.${n}}/skills/ferro/GLOSSARY.md
@@ -387,11 +387,11 @@ ${failures ./nix/dev-vm-example.nix}";
             ! grep -rniE '\bgh\b|github|\.scratch|linear|sub-?agents?|skill tool|slash command|AskUserQuestion' ${./nix/skills}
             # The reviewer's own bundle (skills and prompt, following the store links) names no GitHub tooling, and its skill reviews and merges with gt.
             ! grep -RniE '\bgh\b|github|\.scratch' ${b.rev}/skills ${b.rev}/APPEND_SYSTEM.md
-            grep -qF 'gt pr review' ${b.rev}/skills/code-review/SKILL.md
-            grep -qF 'gt pr merge' ${b.rev}/skills/code-review/SKILL.md
+            grep -qF 'gt pr review' ${b.rev}/skills/review/SKILL.md
+            grep -qF 'gt pr merge' ${b.rev}/skills/review/SKILL.md
             # A reviewer never pushes (ticket 92): Gitea refuses it (the `review` and `boot` checks), and neither the skill nor the prompt tells it to; a Rework's push after the review is still not merged unseen.
-            ! grep -qiE 'git push|fixes i pushed|push a fix|may push' ${b.rev}/skills/code-review/SKILL.md ${b.rev}/APPEND_SYSTEM.md
-            grep -qF -- '--match-head-commit' ${b.rev}/skills/code-review/SKILL.md
+            ! grep -qiE 'git push|fixes i pushed|push a fix|may push' ${b.rev}/skills/review/SKILL.md ${b.rev}/APPEND_SYSTEM.md
+            grep -qF -- '--match-head-commit' ${b.rev}/skills/review/SKILL.md
             touch $out
           '';
         # Every `gt` command the built-in skills show exists in the pinned gt, with those flags and JSON fields (ticket 47).
