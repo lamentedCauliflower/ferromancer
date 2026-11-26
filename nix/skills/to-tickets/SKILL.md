@@ -27,7 +27,7 @@ Cut the PRD into **tracer bullets**: each ticket is a narrow but complete path t
 
 A **wide refactor** (one mechanical change whose blast radius spans the codebase, so no vertical slice lands green) goes as expand-contract: a ticket adds the new form beside the old, tickets blocked by it migrate callers in batches, and a last ticket blocked by every batch deletes the old form.
 
-Give each ticket its blockers: the tickets that must close before it can start.
+Give each ticket its blockers: the tickets that must close before it can start. Block only on a real dependency (it needs that ticket's code or decision). Independent tickets run in parallel, so prefer slices that don't depend on each other.
 
 ## 3. Choose implementers and reviewers
 

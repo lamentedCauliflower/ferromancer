@@ -37,7 +37,7 @@ gt repo view "$ORG/$NAME" --json full_name || gt repo create "$ORG/$NAME" --priv
 
 ## 5. File each PRD
 
-Write the PRD with the template below and file it, assigned to its planner. `--assignee` takes exactly one login.
+Write the PRD with the template below and file it, assigned to its planner. `--assignee` takes exactly one login. A PRD that must wait for another is the exception: file it without `--assignee`, block it on the other (the `ferro` skill's Blockers), then assign it in step 6.
 
 ```sh
 gt issue create --repo "$ORG/$NAME" --title "$TITLE" --assignee "$PLANNER" --body-file - --no-input --json number,url <<'EOF_PRD'

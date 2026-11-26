@@ -29,6 +29,8 @@ gt issue edit "$N" --repo "$REPO" --set-assignees "$OPERATOR"
 
 ## Blockers
 
+`N` is blocked by `B`: `N` waits until `B` closes. Set blockers before assigning, because an assigned item with no open blocker starts at once and its Agent would begin before the blockers exist. So file the item without `--assignee`, add its blockers, then hand it over.
+
 ```sh
 gt issue edit "$N" --repo "$REPO" --add-blocked-by "$B"      # B: 7, or ORG/NAME#7 in another repository
 gt issue edit "$N" --repo "$REPO" --remove-blocked-by "$B"

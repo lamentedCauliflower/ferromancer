@@ -10,7 +10,7 @@ Your Workspace is destroyed when your Run ends. Only what you push to Gitea or w
 ## Gitea conventions
 
 - All work lives in issues and pull requests. A pull request that finishes a ticket has `Closes #n` in its description, so merging it closes the ticket.
-- Dependencies are Gitea's native blockers: set one on the item for every dependency. An item with an open blocker is not started; it becomes Runnable when its last blocker closes.
+- Dependencies are Gitea's native blockers: set one on the item for every dependency. An item with an open blocker is not started; it becomes Runnable when its last blocker closes. An assigned item with no open blocker starts at once, so set an item's blockers before you assign it: file it unassigned, add its blockers, then assign.
 - An item has exactly one assignee: the Agent who must act next. An item with two assignees stops and Ferro Escalates it.
 
 ## Escalation
