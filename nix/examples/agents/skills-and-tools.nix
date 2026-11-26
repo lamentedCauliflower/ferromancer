@@ -36,7 +36,6 @@
       extensions = [
         { npm = { name = "pi-simplify"; version = "0.2.3"; hash = "sha256-mvDSWO1KaVWqm7eWYwu3kcppepcqgw2t4wffp2WkUZg="; }; }
       ];
-      subagent.enable = true; # research fans out to child Pi processes; their spend counts toward the cap
 
       # A server that needs no key of its own: a Run holds only the provider key and the search key.
       mcpServers.docs = {
