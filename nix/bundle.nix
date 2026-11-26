@@ -60,6 +60,9 @@ lib.mapAttrs (name: a:
         enableInstallTelemetry = false;
         packages = defaults ++ extensions;
         defaultProjectTrust = "never"; # a cloned repo's .pi/ must not override the bundle
+        # One provider-level retry, so that a `retry-after` past Pi's 60 s maximum fails with `Server requested <N>s retry delay`: the backend reads
+        # it to pause an Agent that is out of usage until its usage resets (`supervisor::retry_after`). Without it Pi drops the header.
+        retry.provider.maxRetries = 1;
       } // lib.optionalAttrs (a.thinking != null) { defaultThinkingLevel = a.thinking; }
         // lib.optionalAttrs (a.tools.exclude != [ ]) { defaultTools = map (t: "-${t}") a.tools.exclude; }
         // lib.optionalAttrs (!mcp) { extensions = [ "-builtin:mcp" ]; }); }

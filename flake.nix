@@ -339,7 +339,7 @@ ${failures ./nix/dev-vm-example.nix}";
           assert lib.assertMsg (moved (bundles { local = custom // { baseUrl = "http://y/v1"; }; }) == [ "rev" ]) "a provider change must move only its Agents' bundles";
           pkgs.runCommand "pi-bundle" { nativeBuildInputs = [ pkgs.jq ]; } ''
             jq -e '.defaultProvider == "anthropic" and .defaultModel == "m" and .defaultThinkingLevel == "high"
-              and .defaultTools == ["-bash"] and .enableInstallTelemetry == false and .defaultProjectTrust == "never"' ${b.dev}/settings.json
+              and .defaultTools == ["-bash"] and .enableInstallTelemetry == false and .defaultProjectTrust == "never" and .retry == {provider: {maxRetries: 1}}' ${b.dev}/settings.json
             jq -e '.defaultProvider == "local" and .defaultModel == "qwen/7b" and (has("defaultThinkingLevel") | not) and (has("defaultTools") | not)
               and .enableInstallTelemetry == false' ${b.rev}/settings.json
             jq -e '.providers == {anthropic: {apiKey: "$FERRO_API_KEY"}}' ${b.dev}/models.json

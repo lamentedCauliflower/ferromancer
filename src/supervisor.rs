@@ -158,6 +158,24 @@ fn over_cap(spent: f64, cap: Option<f64>) -> bool {
     cap.is_some_and(|cap| spent > cap)
 }
 
+/// How long an Agent out of usage is paused when the provider did not say when its usage resets.
+/// ponytail: a guess; each probe after it is one Run that costs nothing but two comments on its item.
+const USAGE_WAIT_SECS: u64 = 30 * 60;
+
+/// Whether a provider error means the Agent is out of usage or rate limited for now (Pi's own wording for such errors, `pi-ai`'s `utils/retry.js`, and
+/// Anthropic's `rate_limit_error`), not that something is wrong with this Run.
+fn out_of_usage(error: &str) -> bool {
+    let e = error.to_lowercase();
+    ["rate limit", "rate_limit", "rate-limit", "usage limit", "usage_limit", "quota", "too many requests", "billing", "budget", "overloaded", "server requested"]
+        .iter().any(|p| e.contains(p))
+}
+
+/// The seconds the provider asked to wait. Pi reports a `retry-after` longer than its own maximum (60 s) as `Server requested <N>s retry delay`,
+/// with provider retries on (`retry.provider.maxRetries`, `nix/bundle.nix`).
+fn retry_after(error: &str) -> Option<u64> {
+    error.split("Server requested ").nth(1)?.split_once("s retry delay")?.0.parse().ok()
+}
+
 pub struct Supervisor {
     cfg: Arc<Config>,
     db: PgPool,
@@ -377,6 +395,8 @@ impl Supervisor {
         // Tokens and cost are summed from Pi's usage events as they come, and from a `subagent` call's children when it ends (ticket 95), onto the row (none when Pi reports none); an Agent
         // over its cap for the day is paused until the next UTC midnight and this Run is failed, which stops its unit.
         let (mut tokens, mut cost) = (0i64, 0.0);
+        // The error the latest assistant message ended on, if it did: what the Run ends on when Pi settles after it.
+        let mut provider_error = None::<String>;
         // A question Pi is blocked on is the Chat Run waiting for the Operator, so the idle timeout runs from it (a Run that
         // never gets its answer ends instead of holding its Workspace for good). Unlike an idle Run it is mid-turn, so a
         // reclaim for Task Runs leaves it be. At the timeout the turn is aborted, which ends the dialog, and the Run ends cleanly.
@@ -420,6 +440,9 @@ impl Supervisor {
                     pi.write_raw(&format!("{}\n", serde_json::json!({"type": "extension_ui_response", "id": request, "value": value}))).await?;
                 }
                 drop(writeln!(file, "{line}"));
+                if let Some(e) = record.assistant_error() {
+                    provider_error = e;
+                }
                 if let Some(u) = record.usage().or_else(|| record.subagent_usage()) {
                     tokens += u.total_tokens as i64;
                     cost += u.cost.total;
@@ -465,6 +488,19 @@ impl Supervisor {
             }
         };
         let status = pi.finish().await?;
+        // Pi settles cleanly on a provider error once its retries are spent, so a Task Run that ended on one did nothing. Out of usage, the Agent is paused
+        // until the provider said it resets and the Run is `interrupted`: it leaves no mark and uses no Rework cycle, so the item runs again once the
+        // pause is over, instead of every item the Agent is given being spent on nothing. Any other error fails the Run as usual, with its message.
+        // A Chat Run goes on: the Operator sees the error and the next message tries again.
+        if let (None, false, Some(e)) = (&chat, aborted, provider_error) {
+            if !out_of_usage(&e) {
+                return Ok(("failed", format!("provider error: {e}")));
+            }
+            let wait = retry_after(&e).unwrap_or(USAGE_WAIT_SECS);
+            let until: String = sqlx::query_scalar("update agents_state set paused_until = greatest(paused_until, now() + make_interval(secs => $2)) where agent = $1
+                returning to_char(paused_until at time zone 'UTC', 'YYYY-MM-DD HH24:MI \"UTC\"')").bind(agent).bind(wait as f64).fetch_one(&self.db).await?;
+            return Ok(("interrupted", format!("out of usage, paused until {until}: {e}")));
+        }
         Ok(match (aborted, status.success()) {
             _ if abandoned => ("succeeded", "idle: a question was never answered".into()),
             (true, _) => ("failed", "aborted".into()),
@@ -510,6 +546,15 @@ mod tests {
         assert!(!over_cap(100.0, None), "null: no cap");
         assert!(!over_cap(0.0, Some(0.0)) && !over_cap(1.0, Some(1.0)), "at the cap is not over it");
         assert!(over_cap(1.001, Some(1.0)));
+    }
+
+    #[test]
+    fn out_of_usage_is_told_from_other_provider_errors_and_its_wait_read() {
+        let anthropic = r#"Server requested 18000s retry delay (max: 60s). 429 {"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your account's rate limit."}}"#;
+        assert!(out_of_usage(anthropic) && retry_after(anthropic) == Some(18000));
+        assert!(out_of_usage("insufficient_quota") && out_of_usage("Monthly usage limit reached") && out_of_usage("529 Overloaded"));
+        assert_eq!(retry_after("429 Too Many Requests"), None, "no wait given: the fallback");
+        assert!(!out_of_usage(r#"400 {"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long"}}"#));
     }
 
     #[tokio::test]

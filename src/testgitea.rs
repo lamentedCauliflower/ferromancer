@@ -795,6 +795,40 @@ mod tests {
         close_issue(&ferro, "silent", 1).await;
     }
 
+    /// An Agent out of usage: Pi settles cleanly on the provider's error once its retries are spent. The Run is `interrupted`, the Agent paused for as long as
+    /// the provider asked, and the item keeps no mark, so it starts again once the pause is over rather than being spent on nothing. Any other provider error
+    /// fails the Run with its message.
+    #[tokio::test]
+    async fn an_agent_out_of_usage_is_paused_until_it_resets_and_its_item_runs_again() {
+        let limit = r#"Server requested 3600s retry delay (max: 60s). 429 {"type":"error","error":{"type":"rate_limit_error","message":"rate limited"}}"#;
+        let mut ferro = Ferro::start(agents(), json!([[{ "error": limit }]])).await;
+        repo(&ferro, "dry").await;
+        issue_assigned(&ferro, "dry", "no usage left", &["dev"]).await;
+        let runs = "select count(*) from runs where repo = 'ferro/dry'";
+        ferro.pass().await;
+        ferro.wait(&format!("{runs} and state = 'interrupted' and exit_reason like 'out of usage, paused until % UTC: Server requested 3600s%'"), 1, 30).await;
+        ferro.wait("select count(*) from claims", 0, 10).await;
+        assert_eq!(ferro.count("select count(*) from agents_state where agent = 'dev' and paused_until between now() + interval '59 minutes' and now() + interval '61 minutes'").await, 1);
+        assert_eq!(ferro.count("select count(*) from progress_marks where repo = 'ferro/dry'").await, 0, "no mark: the item is owed a Run");
+        for _ in 0..3 {
+            ferro.pass().await;
+        }
+        assert_eq!(ferro.count(runs).await, 1, "paused: nothing starts");
+
+        // The usage resets: the same item runs again, untouched by anyone.
+        sqlx::query("update agents_state set paused_until = now() - interval '1 second' where agent = 'dev'").execute(&ferro.db).await.unwrap();
+        ferro.pass().await;
+        ferro.wait(&format!("{runs} and state = 'interrupted'"), 2, 30).await;
+        close_issue(&ferro, "dry", 1).await;
+
+        let mut ferro = Ferro::start(agents(), json!([[{ "error": "400 prompt is too long" }]])).await;
+        repo(&ferro, "bad").await;
+        issue_assigned(&ferro, "bad", "too long", &["dev"]).await;
+        ferro.pass().await;
+        ferro.wait("select count(*) from runs where repo = 'ferro/bad' and state = 'failed' and exit_reason = 'provider error: 400 prompt is too long'", 1, 30).await;
+        assert_eq!(ferro.count("select count(*) from agents_state where agent = 'dev' and paused_until > now()").await, 0, "not paused");
+    }
+
     /// The `sweep` check's eighth scenario (ticket 123): an issue and a pull request each assigned to two Agents start no Run. Ferromancer reassigns each to the
     /// Operator alone and comments exactly once, however many passes go by; when the Operator then assigns the issue to one Agent, it is Runnable as usual.
     /// The Escalation's comment comes first, and then three more passes go by: a repeat would be a second one.

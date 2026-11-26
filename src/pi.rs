@@ -125,6 +125,14 @@ impl Record {
         serde_json::from_value(message.get("usage")?.clone()).ok()
     }
 
+    /// For an assistant message that ended: `Some(Some(error))` when the provider failed it (`stopReason` `error`, with Pi's `errorMessage`), which Pi
+    /// still settles on cleanly once its own retries are spent, and `Some(None)` when it ended well. `None` for any other record.
+    pub fn assistant_error(&self) -> Option<Option<String>> {
+        let Record::MessageEnd { message } = self else { return None };
+        if message["role"] != "assistant" { return None }
+        Some((message["stopReason"] == "error").then(|| message["errorMessage"].as_str().unwrap_or("unknown provider error").to_string()))
+    }
+
     /// The usage of the child Pis a finished `subagent` call ran (ticket 95), which the parent's own `message_end`s do not show. The extension
     /// (`nix/bundle.nix` patches out its background mode, whose result carries no usage) puts every child's messages, usage included, in the
     /// result's `details.results[].messages`, and a grandchild's in the `details` of the child's own `subagent` tool result. Counted even

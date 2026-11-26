@@ -258,6 +258,9 @@ The defaults and effects of [`dailyCostCap`](options.md#servicesferromanceragent
 
 - A paused Agent starts no Task Run and no Chat Run. `agent unpause <name>` on the web interface's command line (or the unpause button on the Agent's note) lets it spend a full cap again from that moment.
 - A Run that times out loses whatever it has not pushed or commented on, with its Workspace.
+- An Agent out of usage (its provider's rate limit, quota or subscription limit, once Pi's retries are spent) is paused until the provider said
+  its usage resets, or for 30 minutes when it did not say. Its Run is `interrupted`, so the item runs again once the pause ends. Any other
+  provider error fails the Run, with the error as its reason.
 - Both concurrency caps hold at once: the global cap counts every Agent's Runs, an Agent's own cap only its own, and a Run starts only
   under both. Over either cap a Task Run waits for a slot, while a message in a Conversation is refused: with HTTP 429 over the Agent's own
   cap, and with HTTP 503 when the global cap leaves no Workspace free. The Operator sends it again once a Run has ended.

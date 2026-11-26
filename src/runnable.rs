@@ -88,7 +88,8 @@ pub struct Runnable<'a> {
     pub edited: String,
 }
 
-/// Whether a Run that ended in `state` leaves a progress mark. `interrupted` (Ferro restarted under it, ticket 35) and `cancelled` (the Operator
+/// Whether a Run that ended in `state` leaves a progress mark. `interrupted` (Ferro restarted under it, ticket 35, or its Agent ran out of usage,
+/// `Supervisor::drive`) and `cancelled` (the Operator
 /// stopped it, ticket 42) do not: both were cut short, so the Agent has not yet failed to make progress. A cancel is a restart: an item still
 /// Runnable starts a fresh Run at the next sweep, and the Operator stops it for good by unassigning it. A timeout is not an interruption: the
 /// Agent used its whole time and the item is unchanged.

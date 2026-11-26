@@ -1,7 +1,8 @@
 //! Fake Pi: speaks the RPC protocol of `pi --mode rpc` and replays a script, for tests.
 //!
 //! `FAKE_PI_SCRIPT` names a JSON file: an array of runs, one consumed per prompt or follow-up,
-//! each an array of actions: `{"bash": "<shell command>"}` or `{"say": "<text>"}`.
+//! each an array of actions: `{"bash": "<shell command>"}`, `{"say": "<text>"}`, or `{"error": "<errorMessage>"}`, an assistant message the provider
+//! failed, as Pi ends one once its retries are spent (and still settles cleanly after).
 //! With `--session <file>` (a Chat Run) the script is ignored: each prompt is appended to that file, as Pi's session would be,
 //! and answered by running the text after `$ ` as a shell command (then saying "done"), or else by saying `you said: <text>`.
 //! A message `ask <choice|text|confirm> <question>[ | <option>]...` makes it call `ask_operator`, as a Chat Run's Pi can: it
@@ -31,6 +32,7 @@ enum Action {
     /// the new memory
     Memory(String),
     Subagent,
+    Error(String),
 }
 
 /// The `extension_ui_response`s Pi has read from stdin, for the run that is waiting for one.
@@ -90,6 +92,10 @@ async fn play(prompt: String, actions: Vec<Action>, responses: Responses) {
         out(json!({"type":"turn_start"}));
         match action {
             Action::Say(text) => assistant(json!({"type":"text","text":text}), "stop"),
+            Action::Error(e) => {
+                out(json!({"type":"message_start","message":{"role":"assistant","content":[],"stopReason":"pending"}}));
+                out(json!({"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":e,"usage":usage()}}));
+            }
             Action::Bash(cmd) => {
                 let id = format!("call_{i}");
                 let args = json!({"command":cmd});
