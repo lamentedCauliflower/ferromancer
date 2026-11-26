@@ -154,7 +154,7 @@ const server = http.createServer((req, res) => {
     }
     if (chat && chatRuns[chat[1]]) {
       const [id, r] = [+chat[1], chatRuns[chat[1]]];
-      if (!chat[2]) return res.end(JSON.stringify({ ...detail(id, "running"), trigger: "chat", repo: null, issue: null, item_url: null, conversation: r.conv, tokens: 1500, cost: 0.0123, transcript: r.saved ?? r.items }));
+      if (!chat[2]) return res.end(JSON.stringify({ ...detail(id, r.state ?? "running"), trigger: "chat", repo: null, issue: null, item_url: null, conversation: r.conv, tokens: 1500, cost: 0.0123, transcript: r.saved ?? r.items }));
       res.writeHead(200, { "content-type": "text/event-stream" });
       (chatStreams[id] ??= []).push(res);
       return setTimeout(() => r.items.forEach((item, index) => chatEmit(id, index, item)), streamDelay); // left open, like a live Run
@@ -200,6 +200,14 @@ const server = http.createServer((req, res) => {
       cancels.push(req.url), cancelAt.push(Date.now());
       runState[id] = "cancelled";
       if (id === 13) streamsOf[13].filter((r) => openStreams.has(r)).forEach((r) => r.write("event: end\ndata: cancelled\n\n")); // 13's stream ends, 8's stays open: the page has to ask again
+      return res.end(JSON.stringify({ state: "cancelled" }));
+    }
+    const chatCancel = req.method === "POST" && req.url.match(/^\/api\/runs\/(\d+)\/cancel$/);
+    if (chatCancel && chatRuns[chatCancel[1]]) { // a Chat Run: it ends, its stream with it, and its Conversation has no live Run
+      const [id, r] = [+chatCancel[1], chatRuns[chatCancel[1]]];
+      cancels.push(req.url);
+      r.state = "cancelled", convs[r.conv].run = null;
+      (chatStreams[id] ?? []).filter((s) => !s.destroyed).forEach((s) => s.end("event: end\ndata: cancelled\n\n"));
       return res.end(JSON.stringify({ state: "cancelled" }));
     }
     if (req.method === "POST") {
@@ -434,6 +442,22 @@ server.listen(0, "127.0.0.1", async () => {
   run51.items[run51.items.length - 1] = tool("s1", "sleep 9", "slept");
   chatEmit(convs[2].run, run51.items.length - 1, run51.items.at(-1));
   await until(`!document.querySelector(".pi-working") && document.querySelector(".pi-tool.ok .pi-out")?.innerText === "slept"`, "the tool call done");
+  // A live Chat Run has a cancel control, which asks on the line as the Task Run pane's does: declining posts nothing, `y` stops the Run, and the Conversation
+  // stays open, its Agent away until the next message.
+  const chatQuestion = `cancel Chat Run ${convs[2].run}? Its processes stop mid-turn; your next message starts a new one. [y/N]`, run51Id = convs[2].run;
+  await until(`!!document.querySelector(".pi-start .pi-cancel")`, "the Chat Run's cancel control");
+  await ev(`document.querySelector(".pi-start .pi-cancel").click()`);
+  await outputHas(chatQuestion);
+  await enter();
+  await outputHas("declined");
+  assert.deepStrictEqual(cancels, [], "declined: nothing posted");
+  await ev(`document.querySelector(".pi-start .pi-cancel").click()`);
+  await submit("y");
+  await outputHas(`cancelled Chat Run ${run51Id}`);
+  assert.deepStrictEqual(cancels, [`/api/runs/${run51Id}/cancel`]);
+  await until(`!document.querySelector(".pi-cancel") && document.querySelector(".pi-footer").innerText.includes("dev is away")`, "the Agent away, and no cancel control");
+  assert.strictEqual(await pathname(), "/chat/2", "the Conversation stays open");
+  cancels.length = 0;
 
   // `chat <name>` starts a Conversation with a chatable Agent and opens it; `chat <name> <message>` sends the message too, the rest of the line as typed (a word that looks like a flag
   // is part of it); `chat <id>` reopens one. The Agent being chatable is the API's to say, on the line.

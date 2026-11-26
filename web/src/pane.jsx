@@ -170,7 +170,10 @@ export function Conversation({ id }) {
       <div className="pi-log" ref={log}>
         <div className="pi-muted pi-start">
           <span>{c ? `${c.agent}, ${a?.title ?? a?.role} · Conversation ${id} · started ${c.created_at.slice(0, 16).replace("T", " ")} UTC` : loading("Conversation", loadError)}</span>
-          <a href="/chat" onClick={close("/chat")} className="pi-close">close</a>
+          <span>
+            {run && live(run) && <button className="pi-cancel" onClick={() => ask(cancelConfirm(run.id, true))}>cancel</button>}{" "}
+            <a href="/chat" onClick={close("/chat")} className="pi-close">close</a>
+          </span>
         </div>
         {all.map((it, i) => <Item key={i} it={it} conv={id} />)}
         {working && <div className="pi-working pi-muted">⠋ Working…</div>}
