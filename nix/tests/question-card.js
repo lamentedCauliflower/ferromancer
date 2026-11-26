@@ -1089,7 +1089,7 @@ server.listen(0, "127.0.0.1", async () => {
   run9Chat = false;
 
   // `run cancel`: asks on the line, in the output area, and the line is then in a [y/N] state. The default declines, and so does any other answer, or none.
-  const question = (id) => `cancel Task Run ${id}? Its processes stop and it cannot be resumed. [y/N]`;
+  const question = (id) => `cancel Task Run ${id}? Its processes stop; while its item stays assigned, the next sweep starts a fresh one. [y/N]`;
   await open("/runs/8");
   await paneIn("Reading the code.");
   await submit("run cancel 8");

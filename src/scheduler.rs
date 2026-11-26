@@ -85,9 +85,10 @@ async fn unavailable(db: &PgPool) -> Result<HashSet<String>> {
 }
 
 const LAST_RUNS: &str = "select distinct on (agent, repo, issue) repo, issue, agent, floor(extract(epoch from started_at))::bigint from runs
-    where repo is not null and state <> 'interrupted' order by agent, repo, issue, started_at desc";
+    where repo is not null and state <> 'interrupted' and state <> 'cancelled' order by agent, repo, issue, started_at desc";
 
-/// The latest Task Run of each Agent on each item that was not interrupted, for the evaluator's last Run (`runnable::PastRun`).
+/// The latest Task Run of each Agent on each item that was neither interrupted nor cancelled, for the evaluator's last Run (`runnable::PastRun`):
+/// either was cut short, so a Rework it was started for is still owed. A cancelled Rework still counts toward the cap (`REWORKS`).
 /// The database folds it over the `runs_last` index, so only one row per Agent and item is read, not the Run table.
 /// ponytail: one row per Agent and item ever run, each sweep; pass in the open items instead (a lateral lookup per item) when that outgrows a Ferro's volume.
 async fn past_runs(db: &PgPool) -> Result<Vec<PastRun>> {
@@ -401,7 +402,7 @@ mod tests {
     }
     fn old_last_runs(runs: &[Old]) -> HashMap<(String, i64, String), i64> {
         let mut last = HashMap::new();
-        for (repo, number, agent, _, _, started) in runs.iter().filter(|r| r.4 != "interrupted") {
+        for (repo, number, agent, _, _, started) in runs.iter().filter(|r| r.4 != "interrupted" && r.4 != "cancelled") {
             last.entry((repo.clone(), *number, agent.clone())).and_modify(|t: &mut i64| *t = (*started).max(*t)).or_insert(*started);
         }
         last
@@ -448,14 +449,15 @@ mod tests {
         assert!(plan.iter().any(|l| l.contains("runs_reworks")) && !plan.iter().any(|l| l.contains("Seq Scan")), "{plan:?}");
     }
 
-    /// Ticket 26 and 35's rules, on a few Runs: an interrupted Run is neither an Agent's last Run on an item nor a Rework cycle, and only Rework Runs on the pull request after
+    /// Ticket 26, 35 and 42's rules, on a few Runs: an interrupted Run is neither an Agent's last Run on an item nor a Rework cycle, a cancelled one is a cycle but no last Run, and only Rework Runs on the pull request after
     /// the Operator's assignment count.
     #[tokio::test]
-    async fn interrupted_runs_are_not_last_runs_or_rework_cycles() {
+    async fn interrupted_and_cancelled_runs_are_not_last_runs() {
         let (db, _pg) = testdb::migrated().await;
         for (agent, repo, issue, trigger, state, at) in [
             ("dev", "o/r", 1, "issue", "succeeded", 10.5), ("dev", "o/r", 1, "rework", "failed", 30.0), ("dev", "o/r", 1, "rework", "cancelled", 20.0), ("dev", "o/r", 1, "rework", "interrupted", 40.0),
             ("rev", "o/r", 1, "review", "succeeded", 50.0), ("dev", "o/r", 2, "rework", "interrupted", 30.0), ("dev", "o/r", 3, "rework", "succeeded", 60.0), ("dev", "x/r", 1, "rework", "succeeded", 70.0),
+            ("dev", "o/r", 4, "rework", "cancelled", 80.0),
         ] {
             insert(&db, agent, repo, issue, trigger, state, at).await;
         }
@@ -466,12 +468,14 @@ mod tests {
         assert_eq!(last[&key("o/r", 1, "dev")], 30, "the latest, whatever the state or the order, and not the interrupted one after it");
         assert_eq!(last[&key("o/r", 1, "rev")], 50, "another Agent's Run is its own");
         assert!(!last.contains_key(&key("o/r", 2, "dev")), "an interrupted Run alone: the Agent has not run here");
+        assert!(!last.contains_key(&key("o/r", 4, "dev")), "a cancelled Run alone: the Rework it was started for is still owed");
         assert_eq!(last[&key("o/r", 3, "dev")], 60);
         // Cycles: the failed and the cancelled one count (and the other pull requests', the review and the interrupted do not), and a Run in the assignment's second does not.
         assert_eq!(reworks(&db, "o/r", 1, 0).await.unwrap(), 2);
         assert_eq!(reworks(&db, "o/r", 1, 25).await.unwrap(), 1);
         assert_eq!(reworks(&db, "o/r", 1, 30).await.unwrap(), 0);
         assert_eq!((reworks(&db, "o/r", 2, 0).await.unwrap(), reworks(&db, "o/r", 3, 59).await.unwrap(), reworks(&db, "o/r", 3, 60).await.unwrap()), (0, 1, 0));
+        assert_eq!(reworks(&db, "o/r", 4, 0).await.unwrap(), 1, "a cancelled Rework still counts toward the cap");
     }
 
     #[test]

@@ -59,7 +59,7 @@ pub const REWORK_CAP: usize = 3;
 /// completes the review (ticket 96). Event times are whole seconds, so the quiet is at least one second short of this; the gap between two requests of one call is milliseconds.
 pub const REQUESTS_SETTLE: i64 = 5;
 
-/// The latest Task Run of an Agent on an item that was not interrupted (an interrupted one was cut short, so a Rework it was started for is still owed),
+/// The latest Task Run of an Agent on an item that was neither interrupted nor cancelled (either was cut short, so a Rework it was started for is still owed),
 /// as read from the `runs` table (`scheduler::last_runs`): one per Agent and item.
 pub struct PastRun {
     /// `org/name`.
@@ -88,12 +88,12 @@ pub struct Runnable<'a> {
     pub edited: String,
 }
 
-/// Whether a Run that ended in `state` leaves a progress mark. Only `interrupted` (Ferro restarted under it, ticket 35) does not: it was cut short,
-/// so the Agent has not yet failed to make progress. A timeout is not an interruption: the Agent used its whole time and the item is unchanged.
-/// `cancelled` (the Operator stopped it, ticket 42) leaves one: the Operator meant "stop working on this", so the item is not Runnable for that Agent
-/// again until someone else changes it (the cancel comment is the Agent's own words, as every Ferromancer comment is, so it is no change).
+/// Whether a Run that ended in `state` leaves a progress mark. `interrupted` (Ferro restarted under it, ticket 35) and `cancelled` (the Operator
+/// stopped it, ticket 42) do not: both were cut short, so the Agent has not yet failed to make progress. A cancel is a restart: an item still
+/// Runnable starts a fresh Run at the next sweep, and the Operator stops it for good by unassigning it. A timeout is not an interruption: the
+/// Agent used its whole time and the item is unchanged.
 pub fn leaves_mark(state: &str) -> bool {
-    matches!(state, "succeeded" | "failed" | "timed_out" | "cancelled")
+    matches!(state, "succeeded" | "failed" | "timed_out")
 }
 
 /// More than one assignee with an Agent among them breaks the single-assignee rule (ticket 28). Several humans are their own business.
@@ -487,9 +487,9 @@ mod tests {
     }
 
     #[test]
-    fn only_interrupted_runs_leave_no_mark() {
-        assert!(["succeeded", "failed", "timed_out", "cancelled"].into_iter().all(leaves_mark));
-        assert!(!leaves_mark("interrupted"));
+    fn interrupted_and_cancelled_runs_leave_no_mark() {
+        assert!(["succeeded", "failed", "timed_out"].into_iter().all(leaves_mark));
+        assert!(!leaves_mark("interrupted") && !leaves_mark("cancelled"));
     }
 
     #[test]

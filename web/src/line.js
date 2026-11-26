@@ -131,7 +131,7 @@ const COMMANDS = {
 // What the line asks before it stops a Run, for the command and for a pane's cancel control alike. A Chat Run (`chat`) stops mid-turn, and the Conversation goes on:
 // its next message starts a new Run on the same session.
 export const cancelConfirm = (id, chat = false) => ({
-  question: chat ? `cancel Chat Run ${id}? Its processes stop mid-turn; your next message starts a new one. [y/N]` : `cancel Task Run ${id}? Its processes stop and it cannot be resumed. [y/N]`,
+  question: chat ? `cancel Chat Run ${id}? Its processes stop mid-turn; your next message starts a new one. [y/N]` : `cancel Task Run ${id}? Its processes stop; while its item stays assigned, the next sweep starts a fresh one. [y/N]`,
   post: `/api/runs/${id}/cancel`, done: `cancelled ${chat ? "Chat" : "Task"} Run ${id}`, name: "run cancel",
 });
 

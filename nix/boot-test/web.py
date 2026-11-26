@@ -389,18 +389,16 @@ cancelled = lambda i: f"Run {i} was cancelled by the Operator. [run {i}]({ui}/ru
 assert said("cx", 1, "dev") == [started(cid, "stop me"), cancelled(cid)], said("cx", 1, "dev")  # one cancel comment, from the Agent, and no "without a comment" one
 # Cancelling again, a Run that is over, changes nothing.
 assert cancel(cid)[0] == "409" and sql(f"select state from runs where id = {cid}") == "cancelled"
-# The Operator meant stop: the item is still Runnable for dev (open, assigned, unblocked), but the cancelled Run left a mark, so over several sweeps nothing starts.
-sweeps(4)
-assert sql("select count(*) from runs where repo = 'ferro/cx'") == "1" and sql("select count(*) from claims") == "0"
-assert said("cx", 1, "dev") == [started(cid, "stop me"), cancelled(cid)]
-# Until someone else changes the item: the Operator's comment starts exactly one more Run, which can be cancelled again, and is left alone again.
-ferro.succeed(op + "/repos/ferro/cx/issues/1/comments -d '{\"body\":\"go on, then\"}' -o /dev/null")
+# A cancel is a restart: the item is still Runnable for dev (open, assigned, unblocked) and the cancelled Run left no mark, so the next sweep starts a fresh Run, with no change from anyone.
+sweeps(1)
 ferro.wait_until_succeeds(f"test $({cx}) = 2")
 cid2 = int(sql("select max(id) from runs where repo = 'ferro/cx'"))
 wait_line(cid2, "run/hold")  # the unit is up, and the fake Pi in its sleep
+# To stop it for good the Operator unassigns the item, then cancels: over several sweeps nothing more starts.
+ferro.succeed(op + "/repos/ferro/cx/issues/1 -X PATCH -d '{\"assignees\":[]}' -o /dev/null")
 assert cancel(cid2)[0] == "200"
 ferro.wait_until_succeeds("test $(" + psql + " 'select count(*) from claims') = 0")
-sweeps(4)  # over several sweeps it is left alone again
+sweeps(4)
 assert sql("select count(*) from runs where repo = 'ferro/cx'") == "2"
 assert said("cx", 1, "dev") == [started(cid, "stop me"), cancelled(cid), started(cid2, "stop me"), cancelled(cid2)]
 ferro.succeed(boss("/repos/ferro/cx/issues/1", '{"state":"closed"}', "PATCH") + " | grep -q 201")

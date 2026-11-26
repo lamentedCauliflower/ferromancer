@@ -345,7 +345,7 @@ impl Supervisor {
                 if let Err(e) = scheduler::comment_if_silent(&this.cfg, &this.db, &t, &agent, id, state, &reason, &crate::auth::ferro_url()).await {
                     eprintln!("commenting on the end of run {id} failed: {e}");
                 }
-                // Before the Claim goes, so that no sweep starts the item again first. Interrupted Runs leave no mark (`leaves_mark`); a cancelled one does, so the Agent stays off the item until someone changes it.
+                // Before the Claim goes, so that no sweep starts the item again first. Interrupted and cancelled Runs leave no mark (`leaves_mark`), so a still-Runnable item starts a fresh Run at the next sweep.
                 if leaves_mark(state) {
                     if let Err(e) = scheduler::mark_progress(&this.cfg, &this.db, &t.repo, t.issue, &agent, t.trigger != "issue").await {
                         eprintln!("recording the progress mark of run {id} failed: {e}");
