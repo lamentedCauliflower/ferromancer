@@ -1,0 +1,24 @@
+--- a/src/lru_disk_cache/mod.rs
++++ b/src/lru_disk_cache/mod.rs
+@@ -334,8 +334,10 @@
+         let key = key.as_ref().to_owned();
+         self.pending.push(key.clone());
+         self.pending_size += size;
++        // Created as open(2) would make any file, not 0600: the directory's umask or default ACL decides who else may read the entry.
+         tempfile::Builder::new()
+             .prefix(TEMPFILE_PREFIX)
++            .permissions(<std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o666))
+             .tempfile_in(&self.root)
+             .map(|file| LruDiskCacheAddEntry { file, key, size })
+             .map_err(Into::into)
+@@ -383,8 +385,9 @@
+             .get(rel_path)
+             .ok_or(Error::FileNotInCache)
+             .and_then(|_| {
++                // Best effort: setting a file's times takes owning it, and a cache shared by several users holds others' files.
+                 let t = FileTime::now();
+-                set_file_times(&path, t, t)?;
++                let _ = set_file_times(&path, t, t);
+                 File::open(path).map_err(Into::into)
+             })
+     }

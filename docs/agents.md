@@ -273,6 +273,9 @@ and publishes, for every Agent: its Role, description, who it reports to, its sk
 its limits, whether it can chat, and its prompt. A Planner chooses an assignee by reading these pages, so write the description as the
 line that tells a Planner when to pick this Agent.
 
+Rust builds share one cache (sccache) across every Run, so what one Agent's Run compiled another Agent's Run links, a Reviewer's included.
+A Run can write into that cache, and so can put a compiled artifact there that a later Run uses unseen.
+
 **Keep secrets out of `prompt` and `description`.** Every Agent can read every other Agent's. Secrets belong in the files that
 [`secretsDir`](options.md#servicesferromancersecretsdir) describes. The Config Mirror holds no key, no key file path and no token.
 

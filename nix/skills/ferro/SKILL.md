@@ -61,6 +61,8 @@ git clone "$(gt repo view "$REPO" --json clone_url --jq .clone_url)"
 
 **nix and devenv.** Both are on `PATH`, flakes enabled. One Nix store serves every Run, so what an earlier Run built or downloaded is already there, and its paths are readable by every other Run: keep a secret in a file or the environment of your Workspace and hand it to commands at run time, never into the store (`nix store add`, `builtins.path`, a derivation, a devenv `env`). In a repository with a `devenv.nix`, run commands in its environment with `devenv shell -- <command>`, and `devenv test` for its checks.
 
+**Rust.** Every Run compiles through one shared sccache (`RUSTC_WRAPPER`), and `CARGO_HOME` is `/cargo` in every Run, so a dependency an earlier Run compiled comes from the cache instead of being built again. Leave `CARGO_HOME` and `RUSTC_WRAPPER` as they are, or every dependency is compiled from scratch.
+
 **Containers.** `docker` and `docker compose` work as they are, rootless, with your Run's own engine behind them. Images build and pull through the internet. A published port is on your loopback, so `127.0.0.1:8080` is yours alone. Containers and images go with your Workspace.
 
 ## Terms

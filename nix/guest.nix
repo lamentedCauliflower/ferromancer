@@ -142,6 +142,14 @@ let
     let key = (cfg.providers.${lib.head (lib.splitString "/" cfg.agents.${n}.model)} or { apiKeyFile = ""; }).apiKeyFile;
     in "${lib.escapeShellArg n}) bundle=${b} keyfile=${lib.escapeShellArg key} timeout=${toString cfg.agents.${n}.runTimeout} ;;") bundles);
   poolUsers = lib.genList (i: "pool${toString (i + 1)}") cfg.maxConcurrentRuns;
+  # The Rust build cache every Run shares (ferro-run): on the Workspaces volume, so it fills that and never Gitea's or Postgres's, and emptied
+  # with it at boot. ponytail: sccache's default 10 GiB bound, out of the volume's 40; an option if a Ferro needs another.
+  sccacheDir = "/state/workspaces/sccache";
+  # Two things keep sccache's disk cache to one user, both patched: it writes each entry 0600, which no default ACL widens (the patch creates it
+  # 0666, so the directory's ACL decides), and it bumps an entry's times on every read and fails the read when it cannot, which it cannot on
+  # a file another pool user wrote (the bump is best effort). ponytail: a hit on another user's entry leaves it as old as it was, so the LRU
+  # may evict it early.
+  sccache = pkgs.sccache.overrideAttrs (o: { patches = (o.patches or [ ]) ++ [ ./sccache-shared-cache.patch ]; });
   # Fixed uids (ticket 75), so the firewall below names the pool users by number and its build-time check can run. NixOS keeps system users in 400-999, accounts
   # in 1000-29999, the nixbld users in 30000-31000, systemd's DynamicUser in 61184-65519 and the auto subuid ranges from 100000 up: 40001 and above, one per
   # pool user, collides with none of them (a clash with another declared user is NixOS's own assertion).
@@ -299,9 +307,13 @@ let
           wipe() { reap "$user"; rm -rf --one-file-system "$ws"; }
           trap wipe EXIT
           wipe
-          install -d -m 0700 -o "$user" "$ws" "$ws/home" "$ws/containers"
+          install -d -m 0700 -o "$user" "$ws" "$ws/home" "$ws/containers" "$ws/cargo"
+          # Rust builds share one sccache across Runs: without it every Run, its Workspace empty, compiles every dependency again (20 min
+          # and more on a small Ferro). sccache keys a compile by its working directory, which for a registry crate is under CARGO_HOME, so
+          # CARGO_HOME is /cargo in every Run (the Workspace's own `cargo`, gone with it) and the same crate hits whichever pool user built it.
           systemd-run --system --quiet --pipe --wait --collect --unit="ferro-run-$id.service" \
             -p "User=$user" -p Delegate=yes -p "RuntimeDirectory=$user" "''${where[@]}" \
+            -p "BindPaths=$ws/cargo:/cargo" -E CARGO_HOME=/cargo -E RUSTC_WRAPPER=${sccache}/bin/sccache -E SCCACHE_DIR=${sccacheDir} \
             -p "LoadCredential=provider-key:$keyfile" "''${web[@]}" \
             -p "RuntimeMaxSec=$timeout" -p KillMode=control-group -p TimeoutStopSec=5 \
             -p PrivateTmp=yes -p PrivateIPC=yes -p TemporaryFileSystem=/dev/shm:mode=1777 \
@@ -486,6 +498,7 @@ in
 
     # Nothing else depends on this unit: Gitea and Postgres stay up if it stops or crashes.
     users.groups.ferromancer = { };
+    users.groups.ferro-pool = { };
     # Workspace pool: one user per concurrent Run, each with a subuid/subgid range for rootless Podman (ticket 20).
     # A Workspace (home and container storage, tickets 83 and 87) is on the Workspaces volume and mode 0700, so a Run cannot read another's. ferro-run wipes it before and after each Run.
     users.users = {
@@ -496,6 +509,7 @@ in
       uid = poolUid (i + 1);
       createHome = false; # ferro-run makes it, on the Workspaces volume
       autoSubUidGidRange = true;
+      extraGroups = [ "ferro-pool" ]; # the shared build cache's group
     }) cfg.maxConcurrentRuns);
 
     # The backend holds no systemd rights: polkit sees neither a transient unit's properties nor its User=, and
@@ -553,6 +567,10 @@ in
       "d /state/ferromancer/memory 0700 ferromancer ferromancer -" # Chat Memory files, one per chatable Agent
       "d /state/ferromancer/conversations 0700 ferromancer ferromancer -" # Chat Runs' session files, one directory per Conversation
       "D /state/workspaces 0711 root root -" # the Workspaces volume's root (host.nix mounts it here; one directory per pool user); what a crash left is removed at boot
+      # The shared build cache (ferro-run): every pool user writes in it, and what one writes the others can write beside, whatever its umask
+      # (setgid, and default ACLs that give the group rwx). A Run can so put an artifact in it that another Agent's Run then links.
+      "d ${sccacheDir} 2770 root ferro-pool -"
+      "a+ ${sccacheDir} - - - - default:group::rwx,default:mask::rwx"
       "d /state/ferromancer-oauth 2750 gitea ferromancer -" # written by bootstrap (the OAuth app, the Operator's token), read by the backend
     ];
 

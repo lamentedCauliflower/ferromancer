@@ -271,6 +271,14 @@ in
     '';
     extra = { environment.systemPackages = [ pkgs.jq ]; environment.etc."ferro-nix-inputs".text = lib.concatMapStringsSep "\n" toString devenvInputs; };
   };
+  # The shared Rust build cache (sccache): a crate one Run compiled is a hit in a Run on another pool user. No `outside` node: the sample has no dependencies.
+  rust-cache = mk "rust-cache" {
+    pi = pkgs.writeText "fake-pi-rust-cache.json" (builtins.toJSON [ [
+      { bash = "sh ${./boot-test/rust-cache-pi.sh} ${./boot-test/rust-sample}"; }
+      { bash = "while [ -e /run/hold ]; do sleep 1; done"; }
+    ] ]);
+    extra.environment.systemPackages = [ pkgs.cargo pkgs.rustc pkgs.jq ]; # in a real Ferro, from the repository's own nix or devenv shell
+  };
   # Deprovisioning an Agent the config dropped: its account is disabled and its tokens revoked, its rows go, a same-named plain user stays,
   # and adding the name back reactivates the account with a new token. The test swaps in a config without two of them and restarts.
   deprovision = mk "deprovision" {
