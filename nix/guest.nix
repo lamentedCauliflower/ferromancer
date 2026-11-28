@@ -498,7 +498,9 @@ in
 
     # Nothing else depends on this unit: Gitea and Postgres stay up if it stops or crashes.
     users.groups.ferromancer = { };
-    users.groups.ferro-pool = { };
+    # A fixed gid, like the pool uids: the guest's root is tmpfs, so NixOS allocates every unfixed gid afresh at each boot, from 999 down
+    # in name order, and a new group without one takes the gid that `ferromancer` (later in that order) had, with it its files on /state.
+    users.groups.ferro-pool.gid = 40000;
     # Workspace pool: one user per concurrent Run, each with a subuid/subgid range for rootless Podman (ticket 20).
     # A Workspace (home and container storage, tickets 83 and 87) is on the Workspaces volume and mode 0700, so a Run cannot read another's. ferro-run wipes it before and after each Run.
     users.users = {
@@ -572,6 +574,7 @@ in
       "d ${sccacheDir} 2770 root ferro-pool -"
       "a+ ${sccacheDir} - - - - default:group::rwx,default:mask::rwx"
       "d /state/ferromancer-oauth 2750 gitea ferromancer -" # written by bootstrap (the OAuth app, the Operator's token), read by the backend
+      "Z /state/ferromancer-oauth - gitea ferromancer -" # and its files: unfixed gids are allocated anew at each boot, so what one boot wrote can name another group
     ];
 
     services.gitea = {
