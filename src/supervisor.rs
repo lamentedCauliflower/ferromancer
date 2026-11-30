@@ -177,7 +177,7 @@ fn retry_after(error: &str) -> Option<u64> {
 }
 
 pub struct Supervisor {
-    cfg: Arc<Config>,
+    pub(crate) cfg: Arc<Config>,
     db: PgPool,
     pool: Arc<Pool>,
     runs_dir: PathBuf,

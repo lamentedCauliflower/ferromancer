@@ -50,10 +50,14 @@ Branch, then follow the `tdd` skill for the work: one test, one implementation, 
 
 ```sh
 BRANCH="ticket-$N"
-git switch -c "$BRANCH"
+git switch "$BRANCH" 2>/dev/null || git switch -c "$BRANCH"
 ```
 
-Run the typecheck and the single test file as you go (`devenv shell -- <command>`), and commit each green cycle in the repository's message style (`git log`). At the end run the full suite once, and `devenv test` when the repository defines checks for it. Then read your own diff (`git diff origin/HEAD...HEAD`).
+A `ticket-N` already on origin is an earlier Run's pushed work (one that timed out): `git switch` checks it out, so continue it from `git log origin/HEAD..HEAD` rather than starting over.
+
+Run the typecheck and the single test file as you go (`devenv shell -- <command>`), and commit each green cycle in the repository's message style (`git log`). Run every build and test command under `timeout` (`timeout 600 <command>` covers one test file): a command that runs out is a hang to find, with the test's own output or logs, never one to run again unchanged.
+
+Before the full suite, push the branch (`git push -u origin "$BRANCH"`), and push again whenever the finish time in your first message is near: when a Run times out its Workspace is wiped, and only pushed commits survive. Then run the full suite once, and `devenv test` when the repository defines checks for it. Then read your own diff (`git diff origin/HEAD...HEAD`).
 
 Done when every acceptance criterion has a passing test (or a reason, in the pull request description, why not) and the full suite is green.
 
@@ -106,7 +110,7 @@ git merge "origin/$BASE"
 
 Resolve each conflict so both sides' intent survives, test-first where behaviour changed, then `git add` the files and `git commit --no-edit`. Never rebase or force-push: a rebase rewrites the commits the reviewer read, and the push below refuses it.
 
-3. Fix each point test-first (the `tdd` skill, the environment of step 3), commit, run the full suite and push. The push goes to the same branch, never a new pull request.
+3. Fix each point test-first (the `tdd` skill, the environment of step 3, step 4's `timeout`), commit and push, then run the full suite and push again. The push goes to the same branch, never a new pull request.
 
 4. Request the review again. Gitea drops a reviewer's request once they review, so without this the pull request stalls. `AGAIN` is who asked for changes, `PENDING` who still waits behind them; Ferro starts reviewers in the order of their current requests, so withdraw the waiting ones and request all of them again, `AGAIN` first.
 

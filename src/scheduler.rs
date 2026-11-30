@@ -379,7 +379,10 @@ async fn begin(g: &Gitea, db: &PgPool, supervisor: &Arc<Supervisor>, ws: Workspa
         }
         _ => String::new(),
     };
-    let prompt = format!("You were started by the {} trigger on {what} {repo}#{number}: {title}\n{url}\nYour repository is cloned in the current directory{at}.{then}", r.trigger);
+    // The Run timeout, less ten minutes to push: a timed-out Run's Workspace is wiped with whatever it had not pushed. Postgres's clock and format, so no time crate.
+    let secs = supervisor.cfg.run_timeout(r.agent).as_secs().saturating_sub(600) as f64;
+    let by: String = sqlx::query_scalar("select to_char(now() at time zone 'utc' + make_interval(secs => $1), 'YYYY-MM-DD HH24:MI')").bind(secs).fetch_one(db).await?;
+    let prompt = format!("You were started by the {} trigger on {what} {repo}#{number}: {title}\n{url}\nYour repository is cloned in the current directory{at}.{then}\nFinish by {by} (UTC, `date -u`): ten minutes later this Run is stopped and its Workspace wiped, with anything you have not pushed.", r.trigger);
     let task = Task { repo: repo.to_string(), issue: number, token: token.clone(), gitea: g.base.trim_end_matches("/api/v1").into(), trigger: r.trigger, checkout: head };
     Ok((supervisor.start_in(ws, r.agent, &prompt, Some(task)).await?, token))
 }

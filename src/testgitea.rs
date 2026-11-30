@@ -976,6 +976,7 @@ mod tests {
         let text = session_file(&ferro, id);
         assert!(text.contains("started by the rework trigger on pull request ferro/rw#2: rework me"), "{text}");
         assert!(text.contains("git push origin HEAD:'feat'"), "told the branch to push to: {text}");
+        assert!(text.contains("Finish by 20") && text.contains(" (UTC, `date -u`)"), "told when to finish: {text}");
         let out = step(&ferro, id);
         let lines: Vec<&str> = out.lines().collect();
         assert_eq!(lines.get(1), Some(&"branch=HEAD"), "detached at the pull request's head, not on a branch of its own: {out}");
