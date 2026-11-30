@@ -18,6 +18,7 @@ for n in (1, 2):  # the second pair runs on the same two pool users, after the f
             f"web={user}", f"probe={user}",  # the published port, and the second service reaching the first by name
             "running=ferro-probe-1 ferro-web-1 ",
             "outside=hello-internet", "fakehost=refused",  # a container goes out through the Run's pasta, and the firewall still drops the blocked address
+            "hub=hello-hub",  # pulled through the cache; the second pair finds Docker Hub gone
         ], out
         users.add(user)
     assert users == {"pool1", "pool2"}, users
@@ -25,6 +26,7 @@ for n in (1, 2):  # the second pair runs on the same two pool users, after the f
         ferro.succeed(f"test ! -e /state/workspaces/{u} && test ! -e /run/{u}")  # wiped at the end
         ferro.fail(f"pgrep -u {u}")  # podman, its service and the containers went with the unit
     ferro.fail("grep -q /run/pool /proc/mounts")  # none of the Run's mounts is left in the guest
+    ferro.succeed("systemctl stop fake-docker-hub")  # what follows pulls from the cache alone
 
 # The Run timeout with a stack up (`timer` has 60 s here): the unit's whole cgroup is killed within seconds of it, not after Podman's or
 # the container's own 90 s stop timeout (the containers ignore SIGTERM), and nothing of the Run's containers, processes or mounts is left.

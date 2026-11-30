@@ -56,6 +56,7 @@ let
     ${if a.prompt == "" then "(none of its own)" else a.prompt}
   '') cfg.agents;
   giteaPort = 3000; # a Run reaches it on its own loopback at this same port (pasta -T)
+  mirrorPort = 5000; # the Docker Hub cache, likewise
   api = "http://127.0.0.1:${toString giteaPort}/api"; # what nginx forwards, minus the /gitea prefix
   ferroUrl = lib.removeSuffix "/gitea/" cfg.rootUrl; # where browsers reach the backend
   # Where bootstrap leaves the OAuth2 application's id and secret for the backend (the login, ticket 38).
@@ -183,7 +184,7 @@ let
   '';
   # Every Run starts in its own user, mount and network namespaces (spike 02's recipe, as the pool user): the netns is a
   # bind mount that goes with the mount namespace, and pasta (no auto-forwarding, no route to the guest's loopback)
-  # gives it the internet and one forward, Gitea, on the Run's own loopback. Pasta sits in the unit's cgroup, so it
+  # gives it the internet and two forwards, Gitea and the Docker Hub cache, on the Run's own loopback. Pasta sits in the unit's cgroup, so it
   # ends with the unit. Inside, uid 0 is the pool user and its subuid range maps to 1..65536. The netns file must not be
   # named `netns`: rootless Podman keeps its containers' network namespaces in a directory of that name.
   # The mask on /run/systemd hides the file /etc/resolv.conf points to (resolved's stub), so a resolver that reads it itself (Nix's curl fetching a
@@ -196,7 +197,7 @@ let
       if [ -n "$dns" ]; then ${pkgs.coreutils}/bin/mkdir /run/systemd/resolve; echo "$dns" > /run/systemd/resolve/stub-resolv.conf; fi
       NS=$XDG_RUNTIME_DIR/pasta-ns; touch "$NS"
       ${pkgs.util-linux}/bin/unshare --net="$NS" true
-      ${pkgs.passt}/bin/pasta --config-net -t none -u none -U none --no-map-gw -T ${toString giteaPort} --netns "$NS" >/dev/null
+      ${pkgs.passt}/bin/pasta --config-net -t none -u none -U none --no-map-gw -T ${toString giteaPort},${toString mirrorPort} --netns "$NS" >/dev/null
       exec ${pkgs.util-linux}/bin/nsenter --net="$NS" -- ${podmanService} "$@"' sh "$@"
   '';
   # Gives the Run its Agent's bundle as a writable copy (Pi locks and writes files in its agent directory), then runs
@@ -445,6 +446,19 @@ in
 
     # Rootless Podman for the pool users (ticket 20): the build with ticket 60's fix, `docker` as its alias, compose as `docker-compose`.
     virtualisation.podman = { enable = true; dockerCompat = true; package = import ./podman.nix pkgs.podman; };
+    # Docker Hub through one pull-through cache (the registry's proxy mode): a Run's own images go with its Workspace, so without it every
+    # Run pulled the same images again. It is on the Workspaces volume, emptied at boot like the rest of it, and the proxy drops what nobody
+    # pulled for a week. Other registries are pulled direct.
+    services.dockerRegistry = {
+      enable = true;
+      port = mirrorPort;
+      storagePath = "/state/workspaces/registry";
+      extraConfig.proxy.remoteurl = "https://registry-1.docker.io";
+    };
+    systemd.services.docker-registry.unitConfig.RequiresMountsFor = "/state/workspaces";
+    virtualisation.containers.registries.settings.registry = [
+      { prefix = "docker.io"; location = "docker.io"; mirror = [ { location = "127.0.0.1:${toString mirrorPort}"; insecure = true; } ]; }
+    ];
     environment.systemPackages = [ pkgs.docker-compose pkgs.passt pkgs.devenv (pkgs.callPackage ./gitea-cli.nix { }) ]; # `gt` for the Agents (ticket 89); the gitea-cli package, so never nixpkgs' USB `gt`. devenv and nix (always there) for the Runs (ticket 21)
 
     # Nix for the Runs (ticket 21). A Run is an unprivileged user on the guest's own nix-daemon (NIX_REMOTE=daemon, ferro-run) and
@@ -501,10 +515,12 @@ in
     # A fixed gid, like the pool uids: the guest's root is tmpfs, so NixOS allocates every unfixed gid afresh at each boot, from 999 down
     # in name order, and a new group without one takes the gid that `ferromancer` (later in that order) had, with it its files on /state.
     users.groups.ferro-pool.gid = 40000;
+    users.groups.docker-registry.gid = 39999; # the same, for the Docker Hub cache's user and group (its uid below)
     # Workspace pool: one user per concurrent Run, each with a subuid/subgid range for rootless Podman (ticket 20).
     # A Workspace (home and container storage, tickets 83 and 87) is on the Workspaces volume and mode 0700, so a Run cannot read another's. ferro-run wipes it before and after each Run.
     users.users = {
       ferromancer = { isSystemUser = true; group = "ferromancer"; };
+      docker-registry.uid = 39999;
     } // lib.listToAttrs (lib.genList (i: lib.nameValuePair "pool${toString (i + 1)}" {
       isNormalUser = true;
       home = "/state/workspaces/pool${toString (i + 1)}/home";
@@ -573,6 +589,7 @@ in
       # (setgid, and default ACLs that give the group rwx). A Run can so put an artifact in it that another Agent's Run then links.
       "d ${sccacheDir} 2770 root ferro-pool -"
       "a+ ${sccacheDir} - - - - default:group::rwx,default:mask::rwx"
+      "d /state/workspaces/registry 0700 docker-registry docker-registry -" # the Docker Hub cache
       "d /state/ferromancer-oauth 2750 gitea ferromancer -" # written by bootstrap (the OAuth app, the Operator's token), read by the backend
       "Z /state/ferromancer-oauth - gitea ferromancer -" # and its files: unfixed gids are allocated anew at each boot, so what one boot wrote can name another group
     ];

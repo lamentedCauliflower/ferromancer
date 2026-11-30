@@ -108,6 +108,8 @@ let
     { bash = "while [ -e /run/hold ]; do sleep 1; done"; }
     { bash = "echo web=$(curl -s -m 3 http://127.0.0.1:8080/)"; }
   ] ]);
+  # The image the `containers` check's stand-in Docker Hub serves as library/ferro-hello:1.
+  helloImage = pkgs.dockerTools.buildImage { name = "ferro-hello"; tag = "1"; copyToRoot = pkgs.pkgsStatic.busybox; config.Cmd = [ "/bin/echo" "hello-hub" ]; };
   # `realJwtKey` keeps the guest's own 4096-bit key generation for that check (ticket 121); the others get a fixed test key.
   # `net` adds those two machines (and blocks the second from the Runs); `header` is Python that runs before the prelude;
   # `only` keeps just those Agents; `pi` is the fake Pi script; `timeout` is the Run timeout of the Agent `timer`, in seconds; `workspacesMiB` sizes the Workspaces volume;
@@ -225,6 +227,7 @@ in
   # ask_operator questions, a Pi that ignores the abort, and Chat Runs not starving Task Runs.
   chat-questions = mk "chat-questions" { };
   # Rootless Podman in a Run: `docker build` and a compose stack, offline, the same published port in concurrent Runs, nothing left for the next Run.
+  # Docker Hub pulls go through the guest's cache: a registry on the guest's loopback stands in for Docker Hub, and once it stops, Runs still pull from the cache.
   containers = mk "containers" {
     net = true;
     timeout = 60; # the stack is up well before it
@@ -233,7 +236,17 @@ in
     header = _: ''
       outside.wait_for_unit("http.service")
       fakehost.wait_for_unit("http.service")
+      ferro.wait_for_open_port(5001)
+      ferro.succeed("skopeo copy -q --dest-tls-verify=false docker-archive:${helloImage} docker://127.0.0.1:5001/library/ferro-hello:1")
     '';
+    extra = {
+      services.dockerRegistry.extraConfig = lib.mkForce { proxy.remoteurl = "http://127.0.0.1:5001"; };
+      systemd.services.fake-docker-hub = {
+        wantedBy = [ "multi-user.target" ];
+        script = "${lib.getExe pkgs.distribution} serve ${pkgs.writeText "hub.yml" (builtins.toJSON { version = "0.1"; storage.filesystem.rootdirectory = "/var/lib/hub"; http.addr = "127.0.0.1:5001"; })}";
+      };
+      environment.systemPackages = [ pkgs.skopeo ];
+    };
   };
   # Workspaces on a volume of their own: a Run writes more than /run could hold and builds an image of a gigabyte in many files (some owned by subuids); all of it is gone after the Run, however long that takes. A Run that fills the volume leaves Gitea and Postgres working.
   workspaces = mk "workspaces" {

@@ -63,7 +63,7 @@ git clone "$(gt repo view "$REPO" --json clone_url --jq .clone_url)"
 
 **Rust.** Every Run compiles through one shared sccache (`RUSTC_WRAPPER`), and `CARGO_HOME` is `/cargo` in every Run, so a dependency an earlier Run compiled comes from the cache instead of being built again. Leave `CARGO_HOME` and `RUSTC_WRAPPER` as they are, or every dependency is compiled from scratch.
 
-**Containers.** `docker` and `docker compose` work as they are, rootless, with your Run's own engine behind them. Images build and pull through the internet. A published port is on your loopback, so `127.0.0.1:8080` is yours alone. Containers and images go with your Workspace.
+**Containers.** `docker` and `docker compose` work as they are, rootless, with your Run's own engine behind them. Images build and pull through the internet. A published port is on your loopback, so `127.0.0.1:8080` is yours alone. Containers and images go with your Workspace, but Docker Hub pulls go through the Ferro's shared cache, so an image any Run pulled before comes from local disk.
 
 ## Terms
 
