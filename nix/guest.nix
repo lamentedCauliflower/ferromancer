@@ -312,7 +312,7 @@ let
           # Rust builds share one sccache across Runs: without it every Run, its Workspace empty, compiles every dependency again (20 min
           # and more on a small Ferro). sccache keys a compile by its working directory, which for a registry crate is under CARGO_HOME, so
           # CARGO_HOME is /cargo in every Run (the Workspace's own `cargo`, gone with it) and the same crate hits whichever pool user built it.
-          systemd-run --system --quiet --pipe --wait --collect --unit="ferro-run-$id.service" \
+          systemd-run --system --quiet --pipe --wait --collect --unit="ferro-run-$id.service" --slice=ferro-runs.slice \
             -p "User=$user" -p Delegate=yes -p "RuntimeDirectory=$user" "''${where[@]}" \
             -p "BindPaths=$ws/cargo:/cargo" -E CARGO_HOME=/cargo -E RUSTC_WRAPPER=${sccache}/bin/sccache -E SCCACHE_DIR=${sccacheDir} \
             -p "LoadCredential=provider-key:$keyfile" "''${web[@]}" \
@@ -529,6 +529,10 @@ in
       autoSubUidGidRange = true;
       extraGroups = [ "ferro-pool" ]; # the shared build cache's group
     }) cfg.maxConcurrentRuns);
+    # Every Run (ferro-run) shares one memory budget below the guest's RAM, which has no swap: over it, the kernel reclaims and OOM-kills
+    # inside the Runs only. Without it three Rust builds at once (a linker each near 1 GiB) evicted Gitea's, Postgres's and the backend's
+    # own executables, which then thrashed on re-reads from the store disk: Gitea went down, the UI answered in minutes and Runs timed out.
+    systemd.slices.ferro-runs.sliceConfig.MemoryMax = "85%";
 
     # The backend holds no systemd rights: polkit sees neither a transient unit's properties nor its User=, and
     # one `ExecStartPre=+...` is root. It may instead sudo this one helper, which fixes everything except the

@@ -217,6 +217,8 @@ for u, other in [("pool1", "pool2"), ("pool2", "pool1")]:
     show = ferro.succeed(f"systemctl show {hunit}")
     props = dict(l.split("=", 1) for l in show.splitlines() if "=" in l)
     assert (props["Id"], props["ActiveState"]) == (hunit, "active"), props  # control: the running unit's own properties
+    assert props["Slice"] == "ferro-runs.slice", props["Slice"]  # the Runs' one memory budget, which keeps them off Gitea's and Postgres's RAM
+    assert ferro.succeed("systemctl show -p MemoryMax --value ferro-runs.slice").strip() not in ["", "infinity"]
     assert "FERRO_API_KEY" not in props["Environment"] and "sk-test" not in show and "sk-other" not in show, props["Environment"]
 # In no process's argv (grep exits 1 on no match and 2 on a process that has gone, hence the `|| true`) ...
 assert ferro.succeed("grep -l -a '[f]ake-pi' /proc/[0-9]*/cmdline || true") != ""  # control: argv is searched

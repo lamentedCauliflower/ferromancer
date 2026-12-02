@@ -959,7 +959,7 @@ positive integer, meaning >0
 
 
 
-RAM of the Ferro’s microVM, in MiB\. No Run has a memory limit of its own: every Run shares this RAM with Gitea and Postgres, so raise it when you raise ` vm.maxConcurrentRuns `\. Workspaces live on disk, not in RAM\. The default is 8192 (8 GiB)\. Exactly 2048 is refused, because qemu hangs at exactly 2 GiB (microvm\.nix issue 171); use 2047, 2049 or any other size\.
+RAM of the Ferro’s microVM, in MiB\. No Run has a memory limit of its own: all Runs together share 85% of it, and the rest is kept for Gitea, Postgres and the backend (over the 85%, a Run’s largest process is killed, never Gitea’s), so raise it when you raise ` vm.maxConcurrentRuns `\. Workspaces live on disk, not in RAM\. The default is 8192 (8 GiB)\. Exactly 2048 is refused, because qemu hangs at exactly 2 GiB (microvm\.nix issue 171); use 2047, 2049 or any other size\.
 
 
 
