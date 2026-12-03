@@ -2,8 +2,9 @@
 # agent directory (Pi locks and writes files in it, so the store path itself cannot be used), which Pi reads
 # as settings.json, models.json and APPEND_SYSTEM.md (ticket 15 records the Pi 1.5.2 references), plus skills/ (discovered as <agent dir>/skills/*/SKILL.md) and the
 # extensions as local Pi packages in settings.json (loaded as they are, nothing installed; ticket 17), plus the default set (ticket 18).
+# `merger` is the Merger's name (or null): its Agent has the `resolve` skill beside its Role's.
 # `webSearch` is whether a Brave key is configured (services.ferromancer.webSearch.apiKeyFile): without one the `web-search` default is left out.
-{ pkgs, lib, agents, providers, operator, org, webSearch }:
+{ pkgs, lib, agents, providers, operator, org, webSearch, merger }:
 let
   prompt = a: lib.concatMapStringsSep "\n\n" lib.trim
     (map (f: builtins.replaceStrings [ "@operator@" "@org@" ] [ operator org ] (builtins.readFile f)) [ ./prompts/base.md ./prompts/${a.role}.md ] ++ lib.optional (a.prompt != "") a.prompt);
@@ -50,7 +51,7 @@ lib.mapAttrs (name: a:
     extensions = map extension a.extensions;
     defaults = lib.attrValues (removeAttrs defaultPackages (a.defaultExtensions.exclude ++ lib.optional (!webSearch) "web-search" ++ lib.optional (!a.subagent.enable) "subagent"));
     mcp = !(builtins.elem "mcp" a.defaultExtensions.exclude);
-    skills = [ ferroSkill ] ++ map skill (map (builtin: { inherit builtin; }) roleSkills.${a.role} ++ a.skills);
+    skills = [ ferroSkill ] ++ map skill (map (builtin: { inherit builtin; }) (roleSkills.${a.role} ++ lib.optional (merger == name) "resolve") ++ a.skills);
   in
   # `extensions` is for the checks, which build one on its own; `skillNames` is for the Config Mirror.
   { inherit extensions; skillNames = map (s: s.name) skills; } // pkgs.linkFarm "ferro-pi-${name}" [

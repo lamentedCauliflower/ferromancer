@@ -23,7 +23,6 @@ const LIMIT: Duration = Duration::from_secs(300);
 /// An `Err` is a check that could not run (Gitea or git failed), never a rejection.
 /// The scratch repository is under `FERRO_SCRATCH_DIR` (on the state volume in the guest: its root is tmpfs, and a repository can be large).
 // ponytail: a full fetch of the repository's history per check, then deleted; a persistent bare mirror per repo if a check ever takes too long.
-#[allow(dead_code)] // its callers are tickets 04 and 05
 pub async fn check(g: &Gitea, repo: &str, approved: &str, base: &str, new: &str) -> Result<Check> {
     check_in(&std::env::var_os("FERRO_SCRATCH_DIR").map_or_else(std::env::temp_dir, PathBuf::from), g, repo, approved, base, new).await
 }

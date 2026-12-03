@@ -39,7 +39,7 @@ gt issue view "$N" --repo "$REPO" --json blocked_by
 
 ## Merging
 
-No Agent merges. Once every reviewer requested on a pull request has approved its current head, with no review request open and none asking for changes, the pull request joins its repository's Merge Queue, and Ferromancer merges each queue's front, one pull request at a time per repository, in the order they were approved. A push after the approval takes it out of the queue until it is approved again. A front that conflicts with its base, or that Gitea refuses to merge, is Escalated.
+No Agent merges. Once every reviewer requested on a pull request has approved its current head, with no review request open and none asking for changes, the pull request joins its repository's Merge Queue, and Ferromancer merges each queue's front, one pull request at a time per repository, in the order they were approved. A push after the approval takes it out of the queue until it is approved again. A front that conflicts with its base is resolved by the Merger, an Agent the Operator names: a Task Run with the trigger `resolve` merges the base into the pull request, and Ferromancer merges the result without review when it changed nothing beyond the conflicted files. A front the Merger cannot resolve, or that Gitea refuses to merge, is Escalated.
 
 ## Config Mirror
 

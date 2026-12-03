@@ -1,9 +1,10 @@
 #!/bin/sh
 # What the fake Pi does in a Task Run (cwd is the seeded clone): the VM checks (nix/boot-test.nix) and the Rust harness beside
 # `src/testgitea.rs` play this same file, so the two cannot drift. $1 is the review skill's SKILL.md, $2 the implement
-# skill's: the Runs work by those command blocks as they stand.
+# skill's, $3 the resolve skill's: the Runs work by those command blocks as they stand.
 CODE_REVIEW=$1
 IMPLEMENT=$2
+RESOLVE=$3
 # A Run's own scratch space: the TMPDIR the Rust harness's helper gives it, or its HOME in the VM (where /tmp is private to the Run anyway).
 tmp=${TMPDIR:-$HOME}
 # The command block that $2 has in it, in the file $1, as it stands in its SKILL.md.
@@ -56,6 +57,14 @@ if [ "$repo" = ferro/rw ] || [ "$repo" = ferro/rw2 ]; then  # a Rework: the deta
   echo fixed > $f && git add $f && git commit -qm fix && git push -q origin HEAD:feat \
     && REPO=$repo N=2 bash -ec "$(blk "$IMPLEMENT" 'AGAIN=$(')
   echo again=\$AGAIN; echo pending=\$PENDING" && echo reworked
+  exit 0
+fi
+if [ "$repo" = ferro/rz ] || [ "$repo" = ferro/rx ]; then  # a Resolution (merge-queue 04): the resolve skill's merge, commit and comment blocks as they stand, the plain push the prompt gives
+  # (rx also edits `extra.txt`, which the base changed and merged cleanly, so Ferromancer's check refuses the commit)
+  REPO=$repo N=2 bash -ec "$(blk "$RESOLVE" 'git merge')" >/dev/null 2>&1; [ -e .git/MERGE_HEAD ] && echo merging
+  echo resolved > pr.txt
+  [ "$repo" != ferro/rx ] || { echo tampered > extra.txt && git add extra.txt; }
+  REPO=$repo N=2 bash -ec "$(blk "$RESOLVE" 'git commit')" && git push -q origin HEAD:other && REPO=$repo N=2 bash -ec "$(blk "$RESOLVE" 'gt pr comment')" && echo resolved-it
   exit 0
 fi
 if [ "$repo" = ferro/mg ]; then  # a Rework of a pull request that conflicts with its base (ticket 137): the implement skill's merge block as it stands, the conflict resolved, the plain push

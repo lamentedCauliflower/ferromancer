@@ -1220,7 +1220,7 @@ server.listen(0, "127.0.0.1", async () => {
   await lists("runs --state ", ["starting", "running", "succeeded", "failed", "timed_out", "cancelled", "interrupted"]);
   await lists("runs --state s", ["starting", "succeeded"], "runs --state s");
   await completes("runs --trigger rev", "runs --trigger review ");
-  await lists("runs --trigger ", ["issue", "review", "rework"]);
+  await lists("runs --trigger ", ["issue", "review", "rework", "resolve"]);
   // An Agent: any for --agent; only the chatable ones for `chat` and `memory`; only the paused ones for `agent unpause`.
   await completes("runs --agent n", "runs --agent nap ");
   await lists("chats --agent ", ["boss", "dev", "pa", "nap", "sick", "ok", "constructor", "valueOf"]);

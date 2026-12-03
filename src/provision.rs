@@ -17,6 +17,9 @@ pub struct Config {
     operator: String,
     pub org: String,
     agents: BTreeMap<String, Agent>,
+    /// The Agent whose Resolutions settle conflicts at the front of Merge Queues (`services.ferromancer.merger`, nix/guest.nix): null while the Ferro has no reviewer.
+    #[serde(default)]
+    merger: Option<String>,
     /// Size of the Workspace pool, which is the global cap on concurrent Runs.
     pub max_concurrent_runs: usize,
     /// Seconds a Chat Run waits for the next message before it ends.
@@ -73,6 +76,10 @@ impl Config {
 
     pub fn has_agent(&self, name: &str) -> bool {
         self.agents.contains_key(name)
+    }
+
+    pub fn merger(&self) -> Option<&str> {
+        self.merger.as_deref()
     }
 
     pub fn is_chatable(&self, name: &str) -> bool {

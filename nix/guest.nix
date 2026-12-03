@@ -7,7 +7,7 @@ let
   # Non-secret config the backend reads at start.
   configFile = pkgs.writeText "ferromancer.json" (builtins.toJSON {
     operator = cfg.operator.username;
-    inherit (cfg) org agents maxConcurrentRuns chatIdleSeconds runRetentionDays mirror;
+    inherit (cfg) org agents merger maxConcurrentRuns chatIdleSeconds runRetentionDays mirror;
     piCommand = cfg.pi.command;
     modelsFile = "${cfg.pi.models}";
   });
@@ -139,7 +139,7 @@ let
       fi
     '';
   };
-  bundles = import ./bundle.nix { inherit pkgs lib; inherit (cfg) agents providers; operator = cfg.operator.username; inherit (cfg) org; webSearch = cfg.webSearchKeyFile != null; };
+  bundles = import ./bundle.nix { inherit pkgs lib; inherit (cfg) agents providers merger; operator = cfg.operator.username; inherit (cfg) org; webSearch = cfg.webSearchKeyFile != null; };
   # What ferro-run knows of each Agent: its bundle and its provider's key file (in the share). An undeclared provider is host.nix's assertion.
   agentCases = lib.concatStringsSep "\n" (lib.mapAttrsToList (n: b:
     let key = (cfg.providers.${lib.head (lib.splitString "/" cfg.agents.${n}.model)} or { apiKeyFile = ""; }).apiKeyFile;

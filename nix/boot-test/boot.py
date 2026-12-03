@@ -243,7 +243,7 @@ for n in everyone:
     assert f"- [{n}](agents/{n}.md), " in index, index
 assert "- [rev](agents/rev.md), reviewer: reviews\n" in index, index
 dev_md = raw("agents/dev.md")
-for line in ["Role: implementer", "Description: builds", "Reports to: boss", "Skills: ferro, implement, tdd, hi", "Tools excluded: bash", "DEV-PROMPT"]:
+for line in ["Role: implementer", "Description: builds", "Reports to: boss", "Skills: ferro, implement, tdd, resolve, hi", "Tools excluded: bash", "DEV-PROMPT"]:
     assert line in dev_md, dev_md
 assert "Reports to: none" in raw("agents/boss.md") and "Skills: ferro, grill-with-docs, to-spec, domain-modeling" in raw("agents/boss.md")
 ferro.succeed("cd /tmp && rm -rf cfg && git clone -q http://op:hunter2hunter2@127.0.0.1/gitea/ferro/config.git cfg")

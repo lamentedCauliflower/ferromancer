@@ -1,6 +1,7 @@
 //! The sweep (ADR 0004): reads Gitea, asks the Runnable evaluator what may start, takes Claims and hands Runs to the supervisor.
 use crate::{
     provision::{gitea, Config, Gitea},
+    resolution::{self, Check},
     runnable::{self, Issue, PastRun, Pull, Runnable, Startable, REWORK_CAP},
     supervisor::{Supervisor, Task, Workspace},
 };
@@ -45,19 +46,23 @@ pub async fn sweep(cfg: &Config, db: &PgPool, supervisor: &Arc<Supervisor>, ui: 
         }
     }
     // Each Merge Queue's front, and nothing behind it, so a repository's next pull request never merges ahead of its front. A front a Run holds a
-    // Claim on, or that this sweep just Escalated, waits for a later sweep.
-    for (repo, queue) in runnable::merge_queues(&pulls, &g.operator) {
+    // Claim on (a Resolution, whose push the queue keeps at the front, `runnable::merge_queues`), or that this sweep just Escalated, waits for a later sweep.
+    // A front that conflicts is Runnable for the Merger (`conflicted`); with no Merger it is Escalated.
+    let mut conflicted = HashSet::new();
+    for (repo, queue) in runnable::merge_queues(&pulls, &g.operator, &claims) {
         let front = queue[0];
         if claims.contains(&(repo.to_string(), front.number)) || escalated.contains(&(repo, front.number)) {
             continue;
         }
-        if let Err(e) = merge_front(&g, front).await {
-            eprintln!("merging {repo}#{} failed: {e}", front.number);
+        match merge_front(&g, front, cfg.merger().is_some()).await {
+            Ok(true) => { conflicted.insert((repo.to_string(), front.number)); }
+            Ok(false) => {}
+            Err(e) => eprintln!("merging {repo}#{} failed: {e}", front.number),
         }
     }
     let now = crate::memory::now() as i64 + skew;
     // The evaluator orders (oldest first) and applies each Agent's cap over the live counts; the global cap is the pool's, met below by starting in that order until it is full.
-    let Startable { items, capped } = runnable::runnable(&issues, &pulls, |a| cfg.has_agent(a), |a| cfg.has_reviewer(a), &runs, &marks, &claims, &unavailable, now, &supervisor.live(), |a| cfg.concurrency_cap(a));
+    let Startable { items, capped } = runnable::runnable(&issues, &pulls, |a| cfg.has_agent(a), |a| cfg.has_reviewer(a), &runs, &marks, &claims, &unavailable, cfg.merger(), &conflicted, now, &supervisor.live(), |a| cfg.concurrency_cap(a));
     // An Agent at its own cap whose items the evaluator dropped may be held back by an idle Chat Run of its own (ticket 98): that Run ends, as for a full
     // pool, so a later sweep finds the slot. Only that Agent's Chat Runs: the pool is not full, and another Agent's chat need not give up its Workspace.
     for agent in capped {
@@ -92,19 +97,39 @@ async fn escalate(g: &Gitea, repo: &str, number: i64, why: &str) -> Result<()> {
     Ok(())
 }
 
-/// Merges `p`, the front of its repository's Merge Queue, as the Operator without `force_merge`, so Gitea still enforces the reviewer's approval and the
-/// open review requests. It matches the head the approval was given on (a push since is refused as 409 "head out of date" and waits for the next sweep),
-/// and deletes the head branch as the repo's default says (ADR 0002's patch). A refusal: Gitea answers 405 "Please try again later" both while it re-checks
-/// mergeability (after the base moved, which the last merge just did) and for a conflict, and `mergeable` reads false for both until the re-check is done.
-/// So it looks a few times: `mergeable` false throughout is a conflict and is Escalated, true at some look and the pull request stays at the front for
-/// the next sweep. Any other refusal is Escalated, quoting it. An Escalated pull request is the Operator's, so it leaves the queue and the next one moves up.
-/// ponytail: the looks hold the sweep for up to `LOOKS` seconds, once per conflicted front; the Merger's Resolution (ticket 04) replaces this Escalation.
-async fn merge_front(g: &Gitea, p: &Pull) -> Result<()> {
+/// Merges `p`, the front of its repository's Merge Queue (`try_merge`), and Escalates what Gitea refuses. A conflict with its base is Escalated too, unless the
+/// Ferro has a Merger (`resolution`): then it returns true, and the sweep makes the front Runnable for the Merger's Resolution. An Escalated pull request is the
+/// Operator's, so it leaves the queue and the next one moves up.
+/// ponytail: the looks hold the sweep for up to `LOOKS` seconds, once per sweep while a conflicted front waits for its Merger (busy, paused, at its cap).
+async fn merge_front(g: &Gitea, p: &Pull, resolution: bool) -> Result<bool> {
     let (repo, number) = (p.repo.as_str(), p.number);
-    let answer = g.as_operator(Method::POST, &format!("/repos/{repo}/pulls/{number}/merge")).json(&json!({ "Do": "merge", "head_commit_id": p.head })).send().await?;
+    match try_merge(g, repo, number, &p.head).await? {
+        Merge::Done | Merge::Later => Ok(false),
+        Merge::Conflict if resolution => Ok(true),
+        Merge::Conflict => escalate(g, repo, number, &format!("it conflicts with its base `{}`, so Ferromancer cannot merge it.", p.base)).await.map(|()| false),
+        Merge::Refused(why) => escalate(g, repo, number, &why).await.map(|()| false),
+    }
+}
+
+enum Merge {
+    Done,
+    /// Not merged, and nothing to Escalate: ask again at the next sweep.
+    Later,
+    Conflict,
+    /// Gitea's refusal, in words for an Escalation.
+    Refused(String),
+}
+
+/// Asks Gitea to merge `repo#number` as the Operator without `force_merge`, so Gitea still enforces the reviewer's approval and the open review requests. It
+/// matches `head` (a push since is refused as 409 "head out of date": `Later`) and deletes the head branch as the repo's default says (ADR 0002's patch).
+/// A refusal: Gitea answers 405 "Please try again later" both while it re-checks mergeability (after the base moved, which the last merge just did, or
+/// the head did) and for a conflict, and `mergeable` reads false for both until the re-check is done. So it looks a few times: `mergeable` false throughout
+/// is a `Conflict`, true at some look is `Later`.
+async fn try_merge(g: &Gitea, repo: &str, number: i64, head: &str) -> Result<Merge> {
+    let answer = g.as_operator(Method::POST, &format!("/repos/{repo}/pulls/{number}/merge")).json(&json!({ "Do": "merge", "head_commit_id": head })).send().await?;
     let status = answer.status();
     if status.is_success() {
-        return Ok(());
+        return Ok(Merge::Done);
     }
     let body = answer.text().await?;
     let refusal = serde_json::from_str::<Value>(&body).ok().and_then(|v| v["message"].as_str().map(String::from)).unwrap_or(body);
@@ -112,21 +137,97 @@ async fn merge_front(g: &Gitea, p: &Pull) -> Result<()> {
         for _ in 0..LOOKS {
             let pull: Value = g.as_operator(Method::GET, &format!("/repos/{repo}/pulls/{number}")).send().await?.error_for_status()?.json().await?;
             if pull["mergeable"] != false {
-                return Ok(());
+                return Ok(Merge::Later);
             }
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }
-        return escalate(g, repo, number, &format!("it conflicts with its base `{}`, so Ferromancer cannot merge it.", p.base)).await;
+        return Ok(Merge::Conflict);
     }
     // A push since the snapshot: Gitea's pull request record lags the branch, so the pull request leaves the queue (or its approval is stale) by itself.
     if status.as_u16() == 409 && refusal == "head out of date" {
-        return Ok(());
+        return Ok(Merge::Later);
     }
-    escalate(g, repo, number, &format!("Ferromancer could not merge it. Gitea answered {status}: {refusal}")).await
+    Ok(Merge::Refused(format!("Ferromancer could not merge it. Gitea answered {status}: {refusal}")))
 }
 
-/// How many times `merge_front` looks at `mergeable`, a second apart, before it calls a refused merge a conflict.
+/// How many times `try_merge` looks at `mergeable`, a second apart, before it calls a refused merge a conflict.
 const LOOKS: usize = 10;
+
+/// A Resolution's Run ended in `state` (`supervisor::launch`, before its Claim goes, so that the queue still holds the pull request at its front while this acts):
+/// Ferromancer acts at once, without waiting for a sweep. An interrupted or cancelled Run starts again, as any Run does (the front still conflicts, and no mark is left).
+/// A failed or timed-out one is Escalated. A `succeeded` one: the Merger's commit is merged if the check accepts it (ticket 03), and Escalated if the Merger pushed no
+/// commit (quoting what it said), if the check rejects it (quoting the check), or if the base moved since (only the Operator merging by hand can do that: the pushed merge
+/// commit cannot be undone without a force-push). Ticket 05 turns the middle two into a Hand-back.
+/// Whatever fails on the way (Gitea, the check could not run) is Escalated too: the Claim goes after this, the Merger's push has moved the head off the approval, and
+/// the pull request would otherwise leave the queue with nobody to act on it.
+pub async fn resolved(cfg: &Config, db: &PgPool, t: &Task, agent: &str, id: i64, state: &str, reason: &str) -> Result<()> {
+    if matches!(state, "interrupted" | "cancelled") {
+        return Ok(());
+    }
+    let g = gitea(cfg)?;
+    let (repo, number) = (t.repo.as_str(), t.issue);
+    if state != "succeeded" {
+        return escalate(&g, repo, number, &format!("its Resolution ended {state} ({reason}).")).await;
+    }
+    if let Err(e) = settle(&g, db, repo, number, agent, id).await {
+        eprintln!("acting on the end of resolution run {id} failed: {e}");
+        escalate(&g, repo, number, &format!("Ferromancer could not act on its Resolution: {e}.")).await?;
+    }
+    Ok(())
+}
+
+/// What `resolved` does with the commit a succeeded Resolution left on the pull request's branch.
+async fn settle(g: &Gitea, db: &PgPool, repo: &str, number: i64, merger: &str, id: i64) -> Result<()> {
+    let get = |path: String| async move { Ok::<Value, Box<dyn std::error::Error + Send + Sync>>(g.as_operator(Method::GET, &path).send().await?.error_for_status()?.json().await?) };
+    let pull = get(format!("/repos/{repo}/pulls/{number}")).await?;
+    if pull["state"] != "open" {
+        return Ok(()); // merged or closed meanwhile
+    }
+    let (branch, base) = (pull["head"]["ref"].as_str().unwrap_or_default(), pull["base"]["ref"].as_str().unwrap_or_default());
+    // The approval stands through a push (the rule has no `dismiss_stale_approvals`), and names the head the Resolution started from.
+    let Some((_, approved)) = verdicts(&pages(g, &format!("/repos/{repo}/pulls/{number}/reviews?")).await?).0 else {
+        return escalate(g, repo, number, "its approval was dismissed while its Resolution ran, so it cannot merge.").await;
+    };
+    // The branch, not the pull request's `head`: Gitea records a push on the pull request through a queued task, after the Run has ended.
+    let commit = |v: Value| v["commit"]["id"].as_str().unwrap_or_default().to_string();
+    let new = commit(get(format!("/repos/{repo}/branches/{branch}")).await?);
+    if new == approved {
+        return escalate(g, repo, number, &format!("its Resolution pushed no commit.{}", merger_said(g, db, repo, number, merger, id).await?)).await;
+    }
+    let base_head = commit(get(format!("/repos/{repo}/branches/{base}")).await?);
+    let parents: Vec<String> = get(format!("/repos/{repo}/git/commits/{new}")).await?["parents"].as_array().into_iter().flatten().filter_map(|p| p["sha"].as_str().map(String::from)).collect();
+    if parents.len() == 2 && parents[1] != base_head {
+        return escalate(g, repo, number, &format!("its base `{base}` moved after its Resolution began, so the Merger's commit no longer merges it, and it cannot be undone without a force-push.")).await;
+    }
+    match resolution::check(g, repo, &approved, &base_head, &new).await? {
+        Check::Rejected(why) => escalate(g, repo, number, &format!("the Merger's commit is not one Ferromancer merges without review:\n\n{why}\n\n")).await,
+        Check::Accepted => {
+            for _ in 0..LOOKS {
+                match try_merge(g, repo, number, &new).await? {
+                    Merge::Done => return Ok(()),
+                    Merge::Later => tokio::time::sleep(std::time::Duration::from_secs(1)).await,
+                    Merge::Conflict => return escalate(g, repo, number, &format!("it still conflicts with its base `{base}` after its Resolution.")).await,
+                    Merge::Refused(why) => return escalate(g, repo, number, &why).await,
+                }
+            }
+            escalate(g, repo, number, "Gitea would not merge it after its Resolution in time.").await
+        }
+    }
+}
+
+/// What the Merger last said on the pull request since Run `id` began (its reason, when it could not resolve), quoted and led by a sentence, or that it said nothing.
+/// Ferromancer's own comments under its account link to `/runs/` and are not its words (`agent_words`).
+async fn merger_said(g: &Gitea, db: &PgPool, repo: &str, number: i64, merger: &str, id: i64) -> Result<String> {
+    let started: i64 = sqlx::query_scalar("select floor(extract(epoch from started_at))::bigint from runs where id = $1").bind(id).fetch_one(db).await?;
+    let timeline = pages(g, &format!("/repos/{repo}/issues/{number}/timeline?")).await?;
+    for c in timeline.iter().rev().filter(|c| c["type"] == "comment" && c["user"]["login"] == merger && !c["body"].as_str().unwrap_or_default().contains("/runs/")) {
+        if epoch(db, c["created_at"].as_str().unwrap_or_default()).await? >= started {
+            let quoted: Vec<String> = c["body"].as_str().unwrap_or_default().lines().map(|l| format!("> {l}")).collect();
+            return Ok(format!(" The Merger said:\n\n{}\n\n", quoted.join("\n")));
+        }
+    }
+    Ok(" The Merger said nothing.".into())
+}
 
 /// Paused ones too: the pause lifts by itself once `paused_until` has passed.
 async fn unavailable(db: &PgPool) -> Result<HashSet<String>> {
@@ -161,7 +262,7 @@ pub async fn mark_progress(cfg: &Config, db: &PgPool, repo: &str, number: i64, a
     let (issues, pulls) = repo_snapshot(&gitea(cfg)?, cfg, db, repo, !pull).await?;
     let (runs, unavailable) = (past_runs(db).await?, unavailable(db).await?);
     // Whether it is Runnable at all is the question here, not whether its requests have settled yet.
-    let startable = runnable::runnable(&issues, &pulls, |a| cfg.has_agent(a), |a| cfg.has_reviewer(a), &runs, &HashMap::new(), &HashSet::new(), &unavailable, i64::MAX, &HashMap::new(), |_| None);
+    let startable = runnable::runnable(&issues, &pulls, |a| cfg.has_agent(a), |a| cfg.has_reviewer(a), &runs, &HashMap::new(), &HashSet::new(), &unavailable, None, &HashSet::new(), i64::MAX, &HashMap::new(), |_| None);
     if let Some(r) = startable.items.iter().find(|r| r.number == number && r.agent == agent) {
         sqlx::query("insert into progress_marks (agent, repo, issue, seen, edited) values ($1, $2, $3, $4, $5) on conflict (agent, repo, issue) do update set seen = $4, edited = $5")
             .bind(agent).bind(repo).bind(number).bind(r.seen).bind(&r.edited).execute(db).await?;
@@ -437,14 +538,19 @@ async fn begin(g: &Gitea, db: &PgPool, supervisor: &Arc<Supervisor>, ws: Workspa
     let what = if head.is_some() { "pull request" } else { "issue" };
     let at = head.as_ref().map(|h| format!(" and checked out at its head ({h}, detached)")).unwrap_or_default();
     let then = match r.trigger {
-        "rework" => {
+        "rework" | "resolve" => {
             // The Workspace is a detached head, so the Agent needs the branch to push to. It is Gitea's string: it goes only into this prompt (RPC stdin), never a command line.
             // ponytail: a pull request whose branch fails this is never started, and logged every sweep.
             let branch = r.branch;
             if branch.is_empty() || branch.starts_with('-') || !branch.chars().all(|c| c.is_ascii_alphanumeric() || "._/-".contains(c)) {
                 return Err(format!("the branch name {branch:?} of {repo}#{number} is not one to push to").into());
             }
-            format!(" A reviewer requested changes: address them, then push your commits to the pull request's branch with `git push origin HEAD:'{branch}'` and request the reviewer's review again.")
+            if r.trigger == "rework" {
+                format!(" A reviewer requested changes: address them, then push your commits to the pull request's branch with `git push origin HEAD:'{branch}'` and request the reviewer's review again.")
+            } else {
+                // The base is Gitea's string too, but the skill takes it from `gt`, so it is named here for the reader only.
+                format!(" You are the Merger and this pull request is at the front of its Merge Queue, approved at {}, but it conflicts with its base `{}`: resolve it with the `resolve` skill. Push your one merge commit to the pull request's branch with `git push origin HEAD:'{branch}'`.", r.head, r.base)
+            }
         }
         _ => String::new(),
     };

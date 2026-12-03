@@ -31,7 +31,7 @@ const NAME = /^\S+$/;
 export const ITEM = /^(.+)#(\d+)$/; // repo#N
 export const STATES = ["starting", "running", "succeeded", "failed", "timed_out", "cancelled", "interrupted"];
 export const live = (r) => r.state === "starting" || r.state === "running";
-const TRIGGERS = ["issue", "review", "rework"];
+const TRIGGERS = ["issue", "review", "rework", "resolve"];
 
 // Where a value comes from: `words(ferro)` what the completer offers, `hint(value, ferro)` the Agents the value names. Only what the latest 60 Runs and the Agents list hold is known.
 // ponytail: so a Run older than the latest 60 is not completed and names no Agent; the lights only know those Runs either.

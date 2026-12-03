@@ -258,7 +258,7 @@ ${failures ./nix/dev-vm-example.nix}";
             # Each example Agent's bundle, instantiated: a .drv path forces every skill source and extension attribute (a malformed one fails
             # the evaluation) and fetches and builds nothing. The Config Mirror alone would force only the skill names.
             agentBundles = map (c: lib.mapAttrs (_: b: b.drvPath)
-              (import ./nix/bundle.nix { inherit pkgs lib; inherit (c) agents providers; operator = c.operator.username; inherit (c) org; webSearch = c.webSearch.apiKeyFile != null; })) agentCfgs;
+              (import ./nix/bundle.nix { inherit pkgs lib; inherit (c) agents providers merger; operator = c.operator.username; inherit (c) org; webSearch = c.webSearch.apiKeyFile != null; })) agentCfgs;
             agentsGuide = builtins.readFile ./docs/agents.md;
             agentsUnquoted = lib.filter (f: !lib.hasInfix (builtins.readFile (agentsDir + "/${f}")) agentsGuide) agentFiles;
             installDir = ./nix/examples/install;
@@ -339,7 +339,7 @@ ${failures ./nix/dev-vm-example.nix}";
             lean = lib.listToAttrs (map (role: lib.nameValuePair "lean-${role}" (agent // { inherit role; tools.exclude = [ "read" "bash" "edit" "write" ]; defaultExtensions.exclude = [ "mcp" "todo" "web-search" "web-fetch" ]; })) [ "owner" "planner" "implementer" "reviewer" ]);
             bundles = { devAgent ? dev, local ? custom }:
               let c = (hostWith { services.ferromancer = { agents = { inherit rev boss plan; dev = devAgent; } // lean; providers.local = local; }; }).config.services.ferromancer;
-              in import ./nix/bundle.nix { inherit pkgs lib; inherit (c) agents providers; operator = c.operator.username; inherit (c) org; webSearch = true; };
+              in import ./nix/bundle.nix { inherit pkgs lib; inherit (c) agents providers merger; operator = c.operator.username; inherit (c) org; webSearch = true; };
             b = bundles { };
             moved = other: lib.attrNames (lib.filterAttrs (n: v: v.outPath != b.${n}.outPath) other);
           in
@@ -419,7 +419,7 @@ ${failures ./nix/dev-vm-example.nix}";
           let
             bundle = webSearch: n: a:
               let c = (hostWith { services.ferromancer.agents.${n} = agent // a; }).config.services.ferromancer;
-              in (import ./nix/bundle.nix { inherit pkgs lib webSearch; inherit (c) agents providers; operator = c.operator.username; inherit (c) org; }).${n};
+              in (import ./nix/bundle.nix { inherit pkgs lib webSearch; inherit (c) agents providers merger; operator = c.operator.username; inherit (c) org; }).${n};
             def = bundle true "def" { subagent.enable = true; };
             lean = bundle true "lean" { defaultExtensions.exclude = [ "mcp" "todo" "web-fetch" ]; };
             keyless = bundle false "keyless" { };

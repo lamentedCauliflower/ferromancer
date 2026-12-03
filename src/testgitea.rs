@@ -234,6 +234,15 @@ impl Ferro {
 
     /// A Ferro whose Config Mirror has `mirror` (path to text), as `nix/guest.nix` gives it.
     pub async fn start_mirror(agents: Value, script: Value, mirror: Value) -> Ferro {
+        Ferro::start_with(agents, script, mirror, None).await
+    }
+
+    /// A Ferro whose Merger is `dev` (`services.ferromancer.merger`): a conflicted front is its Resolution, not an Escalation.
+    pub async fn start_merged(agents: Value, script: Value) -> Ferro {
+        Ferro::start_with(agents, script, json!({}), Some("dev")).await
+    }
+
+    async fn start_with(agents: Value, script: Value, mirror: Value, merger: Option<&str>) -> Ferro {
         let (db, pg) = crate::testdb::migrated().await;
         // Gitea's own database on the same throwaway server: one for the backend, one for Gitea, as the guest has them.
         sqlx::query("create database gitea").execute(&db).await.expect("create the gitea database");
@@ -246,6 +255,7 @@ impl Ferro {
             "operator": "op",
             "org": gitea.org,
             "agents": agents,
+            "merger": merger,
             "maxConcurrentRuns": 2,
             "chatIdleSeconds": 30,
             "runRetentionDays": 30,
@@ -1074,7 +1084,7 @@ mod tests {
         passes_until_merged(&mut ferro, 0, "mp", number).await;
     }
 
-    /// A conflicted front is Escalated (assigned to the Operator, with a comment that says why), so it leaves the queue and the next pull request merges, and
+    /// With no Merger, a conflicted front is Escalated (assigned to the Operator, with a comment that says why), so it leaves the queue and the next pull request merges, and
     /// not before. The three are approved in order: #1 merges and changes `pr.txt`, #2 changes it too and so conflicts, #3 has a file of its own.
     #[tokio::test]
     async fn a_conflicted_front_is_escalated_and_the_next_pull_request_then_merges() {
@@ -1103,6 +1113,126 @@ mod tests {
         let escalated_at = comments.as_array().unwrap().iter().find(|c| c["body"].as_str().is_some_and(|b| b.starts_with("Escalation:"))).unwrap()["created_at"].as_str().unwrap().to_string();
         let third_merged_at = ferro.api(Method::GET, "/repos/ferro/mc/pulls/3", None).await["merged_at"].as_str().unwrap().to_string();
         assert!(escalated_at <= third_merged_at, "the next merged only after the front was Escalated: {escalated_at} vs {third_merged_at}");
+    }
+
+    /// Three pull requests of `repo`, approved in order: #1 changes `pr.txt` (and with `extra` adds `extra.txt`, which a Resolution then has no business editing), #2 on
+    /// branch `other` changes `pr.txt` too and so conflicts once #1 has merged, #3 has a file of its own.
+    async fn conflicting_queue(ferro: &Ferro, repo: &str, extra: bool) {
+        opened(ferro, repo, "dev", "feat", "main", "changes pr.txt", "", &[]).await;
+        if extra {
+            ferro.api(Method::POST, &format!("/repos/ferro/{repo}/contents/extra.txt"), Some(json!({ "content": "eA==", "message": "extra", "branch": "feat" }))).await;
+        }
+        ferro.api(Method::POST, &format!("/repos/ferro/{repo}/branches"), Some(json!({ "new_branch_name": "other", "old_branch_name": "main" }))).await;
+        // `ZnJvbS10aGUtb3RoZXIK` is `from-the-other`, and the first pull request's own `pr.txt` says `from-the-pr`.
+        ferro.api(Method::POST, &format!("/repos/ferro/{repo}/contents/pr.txt"), Some(json!({ "content": "ZnJvbS10aGUtb3RoZXIK", "message": "other", "branch": "other" }))).await;
+        let conflicting = as_agent(ferro, "dev", Method::POST, &format!("/repos/ferro/{repo}/pulls"), Some(json!({ "head": "other", "base": "main", "title": "conflicts", "assignees": ["dev"] }))).await["number"].as_i64().unwrap();
+        let third = pull_request(ferro, repo, "third", "main", "a file of its own", "").await;
+        assert_eq!((conflicting, third), (2, 3));
+        for n in 1..=3 {
+            approve(ferro, repo, n).await;
+        }
+    }
+
+    /// The pull request's assignees and its Escalation comment, if it has one.
+    async fn escalation(ferro: &Ferro, repo: &str, number: i64) -> (Vec<String>, Option<String>) {
+        let pull = ferro.api(Method::GET, &format!("/repos/ferro/{repo}/pulls/{number}"), None).await;
+        let assignees = pull["assignees"].as_array().unwrap().iter().filter_map(|a| a["login"].as_str().map(String::from)).collect();
+        let comments = ferro.api(Method::GET, &format!("/repos/ferro/{repo}/issues/{number}/comments"), None).await;
+        let said = comments.as_array().unwrap().iter().filter_map(|c| c["body"].as_str()).find(|b| b.starts_with("Escalation:")).map(String::from);
+        (assignees, said)
+    }
+
+    /// Merge-queue 04: the Merger's Resolution of a conflicted front, by the `resolve` skill's own commands (the fake Pi runs its blocks as they stand). #1 merges and #2
+    /// conflicts with it, so #2's Resolution starts as a Task Run of `dev` with the trigger `resolve`: it is told the pull request, the base, the approved head, the
+    /// plain push and the deadline. A Run cancelled while it is live starts again. While it is live, #3, which merges cleanly, waits however many sweeps go by (its push moves
+    /// the head off the approval, and the pull request stays at the front). When it ends, Ferromancer merges #2 at once (its commit passed the check), and #3 after it.
+    #[tokio::test]
+    async fn a_conflicted_front_is_resolved_by_the_merger_and_merged_while_the_queue_waits() {
+        let started = std::time::Instant::now();
+        let mut ferro = Ferro::start_merged(reviewing_agents(), task_script()).await;
+        unhealthy_ghoul(&mut ferro).await;
+        repo(&ferro, "rz").await;
+        conflicting_queue(&ferro, "rz", false).await;
+        std::fs::write(ferro.dir.join("hold"), "").unwrap();
+        let live = "select count(*) from runs where repo = 'ferro/rz' and issue = 2 and trigger = 'resolve' and state = 'running'";
+        passes_until(&mut ferro, 0, live, 1, 60).await;
+        merged(&ferro, "rz", 1).await;
+        let approved = ferro.api(Method::GET, "/repos/ferro/rz/pulls/2", None).await["head"]["sha"].as_str().unwrap().to_string();
+        let id = run_id_of(&ferro, "rz", "resolve", 0).await;
+        // The session file is written as the Pi's stream arrives, so the prompt is there a moment after the Run is `running`.
+        let prompt = until!(20, 50, async {
+            let text = std::fs::read_to_string(ferro.dir.join(format!("runs/{id}.jsonl"))).unwrap_or_default();
+            if text.contains("Finish by ") { Ok(text) } else { Err(format!("no prompt in the session file yet: {text}")) }
+        });
+        for want in ["the resolve trigger on pull request ferro/rz#2: conflicts", "Merger", "conflicts with its base `main`", &approved, "`git push origin HEAD:'other'`", "Finish by "] {
+            assert!(prompt.contains(want), "the prompt names {want:?}: {prompt}");
+        }
+        assert_eq!(ferro.count("select count(*) from claims where repo = 'ferro/rz' and issue = 2").await, 1, "it holds a Claim");
+        assert_eq!(ferro.count("select count(*) from runs where repo = 'ferro/rz' and issue = 2 and agent = 'dev' and trigger = 'resolve'").await, 1);
+        // A cancelled Resolution starts again, as any Run does.
+        assert!(ferro.supervisor.cancel(id));
+        ferro.wait("select count(*) from runs where repo = 'ferro/rz' and issue = 2 and trigger = 'resolve' and state = 'cancelled'", 1, 30).await;
+        passes_until(&mut ferro, 0, "select count(*) from runs where repo = 'ferro/rz' and issue = 2 and trigger = 'resolve'", 2, 60).await;
+        passes_until(&mut ferro, 0, live, 1, 60).await;
+        for _ in 0..4 {
+            ferro.pass().await;
+        }
+        let third = ferro.api(Method::GET, "/repos/ferro/rz/pulls/3", None).await;
+        assert_eq!(third["merged"], false, "nothing else in the repository merges while a Resolution is live: {third}");
+        assert_eq!(ferro.count("select count(*) from runs where repo = 'ferro/rz' and issue = 2 and trigger = 'resolve'").await, 2, "one live Resolution at a time");
+        std::fs::remove_file(ferro.dir.join("hold")).unwrap();
+        passes_until_merged(&mut ferro, 0, "rz", 2).await;
+        assert_contains(&lines(&ferro, "rz", 2, "dev", "resolve", 1).await, &["merging", "resolved-it"]);
+        let pull = ferro.api(Method::GET, "/repos/ferro/rz/pulls/2", None).await;
+        assert_eq!(pull["head"]["sha"].as_str().map(|h| h != approved), Some(true), "the merged head is the Merger's commit");
+        let parents = ferro.api(Method::GET, &format!("/repos/ferro/rz/git/commits/{}", pull["head"]["sha"].as_str().unwrap()), None).await["parents"].as_array().map(Vec::len);
+        assert_eq!(parents, Some(2), "one merge commit (its branch is gone with the merge)");
+        assert_eq!(escalation(&ferro, "rz", 2).await, (vec!["dev".to_string()], None), "no Escalation");
+        let comments = said_by(&ferro, "rz", 2, "dev").await;
+        assert!(comments.iter().any(|c| c.contains("<each conflicted file")), "the skill's own comment: {comments:?}");
+        passes_until_merged(&mut ferro, 0, "rz", 3).await;
+        let (second_at, third_at) = (pull["merged_at"].as_str().unwrap().to_string(), ferro.api(Method::GET, "/repos/ferro/rz/pulls/3", None).await["merged_at"].as_str().unwrap().to_string());
+        assert!(second_at <= third_at, "the third merged after the second: {second_at} vs {third_at}");
+        assert_eq!(ferro.count("select count(*) from claims").await, 0);
+        eprintln!("a Resolution took {:?}", started.elapsed());
+    }
+
+    /// Merge-queue 04: a Resolution that also edits a file the base changed and that merged cleanly is not merged, and the pull request is Escalated with the check's
+    /// reason, quoted: the Merger's commit stays on the branch (nothing force-pushes), and the next pull request merges.
+    #[tokio::test]
+    async fn a_resolution_that_edits_a_cleanly_merged_file_is_escalated_with_the_checks_reason() {
+        let mut ferro = Ferro::start_merged(reviewing_agents(), task_script()).await;
+        unhealthy_ghoul(&mut ferro).await;
+        repo(&ferro, "rx").await;
+        conflicting_queue(&ferro, "rx", true).await;
+        passes_until_merged(&mut ferro, 0, "rx", 3).await;
+        let (assignees, said) = escalation(&ferro, "rx", 2).await;
+        assert_eq!(assignees, ["op"], "Escalated to the Operator alone");
+        let said = said.expect("an Escalation comment");
+        assert!(said.contains("not one Ferromancer merges without review") && said.contains("`extra.txt` did not conflict, but the new head changes its content from git's own merge."), "{said}");
+        assert!(!said.contains("`pr.txt`"), "the conflicted file is the Merger's to resolve: {said}");
+        let pull = ferro.api(Method::GET, "/repos/ferro/rx/pulls/2", None).await;
+        assert_eq!(pull["merged"], false, "{pull}");
+        let parents = ferro.api(Method::GET, "/repos/ferro/rx/git/commits/other", None).await["parents"].as_array().map(Vec::len);
+        assert_eq!(parents, Some(2), "the Merger's commit is on the branch");
+        assert_eq!(ferro.count("select count(*) from runs where repo = 'ferro/rx' and issue = 2 and trigger = 'resolve' and state = 'succeeded'").await, 1);
+        assert_eq!(ferro.count("select count(*) from claims").await, 0);
+    }
+
+    /// Merge-queue 04: a Resolution that ends `failed` is Escalated with a comment that names the failure, and the next pull request merges.
+    #[tokio::test]
+    async fn a_failed_resolution_is_escalated_and_the_next_pull_request_merges() {
+        let mut ferro = Ferro::start_merged(reviewing_agents(), json!([[{ "error": "400 prompt is too long" }]])).await;
+        unhealthy_ghoul(&mut ferro).await;
+        repo(&ferro, "rf").await;
+        conflicting_queue(&ferro, "rf", false).await;
+        passes_until_merged(&mut ferro, 0, "rf", 3).await;
+        let (assignees, said) = escalation(&ferro, "rf", 2).await;
+        assert_eq!(assignees, ["op"]);
+        let said = said.expect("an Escalation comment");
+        assert!(said.contains("its Resolution ended failed (provider error: 400 prompt is too long)."), "{said}");
+        assert_eq!(ferro.api(Method::GET, "/repos/ferro/rf/pulls/2", None).await["merged"], false);
+        assert_eq!(ferro.count("select count(*) from runs where repo = 'ferro/rf' and issue = 2 and trigger = 'resolve' and state = 'failed'").await, 1, "one Resolution, not one a sweep");
     }
 
     /// A repo protected while reviewers could merge (their team on `main`'s merge whitelist) converges on the next pass: the Operator alone merges.
@@ -1543,7 +1673,7 @@ mod tests {
 
     /// One Run's script: the hold, then the shared Task Run steps (`nix/boot-test/task-run.sh`, the VM checks' too).
     fn task_script() -> Value {
-        let steps = format!("sh {} {} {}", repo_file("nix/boot-test/task-run.sh"), repo_file("nix/skills/review/SKILL.md"), repo_file("nix/skills/implement/SKILL.md"));
+        let steps = format!("sh {} {} {} {}", repo_file("nix/boot-test/task-run.sh"), repo_file("nix/skills/review/SKILL.md"), repo_file("nix/skills/implement/SKILL.md"), repo_file("nix/skills/resolve/SKILL.md"));
         json!([[{ "bash": HOLD }, { "bash": steps }]])
     }
 
@@ -1774,6 +1904,11 @@ mod tests {
     /// The id of the one Run of `repo`, once it is over.
     async fn run_id(ferro: &Ferro, repo: &str) -> i64 {
         sqlx::query_scalar(&format!("select id from runs where repo = 'ferro/{repo}'")).fetch_one(&ferro.db).await.unwrap()
+    }
+
+    /// The `nth` Run of `repo` with `trigger`, oldest first.
+    async fn run_id_of(ferro: &Ferro, repo: &str, trigger: &str, nth: i64) -> i64 {
+        sqlx::query_scalar(&format!("select id from runs where repo = 'ferro/{repo}' and trigger = '{trigger}' order by started_at limit 1 offset {nth}")).fetch_one(&ferro.db).await.unwrap()
     }
 
     /// Run `id`'s session file, as the VM checks `cat /state/ferromancer/runs/<id>.jsonl`: its prompt, and what its Pi did.

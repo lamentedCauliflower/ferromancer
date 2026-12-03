@@ -37,7 +37,7 @@ let
   git = { url = "https://example.com/ext-git"; rev = gitRev; hash = "sha256-7MDV14qenayso7TYJki7XcpkgucPWHHABRu+b07cbl8="; };
   b =
     let c = (hostWith { services.ferromancer.agents.dev = agent // { inherit skills; extensions = [ { inherit npm; } { inherit git; } ]; }; }).config.services.ferromancer;
-    in (import ./bundle.nix { pkgs = testPkgs; inherit lib; webSearch = true; inherit (c) agents providers; operator = c.operator.username; inherit (c) org; }).dev;
+    in (import ./bundle.nix { pkgs = testPkgs; inherit lib; webSearch = true; inherit (c) agents providers merger; operator = c.operator.username; inherit (c) org; }).dev;
   # A pinned hash is the fetch's fixed output hash, so a wrong one fails the build with `hash mismatch in fixed-output
   # derivation` (a build failure cannot be asserted from inside a build: to see it, change a digit of a hash above and build this check).
   fetchedHashes = map (e: e.fetched.outputHash) b.extensions;

@@ -85,14 +85,22 @@ changes nothing, since no Agent may merge, and Gitea's refusal is the edge of th
   A pull request joins its repository's Merge Queue once every reviewer requested has approved it at its current head, with no review request open
   and none asking for changes. Each sweep Ferromancer merges the front of each queue, one pull request at a time per repository, in the order they
   were approved, as the Operator but without the admin override, so Gitea still requires a reviewer's approval. A push after the approval takes the
-  pull request out of the queue until it is approved again. A front that conflicts with its base, or that Gitea refuses for any other reason, is
-  Escalated, and the next one moves up. The Operator can merge without an approval (Gitea's admin override, "Merge without waiting for approval").
+  pull request out of the queue until it is approved again. A front that conflicts with its base is resolved by the Merger (below); one that Gitea
+  refuses for any other reason is Escalated, and the next one moves up. The Operator can merge without an approval (Gitea's admin override, "Merge without waiting for approval").
 - A Ferro with no reviewer merges only what the Operator merges, and one with no owner can create no repository. Declare an Agent of each Role the work needs.
 - `merger` names the Agent that resolves conflicts at the front of every Merge Queue: its Resolution merges the base into the pull request, and that
   commit merges without review ([ADR 0005](adr/0005-conflicts-resolved-unreviewed-in-the-merge-queue.md)). Only a reviewer's approval puts a pull
   request in a queue, so the option is required once a reviewer is declared, and a Ferro with no reviewer, or no Agents, may leave it unset. Being
   the Merger is not a Role and grants nothing in Gitea. A Resolution pushes to the pull request's branch with the rights of the Merger's Role, so any
   Role that pushes may hold it, an owner or an implementer; the build fails for a planner or a reviewer, or for a name that is not an Agent.
+- A **Resolution** is a Task Run of the Merger with the trigger `resolve`, started when the front of a Merge Queue conflicts with its base. Like any Task Run it
+  takes a Claim, waits for the Merger's cap, pause and health (the repository's queue waits with it), and costs against the Merger's daily cap. Its Workspace is the
+  pull request's approved head, and its `resolve` skill (a default skill of the Merger, beside its Role's) merges the base into it, resolves each conflict so that both
+  sides' intent survives, runs the full suite, makes one merge commit and pushes it plain, then comments what it resolved. While it runs, Ferromancer merges
+  nothing else in that repository. When it ends `succeeded`, Ferromancer acts at once: it merges the pull request if the commit passes its check, and otherwise
+  Escalates it (the Merger pushed nothing, the check rejected the commit, or the base moved since). A failed or timed-out Resolution is Escalated; an interrupted
+  or cancelled one starts again. The Merger is trusted with exactly one thing: a merge commit of the base into the approved head that changes nothing beyond the
+  conflicted files merges without review. Ferromancer checks that and does not trust the prompt: a commit that adds anything else, or any second commit, is not merged.
 - `reportsTo` names another Agent for display, in the Config Mirror and the web interface. It grants nothing: it changes no Role and
   no Agent's work. It must name a declared Agent and form no cycle, or the build fails.
 - `title` is an optional job name such as "Lead planner", shown under the Agent's name in the web interface (the Role when there is none). It is display-only
@@ -116,6 +124,7 @@ it. Each Role adds default skills, so an Agent of that Role needs no declaration
 | planner | `to-tickets` |
 | implementer | `implement`, `tdd` |
 | reviewer | `review` |
+| the Merger (`merger`), whatever its Role | `resolve`, beside the Role's |
 
 `review` is how every reviewer works: it reads the pull request and its ticket, checks the ticket's acceptance criteria, and submits a formal review; Ferromancer merges. What it looks for comes from **lens** skills. `code-review` is the lens for code (documented standards, the smell baseline and the repository's checks), and a reviewer has it only when declared, as above. A reviewer of docs, design or security declares a lens skill of its own, or none and names its focus in `description`.
 
