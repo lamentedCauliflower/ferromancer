@@ -137,7 +137,7 @@ Every Agent has the `ferro` skill, which explains how the Ferro works (the `gt` 
 | reviewer | `review` |
 | the Merger (`merger`), whatever its Role | `resolve`, beside the Role's |
 
-`review` is how every reviewer works: it reads the pull request and its ticket, checks the ticket's acceptance criteria, and submits a formal review; Ferromancer merges. What it looks for comes from **lens** skills. `code-review` is the lens for code (documented standards, the smell baseline and the repository's checks), and a reviewer has it only when declared, as above. A reviewer of docs, design or security declares a lens skill of its own, or none and names its focus in `description`.
+`review` is how every reviewer works: it reads the pull request and its ticket, checks the ticket's acceptance criteria, and submits a formal review; Ferromancer merges. What it looks for comes from **lens** skills. `code-review` is the lens for code (documented standards, the `coding-standards` page of each language the diff touches, the smell baseline and the repository's checks; a broken page rule blocks like a documented standard), and a reviewer has it only when declared, as above. A reviewer of docs, design or security declares a lens skill of its own, or none and names its focus in `description`.
 
 `skills` adds more. Each entry has exactly one source:
 
