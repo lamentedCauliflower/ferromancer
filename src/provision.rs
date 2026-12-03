@@ -143,8 +143,12 @@ impl Gitea {
     /// Basic auth with the token as the password: Gitea's tokens API (Agents' tokens) refuses the `token` header. Not the Operator's
     /// password, so two-factor auth cannot get in the way. A missing file sends an empty token, which Gitea answers with a 401.
     pub fn as_operator(&self, method: Method, path: &str) -> RequestBuilder {
-        let token = std::fs::read_to_string(&self.token_file).unwrap_or_default();
-        self.http.request(method, format!("{}{path}", self.base)).basic_auth(&self.operator, Some(token.trim_end()))
+        self.http.request(method, format!("{}{path}", self.base)).basic_auth(&self.operator, Some(self.token()))
+    }
+
+    /// The Operator's token as it is now (empty when the file is missing).
+    pub fn token(&self) -> String {
+        std::fs::read_to_string(&self.token_file).unwrap_or_default().trim_end().to_string()
     }
 }
 
@@ -162,9 +166,9 @@ pub fn gitea(cfg: &Config) -> Result<Gitea> {
 }
 
 /// The branch protection rules of an org repo. The Config Mirror has one on every branch that only the Operator may push to. Any other repo has the
-/// standard one on `main` and one on every other branch (`**`) that keeps the reviewers off every pull request branch (ticket 92): a reviewer needs
-/// `repo.code: write` to merge, because Gitea's merge is the doer's push to the base branch, so no unit permission can stop its pushes, but a push
-/// whitelist can. It names the Operator and the Roles that write code, and no one may force-push (a Rework merges the base and never rebases, ticket 137; the `false` is sent so that
+/// standard one on `main` and one on every other branch (`**`) that keeps the reviewers off every pull request branch (ticket 92): a reviewer holds
+/// `repo.code: write`, which it needed to merge (Gitea's merge is the doer's push to the base branch) before the Merge Queue (ADR 0005), so no unit
+/// permission stops its pushes, but a push whitelist does. It names the Operator and the Roles that write code, and no one may force-push (a Rework merges the base and never rebases, ticket 137; the `false` is sent so that
 /// a repo protected before it converges, as `differs` reads only what is sent). A merge into a branch other than `main` is
 /// unchanged (the rule has no merge whitelist or required approvals), and no branch can be deleted, except the head branch of a merged pull request by
 /// the merge itself (`protect_repo` makes that the repo's default; the Gitea package is patched to let that cleanup past the rule).
@@ -181,13 +185,14 @@ fn rules(cfg: &Config, repo: &str) -> Vec<Value> {
         "push_whitelist_usernames": [cfg.operator], "push_whitelist_teams": writers, "enable_force_push": false, "enable_merge_whitelist": false })]
 }
 
-/// The Operator is on the merge whitelist and the admin override is allowed, so the Operator merges without anyone's approval; no Agent is an admin
-/// (ticket 68), so an Agent's merge still takes a reviewer's approval.
+/// The Operator alone is on the merge whitelist: no Agent merges, Ferromancer merges each Merge Queue's front as the Operator (ADR 0005), without
+/// `force_merge`, so Gitea still asks for a reviewer's approval. The admin override is allowed, so the Operator merges by hand without anyone's
+/// approval; no Agent is an admin (ticket 68). The empty team list is sent, so a repo protected while reviewers merged converges.
 fn main_rule(operator: &str) -> Value {
     let reviewers = team_name("reviewer");
     json!({ "branch_name": "main", "rule_name": "main", "priority": 1, "enable_push": false, "enable_push_whitelist": false,
         "push_whitelist_usernames": [], "push_whitelist_teams": [],
-        "enable_merge_whitelist": true, "merge_whitelist_usernames": [operator], "merge_whitelist_teams": [reviewers],
+        "enable_merge_whitelist": true, "merge_whitelist_usernames": [operator], "merge_whitelist_teams": [],
         "required_approvals": 1, "block_on_official_review_requests": true, "enable_approvals_whitelist": true, "approvals_whitelist_username": [], "approvals_whitelist_teams": [reviewers],
         "block_admin_merge_override": false, "protected_file_patterns": "", "unprotected_file_patterns": "" })
 }
@@ -195,8 +200,7 @@ fn main_rule(operator: &str) -> Value {
 /// Makes every org repo standard (ADR 0002). Agents act only through their Role team, so any direct collaborator
 /// access is stripped (Gitea makes a repo's creator an admin, who could edit or delete its protection). Every `main`
 /// rule is then reset (or recreated) to: no direct push, one approval from the reviewer team and no reviewer still
-/// requested (so reviewers in series all review), only the reviewer team
-/// merges, no admin override, no file patterns that bypass it. The Config Mirror gets its own rule, and the other repos a second one on every other branch (`rules`). A repo that fails is logged and skipped; only the org listing failing fails the sweep.
+/// requested (so reviewers in series all review), only the Operator merges (Ferromancer's Merge Queue merges as the Operator), no file patterns that bypass it. The Config Mirror gets its own rule, and the other repos a second one on every other branch (`rules`). A repo that fails is logged and skipped; only the org listing failing fails the sweep.
 /// Every repo and org webhook is deleted too (ticket 97, `strip_hooks`).
 /// ponytail: lists every repo each sweep; fine for a LAN-sized Ferro. A repo-created webhook (ticket 31) protects a new repo at once; this pass stays the truth.
 pub async fn protect(cfg: &Config) -> Result<()> {

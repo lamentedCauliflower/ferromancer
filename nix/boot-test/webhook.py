@@ -83,7 +83,7 @@ print(f"review Run started {reviewed:.1f}s after the request")
 assert 4 < reviewed < 120 and woken() > wakes, (reviewed, wakes, woken())  # after the quiet, long before the periodic sweep
 ferro.wait_until_succeeds(f"test $({psql} \"{review_runs} and state = 'succeeded'\") = 1")
 ferro.wait_until_succeeds(f"test $({psql} 'select count(*) from claims') = 0")
-assert json.loads(ferro.succeed(f"curl -sf -u op:hunter2hunter2 {gitea}/repos/ferro/r5/pulls/2"))["merged"] is True
+ferro.wait_until_succeeds(f"curl -sf -u op:hunter2hunter2 {gitea}/repos/ferro/r5/pulls/2 | grep -q '\"merged\":true'")  # the reviewer's own merge was refused: the Merge Queue merged it
 
 # No Agent-made webhooks (ticket 97). An owner Agent is its new repo's admin until the protection runs, and adds hooks to loopback services at once: the backend, nginx,
 # Postgres' port, ::1. Gitea records no creator, so the protection deletes every repo hook and every org hook, and none stays to fire on later events.

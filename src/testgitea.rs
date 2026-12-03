@@ -868,12 +868,12 @@ mod tests {
     }
 
     /// The `review` check's first scenario (ticket 124): the review trigger. Two passes go by with no reviewer requested and start nothing; then the
-    /// reviewer's Run starts on the pull request, in a Workspace checked out at its head, comments on the pull request, approves and merges, which closes
-    /// the issue and takes the head branch with it. The branch is named to hurt: a leading `-` (an option to `git fetch`, one that runs a command and would
+    /// reviewer's Run starts on the pull request, in a Workspace checked out at its head, comments on the pull request and approves; its own merge is refused
+    /// (the reviewer team is off the merge whitelist, ADR 0005), and the next sweep merges as the Operator, which closes the issue and takes the head branch with it. The branch is named to hurt: a leading `-` (an option to `git fetch`, one that runs a command and would
     /// leave `pwned`), and `%` and `$`, which systemd expands in a unit file's command line (that `systemd-run` leaves its arguments alone is the VM's own
     /// assertion, `nix/boot-test/runs.py`). Only the pull request's number reaches the seed, as `refs/pull/2/head`.
     #[tokio::test]
-    async fn the_review_trigger_starts_a_review_at_the_pull_requests_head_and_merges_it() {
+    async fn the_review_trigger_starts_a_review_at_the_pull_requests_head_and_the_sweep_merges_it() {
         let started = std::time::Instant::now();
         let mut ferro = Ferro::start(reviewing_agents(), task_script()).await;
         unhealthy_ghoul(&mut ferro).await;
@@ -890,7 +890,7 @@ mod tests {
         request_review(&ferro, "r5", 2, &["rev"]).await;
         passes_until(&mut ferro, SETTLE, &format!("{reviews} and state = 'succeeded'"), 1, 60).await;
         ferro.wait("select count(*) from claims", 0, 20).await;
-        merged(&ferro, "r5", 2).await;
+        passes_until_merged(&mut ferro, SETTLE, "r5", 2).await;
         let branches = ferro.api(Method::GET, "/repos/ferro/r5/branches?limit=50", None).await;
         let names: Vec<&str> = branches.as_array().unwrap().iter().filter_map(|b| b["name"].as_str()).collect();
         assert_eq!(names, ["main"], "the merged head branch went with the merge (ticket 101)");
@@ -902,7 +902,7 @@ mod tests {
         assert!(said_session.contains("/ferro/r5/pulls/2"), "and the link: {said_session}");
         let out = step(&ferro, id);
         let tail: Vec<String> = out.lines().skip(1).map(String::from).collect();
-        assert_eq!(tail, ["branch=HEAD".to_string(), format!("head={head}"), "file=from-the-pr".into(), "pwned=no".into(), "merge=200".into()], "{out}");
+        assert_eq!(tail, ["branch=HEAD".to_string(), format!("head={head}"), "file=from-the-pr".into(), "pwned=no".into(), "approved".into(), "merge=405 User not allowed to merge PR".into()], "{out}");
         // The name never reached `git fetch`: had it, the option would have left its file in the Run's clone.
         let clone = ferro.dir.join(format!("run-{id}")).join("r5");
         let pwned: Vec<String> = std::fs::read_dir(&clone).unwrap().filter_map(|e| Some(e.ok()?.file_name().to_string_lossy().to_string())).filter(|n| n.starts_with("pwned")).collect();
@@ -916,8 +916,8 @@ mod tests {
         eprintln!("the review trigger took {:?}", started.elapsed());
     }
 
-    /// The `review` check's second scenario (ticket 124): reviewers run in series, in request order. rev2 is asked first and approves without merging (Gitea
-    /// refuses it: rev still has to review), then rev's Run starts, approves and merges; the approval that completes the requirement. Each prompt says which it is.
+    /// The `review` check's second scenario (ticket 124): reviewers run in series, in request order. rev2 is asked first and approves (the merge waits: rev is
+    /// still to review), then rev's Run starts and approves; that approval completes the requirement and the sweep merges. Neither's Run is told to merge.
     /// Its passes keep the real clock: series in request order is the quiet rule doing its work (ticket 130).
     #[tokio::test]
     async fn reviewers_run_in_series_in_request_order() {
@@ -937,22 +937,19 @@ mod tests {
         ferro.wait("select count(*) from claims", 0, 20).await;
         assert_eq!(series(&ferro, "r6", 2).await, ["rev2:review", "rev:review"]);
         assert_eq!(ferro.count("select count(*) from runs a, runs b where a.repo = 'ferro/r6' and a.agent = 'rev2' and b.repo = 'ferro/r6' and b.agent = 'rev' and b.started_at >= a.ended_at").await, 1, "rev started after rev2 was done");
-        merged(&ferro, "r6", 2).await;
-        for (who, merge, prompt) in [
-            ("rev2", "merge=405 There are official review requests", "1 more reviewer(s) follow you: approve if it is good, but do not merge, the last reviewer merges."),
-            ("rev", "merge=200", "Your approval completes the review: once you approve, merge the pull request."),
-        ] {
+        passes_until_merged(&mut ferro, 0, "r6", 2).await;
+        for who in ["rev2", "rev"] {
             let id: i64 = sqlx::query_scalar(&format!("select id from runs where repo = 'ferro/r6' and agent = '{who}'")).fetch_one(&ferro.db).await.unwrap();
-            assert!(session_file(&ferro, id).contains(prompt), "{who} is told which it is");
-            let out = step(&ferro, id);
-            assert_eq!(out.lines().last(), Some(merge), "{who}: {out}");
+            let text = session_file(&ferro, id);
+            assert!(!text.contains("merge the pull request") && !text.contains("reviewer(s) follow you"), "{who} is not told to merge, or who does: {text}");
+            assert!(step(&ferro, id).lines().any(|l| l.starts_with("merge=4")), "{who}'s own merge is refused");
         }
         eprintln!("reviewers in series took {:?}", started.elapsed());
     }
 
     /// The `review` check's third scenario (ticket 124): the Rework trigger. The reviewer requests changes on a pull request assigned to its implementer; the
     /// reviewer is no longer pending, so only the implementer's Rework Run starts (seeded at the head, told the branch), pushes the fix to the branch and asks
-    /// the reviewer again; then the review Run approves and merges. Nothing starts twice.
+    /// the reviewer again; then the review Run approves and the sweep merges. Nothing starts twice.
     #[tokio::test]
     async fn the_authors_rework_asks_the_reviewer_again_and_the_next_review_merges() {
         let started = std::time::Instant::now();
@@ -967,7 +964,7 @@ mod tests {
         passes_until(&mut ferro, SETTLE, succeeded, 3, 180).await;
         ferro.wait("select count(*) from claims", 0, 20).await;
         assert_eq!(series(&ferro, "rw", 2).await, ["rev:review", "dev:rework", "rev:review"]);
-        merged(&ferro, "rw", 2).await;
+        passes_until_merged(&mut ferro, SETTLE, "rw", 2).await;
         for _ in 0..2 {
             ferro.pass().await;
         }
@@ -991,8 +988,8 @@ mod tests {
 
     /// The `review` check's fourth scenario (ticket 124): two reviewers in series through a Rework, by the review and implement skills' own commands
     /// (ticket 50). The ticket names rev2 then rev. rev2 asks for changes, so the implementer's Rework asks again with rev2 first and rev, still pending,
-    /// withdrawn and asked after it. rev2 reviews again, tries to push a fix of its own (refused: a reviewer reads code only, ticket 92), approves and tries to
-    /// merge (Gitea refuses: rev is still to review), then rev asks for changes, the Rework asks rev alone, and rev, the last, approves and merges.
+    /// withdrawn and asked after it. rev2 reviews again, tries to push a fix of its own (refused: a reviewer reads code only, ticket 92), and approves
+    /// (nothing merges: rev is still to review), then rev asks for changes, the Rework asks rev alone, and rev, the last, approves and the sweep merges.
     /// Its passes keep the real clock too: a Rework re-requests two reviewers in the one call whose requests Gitea adds one at a time, so only the quiet rule
     /// keeps a sweep from finding rev2 alone mid-call and letting it merge early (ticket 130).
     #[tokio::test]
@@ -1009,7 +1006,7 @@ mod tests {
         passes_until(&mut ferro, 0, succeeded, 6, 300).await;
         ferro.wait("select count(*) from claims", 0, 20).await;
         assert_eq!(series(&ferro, "rw2", 2).await, ["rev2:review", "dev:rework", "rev2:review", "rev:review", "dev:rework", "rev:review"]);
-        merged(&ferro, "rw2", 2).await;
+        passes_until_merged(&mut ferro, 0, "rw2", 2).await;
         let ticket = ferro.api(Method::GET, "/repos/ferro/rw2/issues/1", None).await;
         assert_eq!(ticket["state"], "closed", "the ticket, closed by the merge");
         for _ in 0..2 {
@@ -1022,19 +1019,107 @@ mod tests {
         let want = [("rev2", "REQUEST_CHANGES"), ("rev2", "APPROVED"), ("rev", "REQUEST_CHANGES"), ("rev", "APPROVED")];
         assert_eq!(got, want.map(|(a, b)| (a.to_string(), b.to_string())), "{reviews}");
         // rev2's first review: the ticket found, the skill's request-changes, nobody else yet.
-        assert_contains(&lines(&ferro, "rw2", 2, "rev2", "review", 0).await, &["ticket #1", "not last: rev", "requested-changes"]);
+        assert_contains(&lines(&ferro, "rw2", 2, "rev2", "review", 0).await, &["ticket #1", "requested-changes"]);
         // The first Rework asked again in the ticket's order: rev2, who asked for changes, and rev, withdrawn and asked after it.
         assert_contains(&lines(&ferro, "rw2", 2, "dev", "rework", 0).await, &["again=rev2", "pending=rev", "reworked"]);
         // rev2's second review: its push to the pull request's branch is refused, it approves, and the merge it should not have tried is left to rev.
-        assert_contains(&lines(&ferro, "rw2", 2, "rev2", "review", 1).await, &["push-refused", "others still review"]);
+        assert_contains(&lines(&ferro, "rw2", 2, "rev2", "review", 1).await, &["push-refused", "approved"]);
         assert_contains(&lines(&ferro, "rw2", 2, "rev", "review", 0).await, &["requested-changes"]);
         assert_contains(&lines(&ferro, "rw2", 2, "dev", "rework", 1).await, &["again=rev", "pending=", "reworked"]);
-        assert_contains(&lines(&ferro, "rw2", 2, "rev", "review", 1).await, &["last", "merged"]);
+        assert_contains(&lines(&ferro, "rw2", 2, "rev", "review", 1).await, &["approved"]);
         for f in ["fix1.txt", "fix2.txt"] {
             assert_eq!(raw(&ferro, Method::GET, &format!("/repos/ferro/rw2/contents/{f}?ref=main"), None).await.0, reqwest::StatusCode::OK, "the authors' {f} is on main");
         }
         assert_eq!(raw(&ferro, Method::GET, "/repos/ferro/rw2/contents/tidy.txt?ref=main", None).await.0, reqwest::StatusCode::NOT_FOUND, "rev2's refused fix is not");
         eprintln!("two reviewers through a Rework took {:?}", started.elapsed());
+    }
+
+    /// Merge Queue (ADR 0005, merge-queue ticket 01): two approved pull requests of one repository merge in the order they were approved, not the order they
+    /// were opened, and one per sweep: the second is not tried until the first has merged. No Run starts (no review is requested), the sweep alone merges.
+    #[tokio::test]
+    async fn the_merge_queue_merges_a_repositorys_approvals_one_at_a_time_in_approval_order() {
+        let mut ferro = Ferro::start(reviewing_agents(), held_script()).await;
+        repo(&ferro, "mq").await;
+        ferro.pass().await;
+        let (first, second) = (pull_request(&ferro, "mq", "one", "main", "opened first", "").await, pull_request(&ferro, "mq", "two", "main", "opened second", "").await);
+        approve(&ferro, "mq", second).await;
+        // Review times are whole seconds, and a tie goes to the lower number: a second apart, so the order is the approvals' alone.
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        approve(&ferro, "mq", first).await;
+        passes_until_merged(&mut ferro, 0, "mq", second).await;
+        let pull = ferro.api(Method::GET, &format!("/repos/ferro/mq/pulls/{first}"), None).await;
+        assert_eq!(pull["merged"], false, "approved later, so it waited for the one ahead of it: {pull}");
+        passes_until_merged(&mut ferro, 0, "mq", first).await;
+    }
+
+    /// A push after the approval takes the pull request out of the queue (the approval was given on the commit before it), so it is not merged however many
+    /// sweeps go by, and no one is Escalated; it merges once it is approved again at its new head.
+    #[tokio::test]
+    async fn a_push_after_approval_keeps_a_pull_request_out_of_the_merge_queue_until_it_is_approved_again() {
+        let mut ferro = Ferro::start(reviewing_agents(), held_script()).await;
+        repo(&ferro, "mp").await;
+        ferro.pass().await;
+        let number = pull_request(&ferro, "mp", "feat", "main", "pushed after", "").await;
+        approve(&ferro, "mp", number).await;
+        // `eQ==` is `y`.
+        ferro.api(Method::POST, "/repos/ferro/mp/contents/more.txt", Some(json!({ "content": "eQ==", "message": "more", "branch": "feat" }))).await;
+        head_recorded(&ferro, "mp", number, "feat").await;
+        for _ in 0..4 {
+            ferro.pass().await;
+        }
+        let pull = ferro.api(Method::GET, &format!("/repos/ferro/mp/pulls/{number}"), None).await;
+        assert_eq!(pull["merged"], false, "the approval is of the head before the push: {pull}");
+        assert_eq!(pull["assignees"], json!([]), "waiting is not an Escalation: {pull}");
+        approve(&ferro, "mp", number).await;
+        passes_until_merged(&mut ferro, 0, "mp", number).await;
+    }
+
+    /// A conflicted front is Escalated (assigned to the Operator, with a comment that says why), so it leaves the queue and the next pull request merges, and
+    /// not before. The three are approved in order: #1 merges and changes `pr.txt`, #2 changes it too and so conflicts, #3 has a file of its own.
+    #[tokio::test]
+    async fn a_conflicted_front_is_escalated_and_the_next_pull_request_then_merges() {
+        let mut ferro = Ferro::start(reviewing_agents(), held_script()).await;
+        repo(&ferro, "mc").await;
+        ferro.pass().await;
+        opened(&ferro, "mc", "dev", "feat", "main", "changes pr.txt", "", &[]).await;
+        ferro.api(Method::POST, "/repos/ferro/mc/branches", Some(json!({ "new_branch_name": "other", "old_branch_name": "main" }))).await;
+        // `ZnJvbS10aGUtb3RoZXIK` is `from-the-other`, and the first pull request's own `pr.txt` says `from-the-pr`.
+        ferro.api(Method::POST, "/repos/ferro/mc/contents/pr.txt", Some(json!({ "content": "ZnJvbS10aGUtb3RoZXIK", "message": "other", "branch": "other" }))).await;
+        let conflicting = as_agent(&ferro, "dev", Method::POST, "/repos/ferro/mc/pulls", Some(json!({ "head": "other", "base": "main", "title": "conflicts", "assignees": ["dev"] }))).await["number"].as_i64().unwrap();
+        let third = pull_request(&ferro, "mc", "third", "main", "a file of its own", "").await;
+        assert_eq!((conflicting, third), (2, 3));
+        for n in 1..=3 {
+            approve(&ferro, "mc", n).await;
+        }
+        passes_until_merged(&mut ferro, 0, "mc", 1).await;
+        passes_until_merged(&mut ferro, 0, "mc", 3).await;
+        let pull = ferro.api(Method::GET, "/repos/ferro/mc/pulls/2", None).await;
+        assert_eq!(pull["merged"], false, "{pull}");
+        let assignees: Vec<&str> = pull["assignees"].as_array().unwrap().iter().filter_map(|a| a["login"].as_str()).collect();
+        assert_eq!(assignees, ["op"], "Escalated to the Operator alone: {pull}");
+        let comments = ferro.api(Method::GET, "/repos/ferro/mc/issues/2/comments", None).await;
+        let said = comments.as_array().unwrap().iter().filter_map(|c| c["body"].as_str()).find(|b| b.starts_with("Escalation:")).unwrap_or_else(|| panic!("no Escalation comment: {comments}"));
+        assert!(said.contains("conflicts with its base `main`"), "{said}");
+        let escalated_at = comments.as_array().unwrap().iter().find(|c| c["body"].as_str().is_some_and(|b| b.starts_with("Escalation:"))).unwrap()["created_at"].as_str().unwrap().to_string();
+        let third_merged_at = ferro.api(Method::GET, "/repos/ferro/mc/pulls/3", None).await["merged_at"].as_str().unwrap().to_string();
+        assert!(escalated_at <= third_merged_at, "the next merged only after the front was Escalated: {escalated_at} vs {third_merged_at}");
+    }
+
+    /// A repo protected while reviewers could merge (their team on `main`'s merge whitelist) converges on the next pass: the Operator alone merges.
+    #[tokio::test]
+    async fn a_repo_protected_while_reviewers_merged_converges_to_the_operator_alone() {
+        let mut ferro = Ferro::start(reviewing_agents(), held_script()).await;
+        repo(&ferro, "wl").await;
+        ferro.pass().await;
+        ferro.api(Method::PATCH, "/repos/ferro/wl/branch_protections/main", Some(json!({ "merge_whitelist_teams": ["role-reviewer"] }))).await;
+        ferro.pass().await;
+        let rule = ferro.api(Method::GET, "/repos/ferro/wl/branch_protections/main", None).await;
+        assert_eq!((&rule["merge_whitelist_usernames"], &rule["merge_whitelist_teams"]), (&json!(["op"]), &json!([])), "{rule}");
+    }
+
+    /// Reviewer `rev` approves pull request `number` of `repo`.
+    async fn approve(ferro: &Ferro, repo: &str, number: i64) {
+        as_agent(ferro, "rev", Method::POST, &format!("/repos/ferro/{repo}/pulls/{number}/reviews"), Some(json!({ "event": "APPROVED" }))).await;
     }
 
     /// Ticket 137: two pull requests change `pr.txt`, one merges into their base (`trunk`, not `main`, so the Rework cannot assume it), and the other's Rework by the
@@ -1240,7 +1325,7 @@ mod tests {
     /// The `flow` check on the harness (ticket 125): the whole delivery flow with four Agents, one per Role (boss owner, plan planner, dev implementer, rev reviewer),
     /// each Run playing `nix/boot-test/flow-pi.py`, the to-spec, to-tickets, implement and review skills' own commands. The Operator files an idea assigned to the
     /// owner; from there the Agents drive it through Gitea alone: idea #1 -> PRD #2 (plan) -> ticket #3, ticket #4 blocked by it, the PRD blocked by both (plan,
-    /// assigning dev last) -> pull #5 closes #3 (dev), rev approves and merges -> #4 unblocked -> pull #6 closes #4 (dev), rev merges -> the PRD Runnable again (plan
+    /// assigning dev last) -> pull #5 closes #3 (dev), rev approves and the sweep merges -> #4 unblocked -> pull #6 closes #4 (dev), rev approves, merged -> the PRD Runnable again (plan
     /// closes it). Seven Runs, and nothing twice.
     #[tokio::test]
     async fn the_whole_delivery_flow_runs_through_gitea() {
@@ -1291,8 +1376,8 @@ mod tests {
         assert_eq!(said_by_run(&ferro, "dev", 3).await, "ticket=#3 pull=#5");
         assert_eq!(said_by_run(&ferro, "dev", 4).await, "ticket=#4 pull=#6");
         assert_eq!(said_by_run(&ferro, "boss", 1).await, "prd=#2", "to-spec's own commands: a repository created, then the PRD filed assigned to the planner alone");
-        assert_eq!(said_by_run(&ferro, "rev", 5).await, "pull=#5 merged");
-        assert_eq!(said_by_run(&ferro, "rev", 6).await, "pull=#6 merged");
+        assert_eq!(said_by_run(&ferro, "rev", 5).await, "pull=#5 approved");
+        assert_eq!(said_by_run(&ferro, "rev", 6).await, "pull=#6 approved");
         eprintln!("the delivery flow took {:?}", started.elapsed());
     }
 
@@ -1556,6 +1641,15 @@ mod tests {
     /// requests have been quiet (ticket 96).
     async fn request_review(ferro: &Ferro, repo: &str, number: i64, reviewers: &[&str]) {
         ferro.api(Method::POST, &format!("/repos/ferro/{repo}/pulls/{number}/requested_reviewers"), Some(json!({ "reviewers": reviewers }))).await;
+    }
+
+    /// The passes go by until Ferromancer's Merge Queue has merged pull request `number` of `repo`.
+    async fn passes_until_merged(ferro: &mut Ferro, skew: i64, repo: &str, number: i64) {
+        until!(60, 200, async {
+            ferro.pass_at(skew).await;
+            let pull = ferro.api(Method::GET, &format!("/repos/ferro/{repo}/pulls/{number}"), None).await;
+            if pull["merged"] == true { Ok(()) } else { Err(format!("{repo}#{number} is not merged: {pull}")) }
+        });
     }
 
     /// The pull request `number` of `repo` is merged and closed.

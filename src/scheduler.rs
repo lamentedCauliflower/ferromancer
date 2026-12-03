@@ -32,7 +32,9 @@ pub async fn sweep(cfg: &Config, db: &PgPool, supervisor: &Arc<Supervisor>, ui: 
         .fetch_all(db).await?.into_iter().map(|(repo, issue, agent, seen, edited)| ((repo, issue, agent), (seen, edited))).collect();
     let (runs, unavailable) = (past_runs(db).await?, unavailable(db).await?);
     let (issues, pulls, skipped) = snapshot(&g, cfg, db).await?;
+    let mut escalated = HashSet::new();
     for (repo, number) in runnable::escalations(&issues, &pulls, |a| cfg.has_agent(a)) {
+        escalated.insert((repo, number));
         if let Err(e) = escalate(&g, repo, number, "multiple assignees not allowed: an item has one assignee, so that it is clear who owns it.").await {
             eprintln!("escalating {repo}#{number} failed: {e}");
         }
@@ -40,6 +42,17 @@ pub async fn sweep(cfg: &Config, db: &PgPool, supervisor: &Arc<Supervisor>, ui: 
     for (repo, number) in runnable::rework_capped(&pulls, |a| cfg.has_agent(a), &runs, &claims) {
         if let Err(e) = escalate(&g, repo, number, &format!("Rework cap reached ({REWORK_CAP} cycles): the reviewer and the author have not converged.")).await {
             eprintln!("escalating {repo}#{number} failed: {e}");
+        }
+    }
+    // Each Merge Queue's front, and nothing behind it, so a repository's next pull request never merges ahead of its front. A front a Run holds a
+    // Claim on, or that this sweep just Escalated, waits for a later sweep.
+    for (repo, queue) in runnable::merge_queues(&pulls, &g.operator) {
+        let front = queue[0];
+        if claims.contains(&(repo.to_string(), front.number)) || escalated.contains(&(repo, front.number)) {
+            continue;
+        }
+        if let Err(e) = merge_front(&g, front).await {
+            eprintln!("merging {repo}#{} failed: {e}", front.number);
         }
     }
     let now = crate::memory::now() as i64 + skew;
@@ -78,6 +91,42 @@ async fn escalate(g: &Gitea, repo: &str, number: i64, why: &str) -> Result<()> {
     g.as_operator(Method::POST, &format!("/repos/{repo}/issues/{number}/comments")).json(&json!({ "body": body })).send().await?.error_for_status()?;
     Ok(())
 }
+
+/// Merges `p`, the front of its repository's Merge Queue, as the Operator without `force_merge`, so Gitea still enforces the reviewer's approval and the
+/// open review requests. It matches the head the approval was given on (a push since is refused as 409 "head out of date" and waits for the next sweep),
+/// and deletes the head branch as the repo's default says (ADR 0002's patch). A refusal: Gitea answers 405 "Please try again later" both while it re-checks
+/// mergeability (after the base moved, which the last merge just did) and for a conflict, and `mergeable` reads false for both until the re-check is done.
+/// So it looks a few times: `mergeable` false throughout is a conflict and is Escalated, true at some look and the pull request stays at the front for
+/// the next sweep. Any other refusal is Escalated, quoting it. An Escalated pull request is the Operator's, so it leaves the queue and the next one moves up.
+/// ponytail: the looks hold the sweep for up to `LOOKS` seconds, once per conflicted front; the Merger's Resolution (ticket 04) replaces this Escalation.
+async fn merge_front(g: &Gitea, p: &Pull) -> Result<()> {
+    let (repo, number) = (p.repo.as_str(), p.number);
+    let answer = g.as_operator(Method::POST, &format!("/repos/{repo}/pulls/{number}/merge")).json(&json!({ "Do": "merge", "head_commit_id": p.head })).send().await?;
+    let status = answer.status();
+    if status.is_success() {
+        return Ok(());
+    }
+    let body = answer.text().await?;
+    let refusal = serde_json::from_str::<Value>(&body).ok().and_then(|v| v["message"].as_str().map(String::from)).unwrap_or(body);
+    if status.as_u16() == 405 && refusal == "Please try again later" {
+        for _ in 0..LOOKS {
+            let pull: Value = g.as_operator(Method::GET, &format!("/repos/{repo}/pulls/{number}")).send().await?.error_for_status()?.json().await?;
+            if pull["mergeable"] != false {
+                return Ok(());
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+        return escalate(g, repo, number, &format!("it conflicts with its base `{}`, so Ferromancer cannot merge it.", p.base)).await;
+    }
+    // A push since the snapshot: Gitea's pull request record lags the branch, so the pull request leaves the queue (or its approval is stale) by itself.
+    if status.as_u16() == 409 && refusal == "head out of date" {
+        return Ok(());
+    }
+    escalate(g, repo, number, &format!("Ferromancer could not merge it. Gitea answered {status}: {refusal}")).await
+}
+
+/// How many times `merge_front` looks at `mergeable`, a second apart, before it calls a refused merge a conflict.
+const LOOKS: usize = 10;
 
 /// Paused ones too: the pause lifts by itself once `paused_until` has passed.
 async fn unavailable(db: &PgPool) -> Result<HashSet<String>> {
@@ -168,6 +217,20 @@ fn edits(item: &Value, timeline: &[Value]) -> Vec<(String, String)> {
     std::iter::once((stamp(item), String::new())).chain(edited.map(|c| (stamp(c), c["user"]["login"].as_str().unwrap_or_default().to_string()))).collect()
 }
 
+/// What a pull request's reviews (oldest first, as Gitea lists them) say for its Merge Queue: the completing approval, the latest undismissed official one
+/// (the reviewer team's, ticket 79), as (when, the commit it was given on); and whether any reviewer's latest undismissed approval or request for
+/// changes is a request for changes.
+fn verdicts(reviews: &[Value]) -> (Option<(String, String)>, bool) {
+    let standing = || reviews.iter().filter(|r| r["dismissed"] != true);
+    let approved = standing().rfind(|r| r["official"] == true && r["state"] == "APPROVED")
+        .map(|r| (r["submitted_at"].as_str().unwrap_or_default().to_string(), r["commit_id"].as_str().unwrap_or_default().to_string()));
+    let mut latest: HashMap<&str, &Value> = HashMap::new();
+    for r in standing().filter(|r| matches!(r["state"].as_str(), Some("APPROVED" | "REQUEST_CHANGES"))) {
+        latest.insert(r["user"]["login"].as_str().unwrap_or_default(), &r["state"]);
+    }
+    (approved, latest.values().any(|s| *s == "REQUEST_CHANGES"))
+}
+
 /// Every open issue and pull request of the org's repos. Blockers and closing pull requests are fetched only for issues that could be Runnable.
 /// A repo that fails to read (deleted mid-sweep, a 5xx, an odd state) is logged and left out whole, never half-read into the Runnable evaluator;
 /// only the org listing failing fails the sweep. The repos it left out are returned, with the sweep.
@@ -230,11 +293,14 @@ async fn repo_snapshot(g: &Gitea, cfg: &Config, db: &PgPool, repo: &str, no_pull
         // so the position of a reviewer's latest review (the request, while pending) is the request order.
         let mut latest: HashMap<&str, (usize, &str)> = HashMap::new();
         let assignees: Vec<String> = p["assignees"].as_array().into_iter().flatten().filter_map(|a| Some(a["login"].as_str()?.to_string())).collect();
-        let (reviews, events, edits, reworks, last_request) = if requested.is_empty() && !matches!(assignees.as_slice(), [a] if cfg.has_agent(a)) { (vec![], vec![], vec![], 0, 0) } else {
+        let draft = p["draft"].as_bool().unwrap_or(false);
+        // The reviews of every pull request that may be in its Merge Queue or have a review or Rework trigger; the timeline only for the triggers.
+        let reviews = if draft { vec![] } else { pages(g, &format!("/repos/{repo}/pulls/{number}/reviews?")).await? };
+        let (events, edits, reworks, last_request) = if requested.is_empty() && !matches!(assignees.as_slice(), [a] if cfg.has_agent(a)) { (vec![], vec![], 0, 0) } else {
             let timeline = pages(g, &format!("/repos/{repo}/issues/{number}/timeline?")).await?;
             let assigned = match operator_assigned(&timeline, &g.operator) { Some(at) => epoch(db, at).await?, None => 0 };
             let requested_at = match last_request(&timeline) { Some(at) => epoch(db, at).await?, None => 0 };
-            (pages(g, &format!("/repos/{repo}/pulls/{number}/reviews?")).await?, events(&timeline), edits(&p, &timeline), reworks(db, repo, number, assigned).await?, requested_at)
+            (events(&timeline), edits(&p, &timeline), reworks(db, repo, number, assigned).await?, requested_at)
         };
         for (at, r) in reviews.iter().enumerate().filter(|(_, r)| r["dismissed"] != true) {
             if let (Some(user), Some(state @ ("APPROVED" | "REQUEST_CHANGES" | "REQUEST_REVIEW"))) = (r["user"]["login"].as_str(), r["state"].as_str()) {
@@ -250,16 +316,21 @@ async fn repo_snapshot(g: &Gitea, cfg: &Config, db: &PgPool, repo: &str, no_pull
             Some(at) => Some(epoch(db, at).await?),
             None => None,
         };
+        let (approved, rejected) = verdicts(&reviews);
         pulls.push(Pull {
             repo: repo.into(),
             number,
             title: p["title"].as_str().unwrap_or_default().into(),
             url: p["html_url"].as_str().unwrap_or_default().into(),
             created: p["created_at"].as_str().unwrap_or_default().into(),
-            draft: p["draft"].as_bool().unwrap_or(false),
+            draft,
             reviewers,
             assignees,
             branch: p["head"]["ref"].as_str().unwrap_or_default().into(),
+            head: p["head"]["sha"].as_str().unwrap_or_default().into(),
+            base: p["base"]["ref"].as_str().unwrap_or_default().into(),
+            approved,
+            rejected,
             changes_requested,
             events,
             edits,
@@ -365,10 +436,8 @@ async fn begin(g: &Gitea, db: &PgPool, supervisor: &Arc<Supervisor>, ws: Workspa
     let head = (r.trigger != "issue").then(|| format!("refs/pull/{number}/head"));
     let what = if head.is_some() { "pull request" } else { "issue" };
     let at = head.as_ref().map(|h| format!(" and checked out at its head ({h}, detached)")).unwrap_or_default();
-    let then = match (r.trigger, r.later) {
-        ("review", 0) => " Your approval completes the review: once you approve, merge the pull request.".into(),
-        ("review", n) => format!(" {n} more reviewer(s) follow you: approve if it is good, but do not merge, the last reviewer merges."),
-        ("rework", _) => {
+    let then = match r.trigger {
+        "rework" => {
             // The Workspace is a detached head, so the Agent needs the branch to push to. It is Gitea's string: it goes only into this prompt (RPC stdin), never a command line.
             // ponytail: a pull request whose branch fails this is never started, and logged every sweep.
             let branch = r.branch;
@@ -503,6 +572,22 @@ mod tests {
         ];
         assert_eq!(agent_words(&timeline, "dev"), ["t5", "t6"], "not Ferromancer's comments, another user's or other events");
         assert!(agent_words(&timeline[..4], "dev").is_empty());
+    }
+
+    #[test]
+    fn verdicts_are_the_completing_approval_and_any_standing_request_for_changes() {
+        let r = |by: &str, state: &str, official: bool, dismissed: bool, at: &str, commit: &str| json!({ "user": { "login": by }, "state": state, "official": official, "dismissed": dismissed, "submitted_at": at, "commit_id": commit });
+        let ok = |at: &str, commit: &str| Some((at.to_string(), commit.to_string()));
+        assert_eq!(verdicts(&[]), (None, false));
+        assert_eq!(verdicts(&[r("rev", "APPROVED", true, false, "t1", "a")]), (ok("t1", "a"), false));
+        assert_eq!(verdicts(&[r("rev", "APPROVED", true, false, "t1", "a"), r("rev2", "APPROVED", true, false, "t2", "b")]), (ok("t2", "b"), false), "the latest approval completes it");
+        assert_eq!(verdicts(&[r("op", "APPROVED", false, false, "t1", "a")]), (None, false), "not the reviewer team's: no completing approval");
+        assert_eq!(verdicts(&[r("rev", "APPROVED", true, true, "t1", "a")]), (None, false), "dismissed");
+        assert_eq!(verdicts(&[r("rev", "REQUEST_CHANGES", true, false, "t1", "a"), r("rev2", "APPROVED", true, false, "t2", "b")]), (ok("t2", "b"), true), "rev's latest still asks for changes");
+        assert_eq!(verdicts(&[r("rev", "REQUEST_CHANGES", true, false, "t1", "a"), r("rev", "APPROVED", true, false, "t2", "b")]), (ok("t2", "b"), false), "rev approved since");
+        assert_eq!(verdicts(&[r("rev", "REQUEST_CHANGES", true, true, "t1", "a"), r("rev2", "APPROVED", true, false, "t2", "b")]), (ok("t2", "b"), false), "the request for changes was dismissed");
+        assert_eq!(verdicts(&[r("rev", "APPROVED", true, false, "t1", "a"), r("rev", "COMMENT", true, false, "t2", "b"), r("rev", "REQUEST_REVIEW", true, false, "t3", "b")]).0, ok("t1", "a"), "a comment or a request is no verdict");
+        assert!(verdicts(&[r("ann", "REQUEST_CHANGES", false, false, "t1", "a"), r("rev", "APPROVED", true, false, "t2", "a")]).1, "anyone's standing request for changes counts");
     }
 
     #[test]

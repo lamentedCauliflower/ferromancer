@@ -19,21 +19,21 @@ if [ "$(git config user.name)" = rev ] || [ "$(git config user.name)" = rev2 ]; 
   echo "file=$(cat pr.txt)"
   [ -e pwned ] && echo pwned=yes || echo pwned=no
   # rw2: two reviewers in series (rev2 is asked first) working by the review skill's own command blocks, run as they stand in its SKILL.md. rev2 asks for changes until
-  # fix1.txt is there, then tries to push a small fix of its own (Gitea refuses: a reviewer reads code only), approves, and tries a merge anyway (Gitea refuses: rev still has to review). rev asks for changes until fix2.txt
-  # is there, then approves and merges. The request for changes is the skill's approve command with its other flag.
+  # fix1.txt is there, then tries to push a small fix of its own (Gitea refuses: a reviewer reads code only) and approves. rev asks for changes until fix2.txt
+  # is there, then approves. The request for changes is the skill's approve command with its other flag. Neither merges: the Merge Queue does.
   if [ "$repo" = ferro/rw2 ]; then
     cr() { REPO=$repo N=2 TICKET=1 bash -ec "$(blk "$CODE_REVIEW" "$1")"; }
     me=$(git config user.name)
-    cr 'TICKET=$(' | grep -x 'ticket #1' && cr 'LAST=$(' && cr 'gt pr diff' | grep -m1 '^diff --git'
+    cr 'TICKET=$(' | grep -x 'ticket #1' && cr 'gt pr diff' | grep -m1 '^diff --git'
     if { [ "$me" = rev2 ] && [ ! -e fix1.txt ]; } || { [ "$me" = rev ] && [ ! -e fix2.txt ]; }; then
       REPO=$repo N=2 bash -ec "$(blk "$CODE_REVIEW" '--approve' | sed 's/--approve/--request-changes/')" && echo requested-changes
-    elif [ "$me" = rev2 ]; then
-      # A commit on the reviewed head, pushed without moving HEAD (the merge pins it).
-      tidy=$(git -c user.email=rev2@localhost commit-tree -p HEAD -m tidy 'HEAD^{tree}')
-      git push -q origin "$tidy:refs/heads/feat" 2>/dev/null || echo push-refused
-      cr '--approve' && cr 'gt pr merge'
     else
-      cr '--approve' && cr 'gt pr merge'
+      if [ "$me" = rev2 ]; then
+        # A commit on the reviewed head, pushed without moving HEAD.
+        tidy=$(git -c user.email=rev2@localhost commit-tree -p HEAD -m tidy 'HEAD^{tree}')
+        git push -q origin "$tidy:refs/heads/feat" 2>/dev/null || echo push-refused
+      fi
+      cr '--approve' && echo approved
     fi
     exit 0
   fi
@@ -43,15 +43,11 @@ if [ "$(git config user.name)" = rev ] || [ "$(git config user.name)" = rev2 ]; 
     curl -sf -H "$h" -H 'Content-Type: application/json' $api/reviews -d '{"event":"REQUEST_CHANGES","body":"add fixed.txt"}' >/dev/null && echo requested-changes
     exit 0
   fi
-  curl -sf -H "$h" -H 'Content-Type: application/json' $api/reviews -d '{"event":"APPROVED"}' >/dev/null
+  # An approval, and a merge the reviewer is no longer allowed (the Merge Queue merges, as the Operator): Gitea's answer, as it words it.
+  curl -sf -H "$h" -H 'Content-Type: application/json' $api/reviews -d '{"event":"APPROVED"}' >/dev/null && echo approved
   res=$(mktemp "$tmp/res.XXXXXX")
-  for i in $(seq 60); do
-    code=$(curl -s -o $res -w '%{http_code}' -H "$h" -H 'Content-Type: application/json' $api/merge -d '{"Do":"merge"}')
-    msg=$(sed -n 's/.*"message":"\([^"]*\)".*/\1/p' $res)
-    [ "$msg" = "Please try again later" ] || break
-    sleep 1
-  done
-  echo "merge=$code${msg:+ $msg}"
+  code=$(curl -s -o $res -w '%{http_code}' -H "$h" -H 'Content-Type: application/json' $api/merge -d '{"Do":"merge"}')
+  echo "merge=$code $(sed -n 's/.*"message":"\([^"]*\)".*/\1/p' $res)"
   exit 0
 fi
 # The command block of the implement skill ($IMPLEMENT) that holds the needle blk looks for, run as it stands in its SKILL.md.

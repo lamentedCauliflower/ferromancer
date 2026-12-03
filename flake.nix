@@ -385,13 +385,13 @@ ${failures ./nix/dev-vm-example.nix}";
             grep -qF 'devenv test' ${./nix/skills/implement/SKILL.md}
             grep -qF '.git/info/exclude' ${./nix/skills/implement/SKILL.md}
             ! grep -rniE '\bgh\b|github|\.scratch|linear|sub-?agents?|skill tool|slash command|AskUserQuestion' ${./nix/skills}
-            # The reviewer's own bundle (skills and prompt, following the store links) names no GitHub tooling, and its skill reviews and merges with gt.
+            # The reviewer's own bundle (skills and prompt, following the store links) names no GitHub tooling, and its skill reviews with gt.
             ! grep -RniE '\bgh\b|github|\.scratch' ${b.rev}/skills ${b.rev}/APPEND_SYSTEM.md
             grep -qF 'gt pr review' ${b.rev}/skills/review/SKILL.md
-            grep -qF 'gt pr merge' ${b.rev}/skills/review/SKILL.md
-            # A reviewer never pushes (ticket 92): Gitea refuses it (the `review` and `boot` checks), and neither the skill nor the prompt tells it to; a Rework's push after the review is still not merged unseen.
+            # No Agent merges (ADR 0005): neither the skill nor the prompt has one run `gt pr merge`.
+            ! grep -qF 'gt pr merge' ${b.rev}/skills/review/SKILL.md ${b.rev}/APPEND_SYSTEM.md
+            # A reviewer never pushes (ticket 92): Gitea refuses it (the `review` and `boot` checks), and neither the skill nor the prompt tells it to; a Rework's push after the review is not merged unseen, since the Merge Queue merges only the head an approval was given on.
             ! grep -qiE 'git push|fixes i pushed|push a fix|may push' ${b.rev}/skills/review/SKILL.md ${b.rev}/APPEND_SYSTEM.md
-            grep -qF -- '--match-head-commit' ${b.rev}/skills/review/SKILL.md
             touch $out
           '';
         # Every `gt` command the built-in skills show exists in the pinned gt, with those flags and JSON fields (ticket 47).

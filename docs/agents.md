@@ -41,7 +41,7 @@ username, unique ignoring case, and differs from the Operator's username and fro
       };
 
       builder = {
-        role = "implementer"; # writes code and opens pull requests; cannot merge
+        role = "implementer"; # writes code and opens pull requests; never merges
         description = "Implements Rust tickets test-first.";
         model = "anthropic/claude-sonnet-5-5";
         dailyCostCap = 25; # USD per UTC day
@@ -54,8 +54,8 @@ username, unique ignoring case, and differs from the Operator's username and fro
       };
 
       reviewer = {
-        role = "reviewer"; # reviews and merges; never pushes
-        description = "Reviews Rust pull requests against their ticket and merges them.";
+        role = "reviewer"; # reviews; never pushes and never merges
+        description = "Reviews Rust pull requests against their ticket.";
         model = "anthropic/claude-sonnet-5-5";
         skills = [ { builtin = "code-review"; } ]; # the code lens: a reviewer of docs or design declares another, or none and names its focus in `description`
         tools.exclude = [ "edit" "write" ]; # no edit or write tool in its Workspace; the Role, not this, decides what it can change in Gitea
@@ -69,17 +69,21 @@ username, unique ignoring case, and differs from the Operator's username and fro
 ## Roles: what each can do in Gitea
 
 Gitea enforces the Role, not the prompt ([ADR 0002](adr/0002-roles-enforced-by-gitea.md)): a prompt that tells an Agent to merge its own work
-changes nothing, and Gitea's refusal is the edge of the Role, where the Agent Escalates. Choose the Role by the powers below.
+changes nothing, since no Agent may merge, and Gitea's refusal is the edge of the Role, where the Agent Escalates. Choose the Role by the powers below.
 
 | Role | Can | Cannot |
 | --- | --- | --- |
 | owner | Create repositories (the only Role that can), file issues, push branches and open pull requests (a docs change, say) | Push to `main`; merge |
 | planner | File and assign issues, set blockers, read code | Open pull requests; push anything |
 | implementer | Push feature branches, open pull requests, file issues | Push to `main`; merge |
-| reviewer | Review pull requests, merge them | Push to a pull request's branch: it requests the change, and the author's Rework makes it |
+| reviewer | Review pull requests: approve or request changes | Push to a pull request's branch: it requests the change, and the author's Rework makes it; merge |
 
-- No one pushes to `main`: it changes when a reviewer or the Operator merges. A reviewer's merge takes one approval from a reviewer; the Operator can merge without one (Gitea's admin override, "Merge without waiting for approval"). A pull request with an open
-  review request cannot merge until that reviewer has answered, so reviewers requested in series all review.
+- No Agent merges, and no one pushes to `main`: it changes when Ferromancer or the Operator merges ([ADR 0005](adr/0005-conflicts-resolved-unreviewed-in-the-merge-queue.md)).
+  A pull request joins its repository's Merge Queue once every reviewer requested has approved it at its current head, with no review request open
+  and none asking for changes. Each sweep Ferromancer merges the front of each queue, one pull request at a time per repository, in the order they
+  were approved, as the Operator but without the admin override, so Gitea still requires a reviewer's approval. A push after the approval takes the
+  pull request out of the queue until it is approved again. A front that conflicts with its base, or that Gitea refuses for any other reason, is
+  Escalated, and the next one moves up. The Operator can merge without an approval (Gitea's admin override, "Merge without waiting for approval").
 - A Ferro with no reviewer merges only what the Operator merges, and one with no owner can create no repository. Declare an Agent of each Role the work needs.
 - `reportsTo` names another Agent for display, in the Config Mirror and the web interface. It grants nothing: it changes no Role and
   no Agent's work. It must name a declared Agent and form no cycle, or the build fails.
@@ -105,7 +109,7 @@ it. Each Role adds default skills, so an Agent of that Role needs no declaration
 | implementer | `implement`, `tdd` |
 | reviewer | `review` |
 
-`review` is how every reviewer works: it reads the pull request and its ticket, checks the ticket's acceptance criteria, submits a formal review and merges. What it looks for comes from **lens** skills. `code-review` is the lens for code (documented standards, the smell baseline and the repository's checks), and a reviewer has it only when declared, as above. A reviewer of docs, design or security declares a lens skill of its own, or none and names its focus in `description`.
+`review` is how every reviewer works: it reads the pull request and its ticket, checks the ticket's acceptance criteria, and submits a formal review; Ferromancer merges. What it looks for comes from **lens** skills. `code-review` is the lens for code (documented standards, the smell baseline and the repository's checks), and a reviewer has it only when declared, as above. A reviewer of docs, design or security declares a lens skill of its own, or none and names its focus in `description`.
 
 `skills` adds more. Each entry has exactly one source:
 

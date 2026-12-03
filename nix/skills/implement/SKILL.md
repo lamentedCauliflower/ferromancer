@@ -27,7 +27,7 @@ Done when you can name the test each acceptance criterion needs.
 
 ## 2. Reviewers
 
-The ticket's `## Reviewers` section is a numbered list of logins in request order; the last one merges. Take them:
+The ticket's `## Reviewers` section is a numbered list of logins, in the order they review. Take them:
 
 ```sh
 REVIEWERS=$(gt issue view "$N" --repo "$REPO" --json body --jq .body | sed -n '/^## Reviewers/,/^## /{/^## /!p}' | sed -n 's/^[0-9][0-9]*\. *\([^ ]*\).*/\1/p' | paste -sd, -)

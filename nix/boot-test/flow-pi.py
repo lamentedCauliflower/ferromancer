@@ -118,20 +118,4 @@ elif who == "rev":  # the pull request that asks me: do what the review skill sa
     cr("--approve")  # the formal review, its body as the skill's template has it
     review = next(r for r in ok("GET", f"/pulls/{pull}/reviews") if r["user"]["login"] == "rev")
     assert review["state"] == "APPROVED" and review["body"].startswith("## <each lens's heading") and "\n## Spec\n" in review["body"], review
-    assert cr("LAST=$(", TICKET=ticket) == "last"  # I am the last of the ticket's Reviewers
-    # The skill's merge block with a gt that answers 405 "Please try again later" twice (as gt words it once its own retry has run out), then is the real one.
-    stub = os.path.expanduser("~/stub")
-    os.makedirs(stub)
-    open(f"{stub}/gt", "w").write(f"""#!/bin/sh
-n=$(cat {stub}/n 2>/dev/null || echo 0)
-if [ "$1 $2" = "pr merge" ] && [ "$n" -lt 2 ]; then
-  echo $((n + 1)) > {stub}/n
-  echo "pull request #{pull} cannot be merged yet: Gitea is still checking whether it can be merged; retry in a moment: Gitea API returned HTTP 405 for POST /repos/{repo}/pulls/{pull}/merge: Please try again later" >&2
-  exit 1
-fi
-exec {sh("bash", "-c", "command -v gt")} "$@"
-""")
-    os.chmod(f"{stub}/gt", 0o755)
-    assert cr("gt pr merge", PATH=f"{stub}:{os.environ['PATH']}").splitlines() == ["Gitea is re-checking: try 1", "Gitea is re-checking: try 2", "merged"]
-    assert ok("GET", f"/pulls/{pull}")["merged"] is True
-    print(f"pull=#{pull} merged")
+    print(f"pull=#{pull} approved")  # Ferromancer merges it from the Merge Queue

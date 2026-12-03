@@ -22,7 +22,7 @@
       };
 
       builder = {
-        role = "implementer"; # writes code and opens pull requests; cannot merge
+        role = "implementer"; # writes code and opens pull requests; never merges
         description = "Implements Rust tickets test-first.";
         model = "anthropic/claude-sonnet-5-5";
         dailyCostCap = 25; # USD per UTC day
@@ -35,8 +35,8 @@
       };
 
       reviewer = {
-        role = "reviewer"; # reviews and merges; never pushes
-        description = "Reviews Rust pull requests against their ticket and merges them.";
+        role = "reviewer"; # reviews; never pushes and never merges
+        description = "Reviews Rust pull requests against their ticket.";
         model = "anthropic/claude-sonnet-5-5";
         skills = [ { builtin = "code-review"; } ]; # the code lens: a reviewer of docs or design declares another, or none and names its focus in `description`
         tools.exclude = [ "edit" "write" ]; # no edit or write tool in its Workspace; the Role, not this, decides what it can change in Gitea

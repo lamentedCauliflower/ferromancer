@@ -1,5 +1,5 @@
 //! The Runnable evaluator: a pure function from a snapshot of Gitea and the current Claims to what may start now.
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub struct Issue {
     /// `org/name`.
@@ -45,6 +45,14 @@ pub struct Pull {
     pub edits: Vec<(String, String)>,
     /// When the newest review request (or withdrawal of one) on it happened, seconds since the epoch, 0 if never, read with `events`.
     pub last_request: i64,
+    /// The head commit.
+    pub head: String,
+    /// The base branch.
+    pub base: String,
+    /// Its completing approval, the latest undismissed official approval (the reviewer team's), as (when it was submitted, RFC 3339; the commit it was given on).
+    pub approved: Option<(String, String)>,
+    /// Some reviewer's latest undismissed review requests changes, whoever came after it.
+    pub rejected: bool,
     /// Rework cycles used since the Operator last assigned someone to it (Ferro's own Escalation counts): its Rework Runs that started after that, whichever Agent,
     /// not counting interrupted ones (they were cut short; every other state used its cycle). So the Operator handing the pull request back gives its author a fresh budget.
     /// Read from the `runs` table with `events` (`scheduler::reworks`), 0 when they are not read; a restart loses nothing.
@@ -55,8 +63,7 @@ pub struct Pull {
 pub const REWORK_CAP: usize = 3;
 
 /// Seconds a pull request's review requests must have been quiet before a review Run starts on it. Gitea adds the requests of one call (`gt pr create --reviewer a,b`)
-/// one at a time and shows no mark of where such a batch ends, so a sweep in between sees only the first reviewers: it would start a later reviewer alone, told its approval
-/// completes the review (ticket 96). Event times are whole seconds, so the quiet is at least one second short of this; the gap between two requests of one call is milliseconds.
+/// one at a time and shows no mark of where such a batch ends, so a sweep in between sees only the first reviewers (ticket 96). Event times are whole seconds, so the quiet is at least one second short of this; the gap between two requests of one call is milliseconds.
 pub const REQUESTS_SETTLE: i64 = 5;
 
 /// The latest Task Run of an Agent on an item that was neither interrupted nor cancelled (either was cut short, so a Rework it was started for is still owed),
@@ -78,8 +85,6 @@ pub struct Runnable<'a> {
     pub url: &'a str,
     pub agent: &'a str,
     pub trigger: &'static str,
-    /// A review's reviewer Agents still pending after this one: when none, its approval completes the requirement and it merges.
-    pub later: usize,
     /// A pull request's head branch; empty for an issue.
     pub branch: &'a str,
     /// The newest event id on its timeline, which is what a progress mark for this Run records.
@@ -188,7 +193,7 @@ pub fn runnable<'a>(
     for i in issues.iter().filter(|i| i.open && i.open_blockers == 0 && i.closing_pulls == 0 && free(&i.repo, i.number)) {
         if let [agent] = i.assignees.as_slice() {
             if is_agent(agent) && !unavailable.contains(agent) && changed_by_others(marks, &i.repo, i.number, agent, &i.events, &i.edits) {
-                out.push((&i.created, Runnable { repo: &i.repo, number: i.number, title: &i.title, url: &i.url, agent, trigger: "issue", later: 0, branch: "", seen: seen(&i.events), edited: edited(&i.edits) }));
+                out.push((&i.created, Runnable { repo: &i.repo, number: i.number, title: &i.title, url: &i.url, agent, trigger: "issue", branch: "", seen: seen(&i.events), edited: edited(&i.edits) }));
             }
         }
     }
@@ -198,16 +203,15 @@ pub fn runnable<'a>(
             continue;
         }
         if let Some(agent) = due.filter(|a| !unavailable.contains(*a) && changed_by_others(marks, &p.repo, p.number, a, &p.events, &p.edits)) {
-            out.push((&p.created, Runnable { repo: &p.repo, number: p.number, title: &p.title, url: &p.url, agent, trigger: "rework", later: 0, branch: &p.branch, seen: seen(&p.events), edited: edited(&p.edits) }));
+            out.push((&p.created, Runnable { repo: &p.repo, number: p.number, title: &p.title, url: &p.url, agent, trigger: "rework", branch: &p.branch, seen: seen(&p.events), edited: edited(&p.edits) }));
             continue;
         }
         if now - p.last_request < REQUESTS_SETTLE {
             continue;
         }
-        let mut agents = p.reviewers.iter().filter(|a| is_reviewer(a));
         // Series: an unavailable first reviewer holds the later ones back too.
-        if let Some(agent) = agents.next().filter(|a| !unavailable.contains(*a) && changed_by_others(marks, &p.repo, p.number, a, &p.events, &p.edits)) {
-            out.push((&p.created, Runnable { repo: &p.repo, number: p.number, title: &p.title, url: &p.url, agent, trigger: "review", later: agents.count(), branch: &p.branch, seen: seen(&p.events), edited: edited(&p.edits) }));
+        if let Some(agent) = p.reviewers.iter().find(|a| is_reviewer(a)).filter(|a| !unavailable.contains(*a) && changed_by_others(marks, &p.repo, p.number, a, &p.events, &p.edits)) {
+            out.push((&p.created, Runnable { repo: &p.repo, number: p.number, title: &p.title, url: &p.url, agent, trigger: "review", branch: &p.branch, seen: seen(&p.events), edited: edited(&p.edits) }));
         }
     }
     // Oldest item first (spec: by the item's creation, not by when it became Runnable), ties by repo and number so the order never depends on Gitea's listing.
@@ -227,6 +231,26 @@ pub fn runnable<'a>(
     Startable { items, capped }
 }
 
+/// Whether `p` is in its repository's Merge Queue (ADR 0005): open (the snapshot lists only open ones) and not a draft, not assigned to the Operator,
+/// with no review request open, no reviewer's latest review requesting changes, and its completing approval given on its current head, so a push
+/// after that approval keeps it out until it is approved again.
+fn queued(p: &Pull, operator: &str) -> bool {
+    !p.draft && !p.assignees.iter().any(|a| a == operator) && p.reviewers.is_empty() && !p.rejected && p.approved.as_ref().is_some_and(|(_, commit)| *commit == p.head)
+}
+
+/// Every repository's Merge Queue, derived from the snapshot alone (ADR 0004): its queued pull requests, oldest completing approval first (ties by number),
+/// whatever their base branch. Ferromancer merges each queue's front, and nothing behind it, so the next never merges ahead of it.
+pub fn merge_queues<'a>(pulls: &'a [Pull], operator: &str) -> BTreeMap<&'a str, Vec<&'a Pull>> {
+    let mut queues: BTreeMap<&str, Vec<&Pull>> = BTreeMap::new();
+    for p in pulls.iter().filter(|p| queued(p, operator)) {
+        queues.entry(p.repo.as_str()).or_default().push(p);
+    }
+    for queue in queues.values_mut() {
+        queue.sort_by(|a, b| (a.approved.as_ref().map(|x| &x.0), a.number).cmp(&(b.approved.as_ref().map(|x| &x.0), b.number)));
+    }
+    queues
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -238,7 +262,8 @@ mod tests {
     }
 
     fn pull(number: i64) -> Pull {
-        Pull { repo: "o/r".into(), number, title: "t".into(), url: "u".into(), created: format!("2026-01-0{number}T00:00:00Z"), draft: false, reviewers: vec!["rev".into()], assignees: vec![], branch: "feat".into(), changes_requested: None, events: vec![], edits: vec![], last_request: 0, reworks: 0 }
+        Pull { repo: "o/r".into(), number, title: "t".into(), url: "u".into(), created: format!("2026-01-0{number}T00:00:00Z"), draft: false, reviewers: vec!["rev".into()], assignees: vec![], branch: "feat".into(), changes_requested: None, events: vec![], edits: vec![], last_request: 0, reworks: 0,
+            head: "h".into(), base: "main".into(), approved: None, rejected: false }
     }
 
     fn numbers(issues: &[Issue], claims: &[(&str, i64)]) -> Vec<i64> {
@@ -312,48 +337,44 @@ mod tests {
         assert_eq!(run(&[], &[pull(1)], &[("o/r", 2), ("x/r", 1)], &[]), [(1, "review")], "other items' Claims do not count");
     }
 
-    /// (reviewer, reviewers after it) of the review that may start, for a pull request with these requested reviewers.
-    fn reviewing(reviewers: &[&str], unhealthy: &[&str]) -> Vec<(String, usize)> {
+    /// The reviewer whose review may start, for a pull request with these requested reviewers.
+    fn reviewing(reviewers: &[&str], unhealthy: &[&str]) -> Vec<String> {
         let mut p = pull(1);
         p.reviewers = reviewers.iter().map(|r| r.to_string()).collect();
         let unavailable = unhealthy.iter().map(|a| a.to_string()).collect();
-        runnable(&[], &[p], |a| a.starts_with("rev"), |a| a.starts_with("rev"), &[], &HashMap::new(), &HashSet::new(), &unavailable, NOW, &HashMap::new(), |_| None).items.iter().map(|r| (r.agent.to_string(), r.later)).collect()
+        runnable(&[], &[p], |a| a.starts_with("rev"), |a| a.starts_with("rev"), &[], &HashMap::new(), &HashSet::new(), &unavailable, NOW, &HashMap::new(), |_| None).items.iter().map(|r| r.agent.to_string()).collect()
     }
 
     #[test]
     fn reviewers_run_in_series() {
-        let one = |a: &str, later| vec![(a.to_string(), later)];
-        assert_eq!(reviewing(&["rev", "rev2"], &[]), one("rev", 1), "two: the first, and a later one follows");
-        assert_eq!(reviewing(&["rev2", "rev"], &[]), one("rev2", 1), "request order, not name order");
-        assert_eq!(reviewing(&["rev2"], &[]), one("rev2", 0), "the first approved: the second is next, and merges");
-        assert_eq!(reviewing(&["rev", "rev2", "rev3"], &[]), one("rev", 2), "three");
-        assert_eq!(reviewing(&["rev2", "rev3"], &[]), one("rev2", 1), "three, the first approved");
-        assert_eq!(reviewing(&["rev3"], &[]), one("rev3", 0), "three, two approved");
-        assert_eq!(reviewing(&["op", "rev", "op2", "rev2"], &[]), one("rev", 1), "humans between do not count");
+        assert_eq!(reviewing(&["rev", "rev2"], &[]), ["rev"], "two: the first");
+        assert_eq!(reviewing(&["rev2", "rev"], &[]), ["rev2"], "request order, not name order");
+        assert_eq!(reviewing(&["rev2"], &[]), ["rev2"], "the first approved: the second is next");
+        assert_eq!(reviewing(&["rev3"], &[]), ["rev3"], "three, two approved");
+        assert_eq!(reviewing(&["op", "rev", "op2", "rev2"], &[]), ["rev"], "humans between do not count");
         assert!(reviewing(&["rev", "rev2"], &["rev"]).is_empty(), "an unavailable first reviewer holds the next back");
-        assert_eq!(reviewing(&["rev", "rev2"], &["rev2"]), one("rev", 1));
+        assert_eq!(reviewing(&["rev", "rev2"], &["rev2"]), ["rev"]);
     }
 
-    /// (reviewer, reviewers after it) of the review that may start, for a pull request requesting `reviewers` whose newest request was `ago` seconds before now.
-    fn requested(reviewers: &[&str], ago: i64) -> Vec<(String, usize)> {
+    /// The reviewer whose review may start, for a pull request requesting `reviewers` whose newest request was `ago` seconds before now.
+    fn requested(reviewers: &[&str], ago: i64) -> Vec<String> {
         let mut p = pull(1);
         p.reviewers = reviewers.iter().map(|r| r.to_string()).collect();
         p.last_request = NOW - ago;
-        runnable(&[], &[p], |a| a.starts_with("rev"), |a| a.starts_with("rev"), &[], &HashMap::new(), &HashSet::new(), &HashSet::new(), NOW, &HashMap::new(), |_| None).items.iter().map(|r| (r.agent.to_string(), r.later)).collect()
+        runnable(&[], &[p], |a| a.starts_with("rev"), |a| a.starts_with("rev"), &[], &HashMap::new(), &HashSet::new(), &HashSet::new(), NOW, &HashMap::new(), |_| None).items.iter().map(|r| r.agent.to_string()).collect()
     }
 
     #[test]
     fn reviews_wait_for_the_requests_to_land() {
-        // `gt pr create --reviewer rev2,rev` is two requests: a sweep between them sees rev2 alone, which would be told its approval completes the review.
+        // `gt pr create --reviewer rev2,rev` is two requests: a sweep between them sees rev2 alone.
         assert!(requested(&["rev2"], 0).is_empty(), "a partial set, the request just landed: wait");
         assert!(requested(&["rev2"], REQUESTS_SETTLE - 1).is_empty(), "and until the quiet has lasted");
         assert!(requested(&["rev2", "rev"], 1).is_empty(), "the whole set too: the sweep cannot tell, so it waits as well");
-        assert_eq!(requested(&["rev2", "rev"], REQUESTS_SETTLE), [("rev2".to_string(), 1)], "quiet long enough: the first, with the second after it");
-        assert_eq!(requested(&["rev"], 1_000), [("rev".to_string(), 0)], "a request that has stood for long");
-        // The bound: reviewers that never all arrive do not hold the pull request for ever. After the quiet it starts with the requests there are,
-        // which is today's behavior; the reviewer's own check against the ticket's `## Reviewers` (ticket 50) Escalates a set that is short.
-        assert_eq!(requested(&["rev2"], REQUESTS_SETTLE + 60), [("rev2".to_string(), 0)], "the second never arrived");
-        assert_eq!(requested(&["rev"], NOW), [("rev".to_string(), 0)], "no request event seen (0): nothing to wait for");
+        assert_eq!(requested(&["rev2", "rev"], REQUESTS_SETTLE), ["rev2"], "quiet long enough: the first");
+        assert_eq!(requested(&["rev"], 1_000), ["rev"], "a request that has stood for long");
+        // The bound: reviewers that never all arrive do not hold the pull request for ever. After the quiet it starts with the requests there are.
+        assert_eq!(requested(&["rev2"], REQUESTS_SETTLE + 60), ["rev2"], "the second never arrived");
+        assert_eq!(requested(&["rev"], NOW), ["rev"], "no request event seen (0): nothing to wait for");
     }
 
     #[test]
@@ -564,5 +585,43 @@ mod tests {
         let free = go(&[]);
         assert_eq!(free.items.iter().map(|r| r.number).collect::<Vec<_>>(), [1, 3], "cap 1 and nothing live: the oldest, then other's");
         assert!(free.capped.is_empty(), "dev's second item is dropped, but its first starts: the cap holds nothing back");
+    }
+
+    /// The numbers in each repo's Merge Queue, front first, for these pull requests (`op` is the Operator).
+    fn queues(pulls: &[Pull]) -> Vec<(String, Vec<i64>)> {
+        merge_queues(pulls, "op").into_iter().map(|(repo, q)| (repo.to_string(), q.iter().map(|p| p.number).collect())).collect()
+    }
+
+    /// Pull request `number` of `o/r`, approved at `at` on its head, with nothing pending: in the queue.
+    fn approved(number: i64, at: &str) -> Pull {
+        Pull { reviewers: vec![], assignees: vec!["dev".into()], approved: Some((at.into(), "h".into())), ..pull(number) }
+    }
+
+    #[test]
+    fn the_merge_queue_entry_conditions() {
+        let with = |f: fn(&mut Pull)| { let mut p = approved(1, "t1"); f(&mut p); queues(&[p]) };
+        let one = vec![("o/r".to_string(), vec![1])];
+        assert_eq!(with(|_| ()), one, "open, approved at its head, nothing pending, an Agent's");
+        assert_eq!(with(|p| p.assignees.clear()), one, "unassigned: the Operator's own pull request, say");
+        assert!(with(|p| p.draft = true).is_empty(), "a draft");
+        assert!(with(|p| p.assignees = vec!["op".into()]).is_empty(), "assigned to the Operator (an Escalation)");
+        assert!(with(|p| p.assignees.push("op".into())).is_empty(), "the Operator among others");
+        assert!(with(|p| p.reviewers = vec!["rev2".into()]).is_empty(), "a review request is open");
+        assert!(with(|p| p.reviewers = vec!["ann".into()]).is_empty(), "a human's too");
+        assert!(with(|p| p.rejected = true).is_empty(), "a reviewer's latest review requests changes");
+        assert!(with(|p| p.approved = None).is_empty(), "no completing approval");
+        assert!(with(|p| p.head = "h2".into()).is_empty(), "a push after the approval: out until it is approved again");
+        assert_eq!(with(|p| { p.head = "h2".into(); p.approved = Some(("t9".into(), "h2".into())) }), one, "approved again, at the new head");
+    }
+
+    #[test]
+    fn the_merge_queue_order_and_grouping() {
+        let at = |repo: &str, number: i64, approved_at: &str| Pull { repo: repo.into(), ..approved(number, approved_at) };
+        let pulls = [at("o/r", 1, "t3"), at("o/r", 2, "t1"), at("o/s", 3, "t2"), at("o/r", 4, "t1"), Pull { base: "trunk".into(), ..at("o/r", 5, "t2") }];
+        let want = vec![("o/r".to_string(), vec![2, 4, 5, 1]), ("o/s".to_string(), vec![3])];
+        assert_eq!(queues(&pulls), want, "by approval, not number (ties by number), one queue per repo whatever the base branch");
+        let mut reversed = pulls;
+        reversed.reverse();
+        assert_eq!(queues(&reversed), want, "whatever order Gitea listed them in");
     }
 }

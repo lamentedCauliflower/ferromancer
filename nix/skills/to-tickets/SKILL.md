@@ -34,7 +34,7 @@ Give each ticket its blockers: the tickets that must close before it can start. 
 Clone the Config Mirror (`git clone $(gt repo view ${REPO%/*}/config --json clone_url --jq .clone_url) ~/config`) and read each Agent's Role and description.
 
 - **Implementer:** exactly one per ticket, the implementer whose description best fits it.
-- **Reviewers:** the reviewers whose pull request review the ticket requires, in order, each a reviewer-Role Agent whose description fits. Name one unless the ticket needs more (a security-sensitive change may need a second). Every named reviewer must review before the pull request can merge, and the last one merges.
+- **Reviewers:** the reviewers whose pull request review the ticket requires, in order, each a reviewer-Role Agent whose description fits. Name one unless the ticket needs more (a security-sensitive change may need a second). They review in this order, and every one of them must approve before Ferromancer merges the pull request.
 
 Nobody fits: ask the Operator in a Chat Run, Escalate in a Task Run (comment what is missing, then `gt issue edit "$PRD" --repo "$REPO" --set-assignees "$OPERATOR"`, the account your prompt names) and stop before filing anything.
 
@@ -124,4 +124,4 @@ The end-to-end behaviour this ticket makes work, from the user's perspective, no
 2. <next reviewer's login, if any>
 ```
 
-`Reviewers` is the order the pull request requests them. Blockers are native, so the body holds none.
+`Reviewers` is the order the pull request requests them, which is the order they review in. Blockers are native, so the body holds none.

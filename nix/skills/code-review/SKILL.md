@@ -5,7 +5,7 @@ description: The code lens of a pull request review - judge the diff against thi
 
 # Code review
 
-A lens for the `review` skill: it says what a review of code looks for and what blocks. The `review` skill reads the pull request, does the Spec pass, submits the review and merges; this skill is its step 2 for code. Your findings go under the heading `## Standards`.
+A lens for the `review` skill: it says what a review of code looks for and what blocks. The `review` skill reads the pull request, does the Spec pass and submits the review; this skill is its step 2 for code. Your findings go under the heading `## Standards`.
 
 The standards are every file that documents how code is written here: `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, `CODING_STANDARDS.md`, `GLOSSARY.md`, `docs/adr/`, and the lint and format configuration. Run the repository's own checks (tests, lint, typecheck) in its environment, `devenv shell -- <command>` when it has a `devenv.nix`; a failing check is a finding.
 

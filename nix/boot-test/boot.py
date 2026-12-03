@@ -20,7 +20,7 @@ ferro.wait_for_unit("ferromancer.service")
 ferro.succeed("test $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1/) = 303")  # served, but behind the login
 count = "sudo -u ferromancer psql -d ferromancer -Atc 'select count(*), max(installed_on) from _sqlx_migrations'"
 before = ferro.succeed(count)
-assert before.startswith("17|"), before  # 0001 to 0017
+assert before.startswith("18|"), before  # 0001 to 0018
 ferro.systemctl("restart ferromancer")
 ferro.wait_for_open_port(8080)
 assert ferro.succeed(count) == before
@@ -121,15 +121,17 @@ assert ferro.succeed(writes) == before_writes, "a sweep wrote a team, membership
 ferro.fail("cd /tmp/agit-dev && git push origin HEAD:main")
 merge, ok = '{"Do":"merge"}', " | grep -q '^2'"
 ferro.fail(bot("rev", "/repos/ferro/r1/pulls/1/merge", merge) + ok)  # one approval required
-ferro.succeed(bot("rev", "/repos/ferro/r1/pulls/1/reviews", '{"event":"APPROVED"}') + ok)
-ferro.fail(bot("dev", "/repos/ferro/r1/pulls/1/merge", merge) + ok)  # approved, but not on the merge whitelist
-# A reviewer never pushes (ticket 92): the `**` rule's push whitelist leaves it out, so it can change no pull request branch and make no branch, yet it merges (next line). The implementer's push is the control.
+# A reviewer never pushes (ticket 92): the `**` rule's push whitelist leaves it out, so it can change no pull request branch and make no branch. The implementer's push is the control.
+# Before the approval below: once approved the pull request joins the Merge Queue, which merges it within a sweep and takes branch b with it.
 push = lambda n, ref: f"cd /tmp && rm -rf push-{n} && git clone -q http://{n}:$({tok.format(n)})@127.0.0.1/gitea/ferro/r1.git push-{n} && cd push-{n} && (git checkout -q {ref} 2>/dev/null || git checkout -q -b {ref}) && echo {n} > {n} && git add {n} && {git} commit -qm {n} && git push origin HEAD:refs/heads/{ref}"
 ferro.succeed(push("dev", "dev-new"))
 for ref in ["b", "rev-new"]:
     status, out = ferro.execute(push("rev", ref) + " 2>&1")
     assert status != 0 and f"Not allowed to push to protected branch {ref}" in out, out  # the clone worked; Gitea refuses the push
-ferro.succeed(bot("rev", "/repos/ferro/r1/pulls/1/merge", merge) + ok)
+ferro.succeed(bot("rev", "/repos/ferro/r1/pulls/1/reviews", '{"event":"APPROVED"}') + ok)
+ferro.fail(bot("dev", "/repos/ferro/r1/pulls/1/merge", merge) + ok)  # approved, but not on the merge whitelist
+ferro.fail(bot("rev", "/repos/ferro/r1/pulls/1/merge", merge) + ok)  # approved, and no reviewer may merge: Ferromancer does, from the Merge Queue (ADR 0005)
+ferro.wait_until_succeeds(op + "/repos/ferro/r1/pulls/1 | grep -q '\"merged\":true'")
 ferro.succeed(f"test $(curl -s -o /dev/null -w '%{{http_code}}' -u op:hunter2hunter2 {gitea}/repos/ferro/r1/branches/b) = 404")  # the merged pull request's head branch went with it (ticket 101)
 # A team that drifted is put back.
 reviewers = next(t["id"] for t in json.loads(ferro.succeed(op + "/orgs/ferro/teams")) if t["name"] == "role-reviewer")

@@ -1,13 +1,13 @@
 ---
 name: review
-description: Review a pull request through your lens skills (such as code-review) and against the ticket it closes, end with a formal Gitea review (approve or request changes), and merge when your approval completes the requirement. Use when a pull request requests your review in a Task Run, or the Operator asks you to review one in a Chat Run.
+description: Review a pull request through your lens skills (such as code-review) and against the ticket it closes, and end with a formal Gitea review (approve or request changes). Ferromancer merges once every reviewer approves. Use when a pull request requests your review in a Task Run, or the Operator asks you to review one in a Chat Run.
 ---
 
 # Review
 
 Review one pull request through your **lenses** (what you look for: code, docs, design, security) and the **Spec** (does it do what the ticket asked?). A change can pass one and fail another, so judge each on its own and never let one hide another. End with one formal review, approve or request changes, never a plain comment.
 
-`REPO` is `ORG/NAME` and `N` the pull request's number: in a Task Run your first message names them (`ORG/NAME#N`) and says whether more reviewers follow you, in a Chat Run the Operator does. Your token cannot list organisations, so take them from there. Your login is `git config user.name`.
+`REPO` is `ORG/NAME` and `N` the pull request's number: in a Task Run your first message names them (`ORG/NAME#N`), in a Chat Run the Operator does. Your token cannot list organisations, so take them from there. Your login is `git config user.name`.
 
 A Task Run's Workspace is the pull request's head, detached. In a Chat Run, get it:
 
@@ -45,7 +45,7 @@ Done when every acceptance criterion and every lens has a verdict.
 
 ## 3. Submit the review
 
-Fixes are the author's, made by their Rework (your token cannot push): a typo or a small slip is a requested change like any other. Request changes for what a lens says blocks, an acceptance criterion missing or wrong, or conflicts with the base branch (the author merges the base into the branch, never rebases). Every requested change is specific and actionable (`file:line`, what is wrong, what to do), because the author reworks from your review alone. Otherwise approve. The body has a section per lens, under the heading the lens names, then the Spec pass.
+Fixes are the author's, made by their Rework (your token cannot push): a typo or a small slip is a requested change like any other. Request changes for what a lens says blocks, or an acceptance criterion missing or wrong. You judge the diff, not whether it merges: a conflict with the base is settled in the Merge Queue. Every requested change is specific and actionable (`file:line`, what is wrong, what to do), because the author reworks from your review alone. Otherwise approve. The body has a section per lens, under the heading the lens names, then the Spec pass.
 
 ```sh
 gt pr review "$N" --repo "$REPO" --approve --body-file - <<'EOF_APPROVE'
@@ -61,31 +61,4 @@ To ask for changes, run `gt pr review "$N" --repo "$REPO" --request-changes --bo
 
 In a Chat Run, show the Operator the findings and your verdict first, and submit only after a yes (`ask_operator`, kind `confirm`).
 
-Done when the review is submitted. A request for changes ends your Run.
-
-## 4. Merge, when your approval completes the review
-
-Merge only as the last reviewer. Two things say who that is: your first message (no reviewer follows you) and the ticket's `## Reviewers` list (your login is the last). A pull request without a ticket has only the message. Both must say last, because Gitea refuses an early merge anyway. When they say others follow you, stop after approving. When they disagree, the pull request is malformed: Escalate (comment, then `gt pr edit "$N" --repo "$REPO" --set-assignees "$OPERATOR"`, the account your prompt names).
-
-```sh
-LAST=$(gt issue view "$TICKET" --repo "$REPO" --json body --jq .body | sed -n '/^## Reviewers/,/^## /{/^## /!p}' | sed -n 's/^[0-9][0-9]*\. *\([^ ]*\).*/\1/p' | tail -1)
-[ "$LAST" = "$(git config user.name)" ] && echo last || echo "not last: $LAST"
-```
-
-In a Chat Run, ask before merging (`ask_operator`, kind `confirm`). `--yes` answers gt's confirmation, which no terminal can. Merge the commit you reviewed, so a push after your review (the author's Rework) is not merged unseen. Gitea answers 405 "Please try again later" while it re-checks mergeability after a push or a rule change, so retry on that message alone, a few times:
-
-```sh
-for TRY in 1 2 3 4 5; do
-  if OUT=$(gt pr merge "$N" --repo "$REPO" --yes --match-head-commit "$(git rev-parse HEAD)" 2>&1); then echo merged; break; fi
-  case $OUT in
-    *"official review requests"*) echo "others still review"; break ;;
-    *"retry in a moment"*) echo "Gitea is re-checking: try $TRY"; sleep 5 ;;
-    *) echo "$OUT"; break ;;
-  esac
-done
-```
-
-- `merged`: done.
-- `others still review`: a reviewer still has to review, so the merge is theirs. Stop; your approval stands.
-- `Gitea is re-checking` after every try: read `gt pr view "$N" --repo "$REPO" --json mergeable --jq .mergeable`. `false` means the branch conflicts with its base: request changes as in step 3, say so and ask the author to merge the base. Otherwise Escalate.
-- Any other message, such as a head that moved since your review (exit code 6): read it. A moved head means new commits to review, so go back to step 1; anything else you Escalate.
+Done when the review is submitted, which ends your Run. You never merge: once every reviewer requested has approved, the pull request joins its repository's Merge Queue and Ferromancer merges it.
