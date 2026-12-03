@@ -1,0 +1,17 @@
+---
+name: coding-standards
+description: "Coding standards, a page per language of preferred patterns and anti-patterns. Use before writing, reworking or reviewing Rust, or a devenv (devenv.nix, devenv.yaml, its processes)."
+---
+
+# Coding standards
+
+The repository decides first: whatever its docs, its lint and format configuration, or its code throughout already settle, follow it. These pages decide what it leaves open.
+
+Read the page of each language your change touches, before writing:
+
+- Rust (`*.rs`, `Cargo.toml`): [rust.md](rust.md)
+- devenv (`devenv.nix`, `devenv.yaml`, starting a repository's processes): [devenv.md](devenv.md)
+
+Each rule leads with the target; a name in bold is a pattern or anti-pattern to recognise, in your own diff as in one you review.
+
+Done when each page's Done list holds for the change, and every other rule that bears on it holds or the pull request (or your review) names the rule and says why it does not.

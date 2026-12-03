@@ -472,7 +472,7 @@ list of attribute-tagged union with choices: builtin, github, inline
 
 
 
-A skill Ferromancer ships, by name: code-review, domain-modeling, grill-with-docs, implement, resolve, review, tdd, to-spec, to-tickets\.
+A skill Ferromancer ships, by name: code-review, coding-standards, domain-modeling, grill-with-docs, implement, resolve, review, tdd, to-spec, to-tickets\.
 
 
 
