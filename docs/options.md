@@ -905,7 +905,8 @@ Run could reach the host on its LAN address and every machine on its private net
 provider’s ` baseUrl ` that points at a machine on your network\. Every Run of every Agent, and every build a Run starts, can then connect to
 everything at that address on every port, so list only machines you would let any code a Run executes talk to: opening an address exposes
 every service on it, and a range exposes every machine in it\. It cannot open the VM’s gateway (` 10.0.2.2 `, which reaches the host’s
-loopback) or the VM’s own addresses, which stay closed\. The Nix daemon’s substituters and the backend are not affected: they do not run as
+loopback), the VM’s own addresses or any address of the host itself, loopback and its public addresses included: the host drops what the
+VM’s qemu connects to there (apart from DNS, port 53), whatever this option says, so a service Runs need must run on another machine\. The Nix daemon’s substituters and the backend are not affected: they do not run as
 a Run\.
 
 

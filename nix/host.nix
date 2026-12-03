@@ -83,6 +83,37 @@ let
       assertion = cfg.merger == null || !(cfg.agents ? ${cfg.merger}) || builtins.elem cfg.agents.${cfg.merger}.role [ "owner" "implementer" ];
       message = "services.ferromancer.merger: `${toString cfg.merger}` is ${if cfg.merger != null && cfg.agents ? ${cfg.merger} then "a ${cfg.agents.${cfg.merger}.role}" else "not an Agent"}, which cannot push; the Merger must be an owner or an implementer.";
     }];
+  # Ticket 138. qemu's user-mode NIC opens a Run's connection from the host itself, so the host's own addresses (loopback included, which the
+  # host's firewall trusts, and the global ones it would keep from the internet) answer a Run. This drops qemu's new connections to any local
+  # address, in both families, except port 53: slirp forwards the guest's DNS to the nameservers in the host's /etc/resolv.conf, often a local stub.
+  # Only new connections: replies on the forwarded port's inbound ones (`http://localhost`, or from the LAN) are established.
+  # qemu's uid is whoever `microvm@` runs as: read from the unit, not assumed (microvm.nix's `user`).
+  qemuUser = config.systemd.services."microvm@".serviceConfig.User;
+  hostTable = "ferromancer-host";
+  hostFirewallRules = pkgs.writeTextFile {
+    name = "ferromancer-host-firewall.nft";
+    # The table has its own, so no firewall of the host is touched or switched to nftables: it coexists with the iptables firewall's
+    # (separate tables, each base chain runs and a drop in any wins) and with the nftables one's. The `add` then `delete` makes the one
+    # transaction work whether or not the table exists, so start and reload are the same command.
+    text = ''
+      add table inet ${hostTable}
+      delete table inet ${hostTable}
+      table inet ${hostTable} {
+        chain output {
+          type filter hook output priority filter; policy accept;
+          meta skuid "${qemuUser}" fib daddr type local tcp dport 53 accept
+          meta skuid "${qemuUser}" fib daddr type local udp dport 53 accept
+          meta skuid "${qemuUser}" fib daddr type local ct state new drop
+        }
+      }
+    '';
+    # As the nixpkgs nftables module checks its ruleset; the user's name does not resolve in the build sandbox, a number does.
+    checkPhase = ''
+      sed 's/skuid "${qemuUser}"/skuid 0/' "$target" > ruleset.conf
+      LD_PRELOAD=${pkgs.buildPackages.lklWithFirewall.lib}/lib/liblkl-hijack.so ${pkgs.buildPackages.nftables}/bin/nft --check --file ruleset.conf
+    '';
+  };
+  nft = lib.getExe pkgs.nftables;
   copySecrets = pkgs.writeShellApplication {
     name = "ferromancer-copy-secrets";
     runtimeInputs = [ pkgs.coreutils pkgs.findutils ];
@@ -235,7 +266,8 @@ in
         provider's `baseUrl` that points at a machine on your network. Every Run of every Agent, and every build a Run starts, can then connect to
         everything at that address on every port, so list only machines you would let any code a Run executes talk to: opening an address exposes
         every service on it, and a range exposes every machine in it. It cannot open the VM's gateway (`10.0.2.2`, which reaches the host's
-        loopback) or the VM's own addresses, which stay closed. The Nix daemon's substituters and the backend are not affected: they do not run as
+        loopback), the VM's own addresses or any address of the host itself, loopback and its public addresses included: the host drops what the
+        VM's qemu connects to there (apart from DNS, port 53), whatever this option says, so a service Runs need must run on another machine. The Nix daemon's substituters and the backend are not affected: they do not run as
         a Run.
       '';
     };
@@ -324,6 +356,28 @@ in
       requires = [ "ferromancer-secrets.service" ];
       after = [ "ferromancer-secrets.service" ];
       overrideStrategy = "asDropin";
+    };
+
+    # The rule above, loaded before qemu starts and kept for as long as it runs (ticket 138). The Ferro does not start without it, and stops if
+    # it is stopped. A host whose nftables firewall flushes the whole ruleset (`networking.nftables.flushRuleset`, on a reload or a restart)
+    # takes the table with it, so a reload or restart of nftables.service reloads or restarts this one, which comes after it.
+    systemd.services.ferromancer-host-firewall = {
+      description = "Keep the Ferro's qemu from the host's own addresses";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "nftables.service" ];
+      partOf = [ "nftables.service" ];
+      unitConfig.ReloadPropagatedFrom = [ "nftables.service" ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        ExecStart = "${nft} -f ${hostFirewallRules}";
+        ExecReload = "${nft} -f ${hostFirewallRules}";
+        ExecStop = "-${nft} delete table inet ${hostTable}";
+      };
+    };
+    systemd.services."microvm@ferro" = {
+      requires = [ "ferromancer-host-firewall.service" ];
+      after = [ "ferromancer-host-firewall.service" ];
     };
 
     # qemu runs as the unprivileged microvm user.

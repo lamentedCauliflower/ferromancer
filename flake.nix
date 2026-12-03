@@ -480,6 +480,37 @@ ${failures ./nix/dev-vm-example.nix}";
             let r = (hostWith { services.ferromancer.runAllowedAddresses = [ "192.168.1.20" "10.1.0.0/16" "fd00::5" ]; }).config.microvm.vms.ferro.config.config.networking.nftables.tables.ferro-runs.content;
             in lib.hasInfix "meta skgid 30000 ip daddr { 192.168.1.20, 10.1.0.0/16 } accept" r && lib.hasInfix "meta skgid 30000 ip6 daddr { fd00::5 } accept" r;
           pkgs.runCommand "run-firewall" { } "touch $out";
+        # Ticket 138: the host's own table that drops qemu's new connections to the host's own addresses (not the guest's: nix/host.nix). Its text is
+        # built (and so `nft --check`ed, with the user as a number) in the check's own derivation, not read at evaluation.
+        host-firewall-rules =
+          let
+            svc = host.config.systemd.services;
+            unit = svc.ferromancer-host-firewall;
+            file = lib.last (lib.splitString " " unit.serviceConfig.ExecStart);
+          in
+          # qemu's uid is the one `microvm@` runs as (microvm.nix's `user`), the one the rules name.
+          assert svc."microvm@".serviceConfig.User == "microvm";
+          # The Ferro starts after the rules and not without them; a flush by the nftables firewall (reload, restart) loads them again.
+          assert svc."microvm@ferro".requires == [ "ferromancer-host-firewall.service" ] && svc."microvm@ferro".after == [ "ferromancer-host-firewall.service" ];
+          assert unit.serviceConfig.ExecReload == unit.serviceConfig.ExecStart;
+          assert unit.after == [ "nftables.service" ] && unit.partOf == [ "nftables.service" ] && unit.unitConfig.ReloadPropagatedFrom == [ "nftables.service" ];
+          # It enables no firewall of the host's: no `networking.nftables` option is set by the module.
+          assert !host.config.networking.nftables.enable;
+          pkgs.runCommand "host-firewall-rules" { inherit file; } ''
+            for r in \
+              'add table inet ferromancer-host' \
+              'delete table inet ferromancer-host' \
+              'type filter hook output priority filter; policy accept;' \
+              'meta skuid "microvm" fib daddr type local tcp dport 53 accept' \
+              'meta skuid "microvm" fib daddr type local udp dport 53 accept' \
+              'meta skuid "microvm" fib daddr type local ct state new drop'; do
+              grep -qxF "$r" <(sed 's/^ *//' $file) || { echo "missing: $r" >&2; cat $file >&2; exit 1; }
+            done
+            # Only the one drop, only for new connections, and the accepts come first.
+            [ "$(grep -c drop $file | tr -d ' ')" = 1 ] && [ "$(grep -n 'dport 53 accept' $file | head -1 | cut -d: -f1)" -lt "$(grep -n drop $file | cut -d: -f1)" ]
+            touch $out
+          '';
+        host-firewall = import ./nix/host-firewall-test.nix { inherit self pkgs; };
         # Secrets reach the guest through a read-only share of a root-only copy of the declared files
         # and systemd credentials, never the store, and never the rest of the host's secrets directory.
         secrets-share =
