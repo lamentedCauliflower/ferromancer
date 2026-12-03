@@ -153,6 +153,7 @@ ferro.succeed(op + prot + " | grep -q '\"enable_push\":false'")
 # Without it, the owner is refused, and can neither push to main nor merge into it, even approved.
 ferro.succeed(bot("boss", prot, '{"required_approvals":0}') + " -X PATCH | grep -q 403")
 ferro.succeed(bot("boss", prot, "") + " -X DELETE | grep -q 403")
+ferro.succeed(op + "/repos/ferro/r1/issues/2 -X PATCH -d '{\"assignees\":[\"op\"]}'")  # the Operator's, so out of the Merge Queue: the sweep cannot merge it before the owner tries
 ferro.succeed(bot("rev", "/repos/ferro/r1/pulls/2/reviews", '{"event":"APPROVED"}') + ok)
 ferro.fail(bot("boss", "/repos/ferro/r1/pulls/2/merge", merge) + ok)
 ferro.fail(f"cd /tmp && rm -rf own && git clone -q http://boss:$({tok.format('boss')})@127.0.0.1/gitea/ferro/r1.git own && cd own && echo x > x && git add x && {git} commit -qm x && git push origin HEAD:main")
