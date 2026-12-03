@@ -53,6 +53,11 @@ pub struct Pull {
     pub approved: Option<(String, String)>,
     /// Some reviewer's latest undismissed review requests changes, whoever came after it.
     pub rejected: bool,
+    /// The reviewers with a standing approval: each one's latest undismissed review, of those that approve or request changes, approves.
+    pub approvers: Vec<String>,
+    /// The logins in its ticket's `## Reviewers` (the ticket is the `Closes #n` of its description, `scheduler::ticket_reviewers`), in order. Read only for a pull request
+    /// that meets every other entry condition of the Merge Queue (`eligible`), else empty; empty too when it has no ticket, the ticket no such section, or the section no one.
+    pub ticket_reviewers: Vec<String>,
     /// When the Merger last handed it back (`scheduler::handed_back`: the Operator's dismissal of its approvals, in the timeline), seconds since the epoch, while it has
     /// no standing approval again; read with `events`, so a restart loses nothing.
     pub handed_back: Option<i64>,
@@ -67,6 +72,8 @@ pub const REWORK_CAP: usize = 3;
 
 /// Seconds a pull request's review requests must have been quiet before a review Run starts on it. Gitea adds the requests of one call (`gt pr create --reviewer a,b`)
 /// one at a time and shows no mark of where such a batch ends, so a sweep in between sees only the first reviewers (ticket 96). Event times are whole seconds, so the quiet is at least one second short of this; the gap between two requests of one call is milliseconds.
+/// A request set that is still short after the quiet (the implementer died between two requests, or asked for too few) starts the reviews there are; what catches it is
+/// the Merge Queue, which admits a pull request only once every reviewer its ticket names has approved, and Escalates one that is short with no request open (merge-queue 06).
 pub const REQUESTS_SETTLE: i64 = 5;
 
 /// The latest Task Run of an Agent on an item that was neither interrupted nor cancelled (either was cut short, so a Rework it was started for is still owed),
@@ -255,12 +262,30 @@ pub fn runnable<'a>(
     Startable { items, capped }
 }
 
-/// Whether `p` is in its repository's Merge Queue (ADR 0005): open (the snapshot lists only open ones) and not a draft, not assigned to the Operator,
-/// with no review request open, no reviewer's latest review requesting changes, and its completing approval given on its current head, so a push
-/// after that approval keeps it out until it is approved again. Except while a Run holds a Claim on it (`claimed`): a Resolution's push moves the head
-/// away from the approved commit, and the pull request must stay at the front until Ferromancer has acted on it, or the next would merge under it.
-fn queued(p: &Pull, operator: &str, claimed: bool) -> bool {
+/// Whether `p` meets every entry condition of its repository's Merge Queue (ADR 0005) but the ticket's reviewers (`missing`): open (the snapshot lists only open ones)
+/// and not a draft, not assigned to the Operator, with no review request open, no reviewer's latest review requesting changes, and its completing approval given on
+/// its current head, so a push after that approval keeps it out until it is approved again. Except while a Run holds a Claim on it (`claimed`): a Resolution's push
+/// moves the head away from the approved commit, and the pull request must stay at the front until Ferromancer has acted on it, or the next would merge under it.
+pub fn eligible(p: &Pull, operator: &str, claimed: bool) -> bool {
     !p.draft && !p.assignees.iter().any(|a| a == operator) && p.reviewers.is_empty() && !p.rejected && p.approved.as_ref().is_some_and(|(_, commit)| claimed || *commit == p.head)
+}
+
+/// The reviewers its ticket names that have no standing approval (ticket 50 had the last reviewer check this; Ferromancer merges now, merge-queue 06). Nothing is named
+/// when it has no ticket, the ticket no `## Reviewers` section or the section no one, and then nothing is missing. Logins compare without case, as Gitea's do.
+fn missing(p: &Pull) -> Vec<&str> {
+    p.ticket_reviewers.iter().map(String::as_str).filter(|n| !p.approvers.iter().any(|a| a.eq_ignore_ascii_case(n))).collect()
+}
+
+/// Whether `p` is in its repository's Merge Queue: `eligible`, and every reviewer its ticket names has approved.
+fn queued(p: &Pull, operator: &str, claimed: bool) -> bool {
+    eligible(p, operator, claimed) && missing(p).is_empty()
+}
+
+/// The pull requests that would be in a Merge Queue but for the reviewers their ticket names that have not approved, with those reviewers: each is Escalated
+/// (`scheduler::escalate`), as no request is open to wait for (the implementer requested too few, or one was dropped). Not one a Run holds a Claim on.
+pub fn short_of_reviewers<'a>(pulls: &'a [Pull], operator: &str, claims: &HashSet<(String, i64)>) -> Vec<(&'a Pull, Vec<&'a str>)> {
+    pulls.iter().filter(|p| !claims.contains(&(p.repo.clone(), p.number)) && eligible(p, operator, false))
+        .map(|p| (p, missing(p))).filter(|(_, m)| !m.is_empty()).collect()
 }
 
 /// Every repository's Merge Queue, derived from the snapshot and the Claims alone (ADR 0004): its queued pull requests, oldest completing approval first (ties by number),
@@ -288,7 +313,7 @@ mod tests {
 
     fn pull(number: i64) -> Pull {
         Pull { repo: "o/r".into(), number, title: "t".into(), url: "u".into(), created: format!("2026-01-0{number}T00:00:00Z"), draft: false, reviewers: vec!["rev".into()], assignees: vec![], branch: "feat".into(), changes_requested: None, events: vec![], edits: vec![], last_request: 0, reworks: 0,
-            head: "h".into(), base: "main".into(), approved: None, rejected: false, handed_back: None }
+            head: "h".into(), base: "main".into(), approved: None, rejected: false, approvers: vec![], ticket_reviewers: vec![], handed_back: None }
     }
 
     fn numbers(issues: &[Issue], claims: &[(&str, i64)]) -> Vec<i64> {
@@ -397,7 +422,8 @@ mod tests {
         assert!(requested(&["rev2", "rev"], 1).is_empty(), "the whole set too: the sweep cannot tell, so it waits as well");
         assert_eq!(requested(&["rev2", "rev"], REQUESTS_SETTLE), ["rev2"], "quiet long enough: the first");
         assert_eq!(requested(&["rev"], 1_000), ["rev"], "a request that has stood for long");
-        // The bound: reviewers that never all arrive do not hold the pull request for ever. After the quiet it starts with the requests there are.
+        // The bound: reviewers that never all arrive do not hold the pull request for ever. After the quiet it starts with the requests there are; once they have
+        // approved, the ticket's other reviewers are missing and the Merge Queue Escalates it (`every_reviewer_the_ticket_names_must_have_approved_to_join_the_merge_queue`).
         assert_eq!(requested(&["rev2"], REQUESTS_SETTLE + 60), ["rev2"], "the second never arrived");
         assert_eq!(requested(&["rev"], NOW), ["rev"], "no request event seen (0): nothing to wait for");
     }
@@ -661,6 +687,45 @@ mod tests {
         assert!(with(|p| p.approved = None).is_empty(), "no completing approval");
         assert!(with(|p| p.head = "h2".into()).is_empty(), "a push after the approval: out until it is approved again");
         assert_eq!(with(|p| { p.head = "h2".into(); p.approved = Some(("t9".into(), "h2".into())) }), one, "approved again, at the new head");
+    }
+
+    /// Pull request 1, approved at its head, whose ticket names `named` and whose standing approvals are `approvers`.
+    fn ticketed(named: &[&str], approvers: &[&str]) -> Pull {
+        let own = |l: &[&str]| l.iter().map(|s| s.to_string()).collect();
+        Pull { ticket_reviewers: own(named), approvers: own(approvers), ..approved(1, "t1") }
+    }
+
+    /// Whether `p` is in its Merge Queue, and who it is short of (what its Escalation names).
+    fn joining(p: Pull) -> (bool, Vec<String>) {
+        let short = short_of_reviewers(std::slice::from_ref(&p), "op", &HashSet::new());
+        (!queues(std::slice::from_ref(&p)).is_empty(), short.iter().flat_map(|(_, m)| m.iter().map(|r| r.to_string())).collect())
+    }
+
+    /// Merge-queue 06: the ticket's `## Reviewers` are all needed, whoever was requested. Every named reviewer approved joins the queue; one missing keeps it out and
+    /// names it for an Escalation, unless a review request is open (it is under review: left alone); no ticket, no section or a section naming no one is today's rule.
+    #[test]
+    fn every_reviewer_the_ticket_names_must_have_approved_to_join_the_merge_queue() {
+        let short = |m: &[&str]| m.iter().map(|r| r.to_string()).collect::<Vec<_>>();
+        assert_eq!(joining(ticketed(&["rev2", "rev"], &["rev", "rev2"])), (true, vec![]), "every named reviewer approved");
+        assert_eq!(joining(ticketed(&["rev"], &["rev", "rev2"])), (true, vec![]), "an approval nobody named does no harm");
+        assert_eq!(joining(ticketed(&["rev2", "rev"], &["rev"])), (false, short(&["rev2"])), "one missing: out of the queue and named");
+        assert_eq!(joining(ticketed(&["rev2", "rev", "rev3"], &["rev"])), (false, short(&["rev2", "rev3"])), "each missing one is named, in the ticket's order");
+        assert_eq!(joining(ticketed(&["rev2"], &[])), (false, short(&["rev2"])), "none approved (the completing approval is someone's, not a named one's)");
+        assert_eq!(joining(ticketed(&["Rev"], &["rev"])), (true, vec![]), "logins compare without case, as Gitea's do");
+        // A stale approval is no approval: the scheduler leaves out of `approvers` a dismissed one, and one a request for changes came after.
+        assert_eq!(joining(ticketed(&["rev2", "rev"], &["rev2"])), (false, short(&["rev"])), "rev's was dismissed or superseded, so it is not among the approvers");
+        // No ticket, no section, a section naming no one: nothing named, today's rule.
+        assert_eq!(joining(ticketed(&[], &["rev"])), (true, vec![]), "no ticket, no `## Reviewers` section, or one that names no one");
+        // The other entry conditions come first: a pull request still under review, or out of the queue for another reason, is not Escalated for the ticket.
+        let with = |f: fn(&mut Pull)| { let mut p = ticketed(&["rev2", "rev"], &["rev"]); f(&mut p); joining(p) };
+        assert_eq!(with(|p| p.reviewers = vec!["rev2".into()]), (false, vec![]), "a review request is open: left alone");
+        assert_eq!(with(|p| p.rejected = true), (false, vec![]), "a request for changes stands");
+        assert_eq!(with(|p| p.head = "h2".into()), (false, vec![]), "pushed since the approval");
+        assert_eq!(with(|p| p.draft = true), (false, vec![]), "a draft");
+        assert_eq!(with(|p| p.assignees = vec!["op".into()]), (false, vec![]), "already the Operator's: Escalated once is enough");
+        // A Claim on it (a Resolution) is not the time to Escalate it.
+        let claims = HashSet::from([("o/r".to_string(), 1)]);
+        assert!(short_of_reviewers(&[ticketed(&["rev2"], &["rev"])], "op", &claims).is_empty());
     }
 
     #[test]

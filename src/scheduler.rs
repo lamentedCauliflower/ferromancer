@@ -45,6 +45,13 @@ pub async fn sweep(cfg: &Config, db: &PgPool, supervisor: &Arc<Supervisor>, ui: 
             eprintln!("escalating {repo}#{number} failed: {e}");
         }
     }
+    // A pull request that would be in a Merge Queue but for a reviewer its ticket names who has not approved, with no request open to wait for, is Escalated naming them.
+    for (p, missing) in runnable::short_of_reviewers(&pulls, &g.operator, &claims) {
+        escalated.insert((p.repo.as_str(), p.number));
+        if let Err(e) = escalate(&g, &p.repo, p.number, &format!("its ticket's `## Reviewers` names {} who {} not approved, so it cannot join the Merge Queue.", missing.join(", "), if missing.len() == 1 { "has" } else { "have" })).await {
+            eprintln!("escalating {}#{} failed: {e}", p.repo, p.number);
+        }
+    }
     // Each Merge Queue's front, and nothing behind it, so a repository's next pull request never merges ahead of its front. A front a Run holds a
     // Claim on (a Resolution, whose push the queue keeps at the front, `runnable::merge_queues`), or that this sweep just Escalated, waits for a later sweep.
     // A front that conflicts is Runnable for the Merger (`conflicted`); with no Merger it is Escalated.
@@ -340,18 +347,65 @@ fn edits(item: &Value, timeline: &[Value]) -> Vec<(String, String)> {
     std::iter::once((stamp(item), String::new())).chain(edited.map(|c| (stamp(c), c["user"]["login"].as_str().unwrap_or_default().to_string()))).collect()
 }
 
+/// Each reviewer's latest undismissed review of those that approve or request changes, by login (`reviews` oldest first, as Gitea lists them).
+fn latest_verdicts(reviews: &[Value]) -> HashMap<&str, &str> {
+    let mut latest = HashMap::new();
+    for r in reviews.iter().filter(|r| r["dismissed"] != true && matches!(r["state"].as_str(), Some("APPROVED" | "REQUEST_CHANGES"))) {
+        latest.insert(r["user"]["login"].as_str().unwrap_or_default(), r["state"].as_str().unwrap_or_default());
+    }
+    latest
+}
+
 /// What a pull request's reviews (oldest first, as Gitea lists them) say for its Merge Queue: the completing approval, the latest undismissed official one
 /// (the reviewer team's, ticket 79), as (when, the commit it was given on); and whether any reviewer's latest undismissed approval or request for
 /// changes is a request for changes.
 fn verdicts(reviews: &[Value]) -> (Option<(String, String)>, bool) {
-    let standing = || reviews.iter().filter(|r| r["dismissed"] != true);
-    let approved = standing().rfind(|r| r["official"] == true && r["state"] == "APPROVED")
+    let approved = reviews.iter().filter(|r| r["dismissed"] != true).rfind(|r| r["official"] == true && r["state"] == "APPROVED")
         .map(|r| (r["submitted_at"].as_str().unwrap_or_default().to_string(), r["commit_id"].as_str().unwrap_or_default().to_string()));
-    let mut latest: HashMap<&str, &Value> = HashMap::new();
-    for r in standing().filter(|r| matches!(r["state"].as_str(), Some("APPROVED" | "REQUEST_CHANGES"))) {
-        latest.insert(r["user"]["login"].as_str().unwrap_or_default(), &r["state"]);
+    (approved, latest_verdicts(reviews).values().any(|s| *s == "REQUEST_CHANGES"))
+}
+
+/// The reviewers with a standing approval (merge-queue 06): their latest undismissed review, of those that approve or request changes, approves. A later request for
+/// changes, or the dismissal of the approval, takes the reviewer out; a comment or a request for review does not.
+fn approvers(reviews: &[Value]) -> Vec<String> {
+    latest_verdicts(reviews).into_iter().filter(|(_, s)| *s == "APPROVED").map(|(login, _)| login.to_string()).collect()
+}
+
+/// The number of the ticket a pull request closes: the `implement` skill's `sed -n 's/^Closes #\([0-9][0-9]*\).*/\1/p' | head -n1` on its description, the first line
+/// that begins `Closes #` and a number. A test runs that `sed` on the same descriptions (`the_rust_parse_is_the_skills_sed`), which keeps the two in step.
+fn closes(body: &str) -> Option<&str> {
+    body.lines().find_map(|l| Some(l.strip_prefix("Closes #")?.split(|c: char| !c.is_ascii_digit()).next()?).filter(|n| !n.is_empty()))
+}
+
+/// The logins in a ticket's `## Reviewers` section, in order, as the `implement` skill parses it: the lines after a `## Reviewers` heading up to the next `## ` heading,
+/// each `<number>. <login>` taken for its login (the first word after the number), whatever follows it; anything else in the section is skipped. A section that names no one
+/// gives none. `lines` also drops the `\r` of a CRLF line ending, which `sed` would keep in the login: the skill would then request a reviewer that does not exist.
+fn reviewers_named(body: &str) -> Vec<String> {
+    let mut inside = false;
+    let mut named = vec![];
+    for line in body.lines() {
+        if inside {
+            if line.starts_with("## ") {
+                inside = false;
+            } else if let Some(rest) = line.trim_start_matches(|c: char| c.is_ascii_digit()).strip_prefix('.').filter(|_| line.starts_with(|c: char| c.is_ascii_digit())) {
+                named.extend(Some(rest.trim_start_matches(' ').split(' ').next().unwrap_or_default()).filter(|l| !l.is_empty()).map(String::from));
+            }
+        } else if line.starts_with("## Reviewers") {
+            inside = true;
+        }
     }
-    (approved, latest.values().any(|s| *s == "REQUEST_CHANGES"))
+    named
+}
+
+/// The reviewers the ticket of a pull request (`Closes #n` in its description, `body`, in the same repository) names, in order; none when it has no ticket, the ticket cannot
+/// be found (deleted, or not in this repository) or it has no reviewers. Costs one request, so the snapshot asks only for a pull request that would otherwise join a Merge Queue.
+async fn ticket_reviewers(g: &Gitea, repo: &str, body: &Value) -> Result<Vec<String>> {
+    let Some(n) = body.as_str().and_then(closes) else { return Ok(vec![]) };
+    let answer = g.as_operator(Method::GET, &format!("/repos/{repo}/issues/{n}")).send().await?;
+    if answer.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(vec![]);
+    }
+    Ok(reviewers_named(answer.error_for_status()?.json::<Value>().await?["body"].as_str().unwrap_or_default()))
 }
 
 /// Every open issue and pull request of the org's repos. Blockers and closing pull requests are fetched only for issues that could be Runnable.
@@ -442,7 +496,7 @@ async fn repo_snapshot(g: &Gitea, cfg: &Config, db: &PgPool, repo: &str, no_pull
             Some(at) => Some(epoch(db, at).await?),
             None => None,
         };
-        pulls.push(Pull {
+        let mut pull = Pull {
             repo: repo.into(),
             number,
             title: p["title"].as_str().unwrap_or_default().into(),
@@ -456,13 +510,20 @@ async fn repo_snapshot(g: &Gitea, cfg: &Config, db: &PgPool, repo: &str, no_pull
             base: p["base"]["ref"].as_str().unwrap_or_default().into(),
             approved,
             rejected,
+            approvers: approvers(&reviews),
+            ticket_reviewers: vec![],
             handed_back,
             changes_requested,
             events,
             edits,
             last_request,
             reworks,
-        });
+        };
+        // The ticket's reviewers (merge-queue 06) only for a pull request that would otherwise join a Merge Queue: at most one request per such pull request per sweep.
+        if runnable::eligible(&pull, &g.operator, false) {
+            pull.ticket_reviewers = ticket_reviewers(g, repo, &p["body"]).await?;
+        }
+        pulls.push(pull);
     }
     Ok((issues, pulls))
 }
@@ -735,6 +796,65 @@ mod tests {
         assert_eq!(verdicts(&[r("rev", "REQUEST_CHANGES", true, true, "t1", "a"), r("rev2", "APPROVED", true, false, "t2", "b")]), (ok("t2", "b"), false), "the request for changes was dismissed");
         assert_eq!(verdicts(&[r("rev", "APPROVED", true, false, "t1", "a"), r("rev", "COMMENT", true, false, "t2", "b"), r("rev", "REQUEST_REVIEW", true, false, "t3", "b")]).0, ok("t1", "a"), "a comment or a request is no verdict");
         assert!(verdicts(&[r("ann", "REQUEST_CHANGES", false, false, "t1", "a"), r("rev", "APPROVED", true, false, "t2", "a")]).1, "anyone's standing request for changes counts");
+    }
+
+    #[test]
+    fn approvers_are_the_reviewers_whose_latest_undismissed_verdict_approves() {
+        let r = |by: &str, state: &str, dismissed: bool| json!({ "user": { "login": by }, "state": state, "dismissed": dismissed });
+        let sorted = |reviews: &[Value]| { let mut a = approvers(reviews); a.sort(); a };
+        assert!(sorted(&[]).is_empty());
+        assert_eq!(sorted(&[r("rev", "APPROVED", false), r("rev2", "APPROVED", false)]), ["rev", "rev2"], "every named reviewer approved");
+        assert_eq!(sorted(&[r("rev", "APPROVED", false)]), ["rev"], "one missing");
+        assert!(sorted(&[r("rev", "APPROVED", true)]).is_empty(), "stale: dismissed");
+        assert!(sorted(&[r("rev", "APPROVED", false), r("rev", "REQUEST_CHANGES", false)]).is_empty(), "stale: superseded by its request for changes");
+        assert_eq!(sorted(&[r("rev", "APPROVED", false), r("rev", "REQUEST_CHANGES", true)]), ["rev"], "a dismissed request for changes supersedes nothing");
+        assert_eq!(sorted(&[r("rev", "REQUEST_CHANGES", false), r("rev", "APPROVED", false)]), ["rev"], "approved since");
+        assert_eq!(sorted(&[r("rev", "APPROVED", false), r("rev", "COMMENT", false), r("rev", "REQUEST_REVIEW", false)]), ["rev"], "a comment or a request is no verdict");
+    }
+
+    #[test]
+    fn a_ticket_and_its_reviewers_are_read_as_the_implement_skill_reads_them() {
+        assert_eq!(closes("Closes #12\n\nthe change"), Some("12"));
+        assert_eq!(closes("the change\n\nCloses #7 and more\nCloses #8"), Some("7"), "the first line that has one");
+        assert_eq!(closes("see Closes #7"), None, "at the start of a line");
+        assert_eq!(closes("Closes #\nCloses #x"), None, "a number");
+        assert_eq!(closes("Closes org/other#7"), None, "the same repository");
+        assert_eq!(closes(""), None, "no description");
+        let body = "## What to build\n\nA file.\n\n## Reviewers\n\n1. rev2\n2.   rev (first pass)\n   3. nope\nthree. nope\n10. rev3\n\n## Notes\n\n1. not.me\n";
+        assert_eq!(reviewers_named(body), ["rev2", "rev", "rev3"], "numbered lines of the section only, the login the first word after the number");
+        assert!(reviewers_named("## What to build\n\n1. rev\n").is_empty(), "no section");
+        assert!(reviewers_named("## Reviewers\n\nnone yet\n\n## Notes\n").is_empty(), "a section that names no one");
+        assert!(reviewers_named("## Reviewers\n\n1. \n2.\n").is_empty(), "numbers with no login");
+        assert_eq!(reviewers_named("## Reviewers\r\n\r\n1. rev\r\n"), ["rev"], "CRLF line endings");
+        assert_eq!(reviewers_named("## Reviewers\n1. a\n## Reviewers\n1. b\n## X\n1. c\n"), ["a"], "an `## ` line ends the section, as in the skill's range; the heading `## Reviewers` is one");
+    }
+
+    /// Merge-queue 06 keeps the Rust parse in step with the `implement` skill's `sed` by running the skill's own pipelines, as they stand in SKILL.md, over the
+    /// descriptions and comparing: a change to either that the other does not follow fails here.
+    #[test]
+    fn the_rust_parse_is_the_skills_sed() {
+        let skill = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/nix/skills/implement/SKILL.md")).unwrap();
+        // The pipeline after `--jq .body | ` in the first line that starts with `lead`, up to its closing `)`, run over `$BODY`.
+        let pipeline = |lead: &str| {
+            let line = skill.lines().map(str::trim_start).find(|l| l.starts_with(lead)).unwrap_or_else(|| panic!("no `{lead}` in the skill"));
+            let (_, rest) = line.split_once(".body | ").unwrap();
+            let rest = rest.strip_suffix(')').unwrap().to_string();
+            move |body: &str| {
+                let out = std::process::Command::new("sh").args(["-c", &format!("printf %s \"$BODY\" | {rest}")]).env("BODY", body).output().expect("sh not on PATH");
+                assert!(out.status.success(), "{rest}: {}", String::from_utf8_lossy(&out.stderr));
+                String::from_utf8(out.stdout).unwrap().trim_end().to_string()
+            }
+        };
+        let (sed_closes, sed_reviewers) = (pipeline("TICKET=$(gt pr view"), pipeline("REVIEWERS=$(gt issue view"));
+        for body in ["Closes #12\n\nthe change", "the change\n\nCloses #7 and more\nCloses #8", "see Closes #7", "Closes #\nCloses #x\nCloses #5", "", "Closes #3\n"] {
+            assert_eq!(closes(body).unwrap_or_default(), sed_closes(body), "{body:?}");
+        }
+        for body in [
+            "## What to build\n\nA file.\n\n## Reviewers\n\n1. rev2\n2.   rev (first pass)\n   3. nope\nthree. nope\n10. rev3\n\n## Notes\n\n1. not.me\n",
+            "## What to build\n\n1. rev\n", "## Reviewers\n\nnone yet\n\n## Notes\n", "## Reviewers\n\n1. rev\n2. rev2", "## Reviewers\n1. a\n## Reviewers\n1. b\n## X\n1. c\n", "## Reviewers\n\n1. a, b\n2.c\n", "",
+        ] {
+            assert_eq!(reviewers_named(body).join(","), sed_reviewers(body), "{body:?}");
+        }
     }
 
     #[test]

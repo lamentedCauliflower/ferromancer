@@ -80,7 +80,7 @@ The Merger returning the pull request at the front of a Merge Queue to its autho
 _Avoid_: rejection, bounce
 
 **Merge Queue**:
-A repository's line of pull requests approved at their current head, with no review request open and none asking for changes, merged by Ferromancer one at a time in the order they joined it. While the pull request at its front is being merged, Ferromancer merges nothing else in that repository.
+A repository's line of pull requests approved at their current head, with no review request open and none asking for changes, and approved by every reviewer the ticket names (when it has a `## Reviewers` section), merged by Ferromancer one at a time in the order they joined it. While the pull request at its front is being merged, Ferromancer merges nothing else in that repository.
 _Avoid_: merge train, queue (unqualified)
 
 **Merger**:

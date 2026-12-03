@@ -61,4 +61,4 @@ To ask for changes, run `gt pr review "$N" --repo "$REPO" --request-changes --bo
 
 In a Chat Run, show the Operator the findings and your verdict first, and submit only after a yes (`ask_operator`, kind `confirm`).
 
-Done when the review is submitted, which ends your Run. You never merge: once every reviewer requested has approved, the pull request joins its repository's Merge Queue and Ferromancer merges it.
+Done when the review is submitted, which ends your Run. You never merge: once every reviewer requested has approved (and every one the ticket's `## Reviewers` names, which Ferromancer checks itself), the pull request joins its repository's Merge Queue and Ferromancer merges it.

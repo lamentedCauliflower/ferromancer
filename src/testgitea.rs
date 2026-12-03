@@ -1084,6 +1084,48 @@ mod tests {
         passes_until_merged(&mut ferro, 0, "mp", number).await;
     }
 
+    /// Merge-queue 06: Ferromancer checks the ticket's `## Reviewers` before it merges (ticket 50's check, restored). The ticket names `rev` then `rev2`, and the pull
+    /// request (`Closes #1`) requested only `rev`, which approves: no request is open to wait for, so it is Escalated naming `rev2`, once, and never merged.
+    #[tokio::test]
+    async fn a_pull_request_whose_ticket_names_a_reviewer_who_never_approved_is_escalated_naming_them() {
+        let mut ferro = Ferro::start(reviewing_agents(), held_script()).await;
+        repo(&ferro, "tk").await;
+        ferro.pass().await;
+        ferro.api(Method::POST, "/repos/ferro/tk/issues", Some(json!({ "title": "two reviewers", "body": "## What to build\n\nA file.\n\n## Reviewers\n\n1. rev\n2. rev2\n" }))).await;
+        let number = pull_request(&ferro, "tk", "feat", "main", "asked too few", "Closes #1").await;
+        request_review(&ferro, "tk", number, &["rev"]).await;
+        approve(&ferro, "tk", number).await;
+        passes_until_listed(&mut ferro, 0, &format!("/repos/ferro/tk/issues/{number}/comments"), "Escalation:", 3, 60).await;
+        let (assignees, said) = escalation(&ferro, "tk", number).await;
+        assert_eq!(assignees, ["op"], "Escalated to the Operator alone");
+        let said = said.unwrap();
+        assert!(said.contains("names rev2 who has not approved") && !said.contains("rev,"), "it names the one missing reviewer, not the one that approved: {said}");
+        let comments = ferro.api(Method::GET, &format!("/repos/ferro/tk/issues/{number}/comments"), None).await;
+        assert_eq!(comments.as_array().unwrap().iter().filter(|c| c["body"].as_str().is_some_and(|b| b.starts_with("Escalation:"))).count(), 1, "once, not once a sweep: {comments}");
+        assert_eq!(ferro.api(Method::GET, &format!("/repos/ferro/tk/pulls/{number}"), None).await["merged"], false, "not merged");
+        assert_eq!(ferro.count("select count(*) from runs where repo = 'ferro/tk'").await, 0, "no Run: nothing was pending");
+    }
+
+    /// Merge-queue 06: the same ticket and a pull request that requested both reviewers is under review until both have approved, and merges once they have.
+    #[tokio::test]
+    async fn a_pull_request_whose_ticket_reviewers_have_all_approved_merges() {
+        let mut ferro = Ferro::start(reviewing_agents(), held_script()).await;
+        repo(&ferro, "tm").await;
+        ferro.pass().await;
+        ferro.api(Method::POST, "/repos/ferro/tm/issues", Some(json!({ "title": "two reviewers", "body": "## Reviewers\n\n1. rev\n2. rev2\n" }))).await;
+        let number = pull_request(&ferro, "tm", "feat", "main", "asked both", "Closes #1").await;
+        request_review(&ferro, "tm", number, &["rev", "rev2"]).await;
+        approve(&ferro, "tm", number).await;
+        for _ in 0..3 {
+            ferro.pass().await;
+        }
+        let pull = ferro.api(Method::GET, &format!("/repos/ferro/tm/pulls/{number}"), None).await;
+        assert_eq!((pull["merged"].clone(), pull["assignees"].clone()), (json!(false), json!([])), "rev2's request is open: under review, left alone: {pull}");
+        approve_too(&ferro, "tm", number).await;
+        passes_until_merged(&mut ferro, 0, "tm", number).await;
+        assert_eq!(escalation(&ferro, "tm", number).await.1, None, "never Escalated");
+    }
+
     /// With no Merger, a conflicted front is Escalated (assigned to the Operator, with a comment that says why), so it leaves the queue and the next pull request merges, and
     /// not before. The three are approved in order: #1 merges and changes `pr.txt`, #2 changes it too and so conflicts, #3 has a file of its own.
     #[tokio::test]
@@ -1342,6 +1384,8 @@ mod tests {
         conflicting_queue(&ferro, "hr", false).await;
         ferro.api(Method::PATCH, "/repos/ferro/hr/pulls/1", Some(json!({ "body": "## Reviewers\n\n1. rev2\n2. rev\n" }))).await;
         ferro.api(Method::PATCH, "/repos/ferro/hr/pulls/2", Some(json!({ "body": "Closes #1\n\nthe change" }))).await;
+        // Both the ticket's reviewers approved #2 (merge-queue 06), so it reaches the front and conflicts, rather than being Escalated for the one that never reviewed.
+        approve_too(&ferro, "hr", 2).await;
         // Passes until the Resolution has started, and no more: the Hand-back is made as it ends, with no pass in between to start the Rework.
         until!(120, 100, async {
             ferro.pass().await;

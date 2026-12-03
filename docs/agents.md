@@ -83,7 +83,9 @@ changes nothing, since no Agent may merge, and Gitea's refusal is the edge of th
 
 - No Agent merges, and no one pushes to `main`: it changes when Ferromancer or the Operator merges ([ADR 0005](adr/0005-conflicts-resolved-unreviewed-in-the-merge-queue.md)).
   A pull request joins its repository's Merge Queue once every reviewer requested has approved it at its current head, with no review request open
-  and none asking for changes. Each sweep Ferromancer merges the front of each queue, one pull request at a time per repository, in the order they
+  and none asking for changes, and every reviewer its ticket names has approved: Ferromancer reads the `## Reviewers` section of the ticket its description
+  closes (`Closes #n`, as the `implement` skill does) and Escalates a pull request that is otherwise ready but lacks one of those approvals, naming the
+  missing reviewers. A pull request with no ticket, or a ticket with no such section, joins on the requested reviewers alone. Each sweep Ferromancer merges the front of each queue, one pull request at a time per repository, in the order they
   were approved, as the Operator but without the admin override, so Gitea still requires a reviewer's approval. A push after the approval takes the
   pull request out of the queue until it is approved again. A front that conflicts with its base is resolved by the Merger (below); one that Gitea
   refuses for any other reason is Escalated, and the next one moves up. The Operator can merge without an approval (Gitea's admin override, "Merge without waiting for approval").
