@@ -1305,6 +1305,113 @@ mod tests {
         assert_eq!(ferro.count("select count(*) from runs where repo = 'ferro/rf' and issue = 2 and trigger = 'resolve' and state = 'failed'").await, 1, "one Resolution, not one a sweep");
     }
 
+    /// A Resolution of `repo`'s #2 (the `conflicting_queue`) whose Run has pushed the Merger's commit and then waits, so that a test ends it as it likes before Ferromancer
+    /// acts on it (the fake Pi's script is the shared steps, then the hold). Returns the Run's id and the head it started from.
+    async fn pushed_resolution(ferro: &mut Ferro, repo: &str) -> (i64, String) {
+        unhealthy_ghoul(ferro).await;
+        self::repo(ferro, repo).await;
+        conflicting_queue(ferro, repo, false).await;
+        std::fs::write(ferro.dir.join("hold"), "").unwrap();
+        passes_until(ferro, 0, &format!("select count(*) from runs where repo = 'ferro/{repo}' and issue = 2 and trigger = 'resolve' and state = 'running'"), 1, 60).await;
+        merged(ferro, repo, 1).await;
+        // The commit the approval was given on, not the pull request's head: the Merger may have pushed already.
+        let approved = ferro.api(Method::GET, &format!("/repos/ferro/{repo}/pulls/2/reviews"), None).await[0]["commit_id"].as_str().unwrap().to_string();
+        until!(60, 50, async {
+            let branch = ferro.api(Method::GET, &format!("/repos/ferro/{repo}/branches/other"), None).await["commit"]["id"].clone();
+            if branch != json!(approved) { Ok(()) } else { Err("the Merger has not pushed yet".to_string()) }
+        });
+        head_recorded(ferro, repo, 2, "other").await;
+        // The push is over for the Run too once its skill's comment is there: a Run stopped inside its `git push` leaves Gitea's hooks unfinished, and the pull request unrecorded.
+        until!(60, 50, async {
+            if said_by(ferro, repo, 2, "dev").await.iter().any(|c| c.contains("<each conflicted file")) { Ok(()) } else { Err("the Merger has not commented yet".to_string()) }
+        });
+        (run_id_of(ferro, repo, "resolve", 0).await, approved)
+    }
+
+    /// Merge-queue 07: from here the sweep alone settles #2 (its Run is over, its Claim gone, its head is the Merger's merge commit and its approval is of the head
+    /// before): it merges as `resolved` would have, in a pass of its own, and #3, which merges cleanly, only after it.
+    async fn settled_by_the_sweep(ferro: &mut Ferro, repo: &str, approved: &str) {
+        passes_until_merged(ferro, 0, repo, 2).await;
+        let pull = ferro.api(Method::GET, &format!("/repos/ferro/{repo}/pulls/2"), None).await;
+        assert_eq!(pull["head"]["sha"].as_str().map(|h| h != approved), Some(true), "the merged head is the Merger's commit");
+        let parents = ferro.api(Method::GET, &format!("/repos/ferro/{repo}/git/commits/{}", pull["head"]["sha"].as_str().unwrap()), None).await["parents"].as_array().map(Vec::len);
+        assert_eq!(parents, Some(2), "one merge commit");
+        assert_eq!(escalation(ferro, repo, 2).await, (vec!["dev".to_string()], None), "no Escalation");
+        passes_until_merged(ferro, 0, repo, 3).await;
+        let third = ferro.api(Method::GET, &format!("/repos/ferro/{repo}/pulls/3"), None).await["merged_at"].as_str().unwrap().to_string();
+        assert!(pull["merged_at"].as_str().unwrap() <= third.as_str(), "the third merged after the second: {} vs {third}", pull["merged_at"]);
+        assert_eq!(ferro.count(&format!("select count(*) from runs where repo = 'ferro/{repo}' and issue = 2 and trigger = 'resolve'")).await, 1, "no second Resolution");
+        assert_eq!(ferro.count("select count(*) from claims").await, 0);
+    }
+
+    /// Merge-queue 07: the backend restarts after the Merger pushed and before Ferromancer acted on it. What `Supervisor::recover` leaves is the Run `interrupted` and no Claim
+    /// (the test writes that itself: stopping the Run's process would end its task in this process, which then records a failure, as a restart would not), with the
+    /// Merger's commit on the branch. The sweep settles #2 from Gitea and the `runs` table alone: it merges, and #3 only after it.
+    #[tokio::test]
+    async fn a_restart_after_the_mergers_push_leaves_a_resolution_the_sweep_settles_before_the_next_merges() {
+        let mut ferro = Ferro::start_merged(reviewing_agents(), pushing_script()).await;
+        let (_, approved) = pushed_resolution(&mut ferro, "rz").await;
+        sqlx::query("update runs set state = 'interrupted', ended_at = now(), exit_reason = 'interrupted: Ferromancer stopped while it ran' where state in ('starting', 'running')").execute(&ferro.db).await.unwrap();
+        sqlx::query("delete from claims").execute(&ferro.db).await.unwrap();
+        ferro.restart().await;
+        settled_by_the_sweep(&mut ferro, "rz", &approved).await;
+    }
+
+    /// Merge-queue 07: the Operator cancels the Resolution after its push (as a Merger out of usage would end it `interrupted`): `resolved` returns at once, so the sweep settles it the same way.
+    #[tokio::test]
+    async fn a_resolution_cancelled_after_its_push_is_settled_by_the_sweep_the_same_way() {
+        let mut ferro = Ferro::start_merged(reviewing_agents(), pushing_script()).await;
+        let (id, approved) = pushed_resolution(&mut ferro, "rz").await;
+        assert!(ferro.supervisor.cancel(id));
+        ferro.wait("select count(*) from runs where repo = 'ferro/rz' and issue = 2 and trigger = 'resolve' and state = 'cancelled'", 1, 30).await;
+        settled_by_the_sweep(&mut ferro, "rz", &approved).await;
+    }
+
+    /// Merge-queue 07: an author's push after approval is not a Resolution, even when it has the same shape. A Resolution is cancelled before it pushes anything, and then
+    /// the author (`dev`, who is also the Merger) merges the base into the approved head, resolves `pr.txt` and pushes: a merge commit whose first parent is the approved head.
+    /// Its latest Run is that cancelled `resolve` Run, but the commit was made after the Run ended, so the pull request stays out of the queue however many sweeps go by (the next one
+    /// merges, nothing is Escalated, no second Resolution starts) until it is approved again.
+    #[tokio::test]
+    async fn an_authors_own_merge_of_the_base_after_approval_stays_out_of_the_merge_queue_until_it_is_approved_again() {
+        let mut ferro = Ferro::start_merged(reviewing_agents(), task_script()).await;
+        unhealthy_ghoul(&mut ferro).await;
+        repo(&ferro, "rz").await;
+        conflicting_queue(&ferro, "rz", false).await;
+        std::fs::write(ferro.dir.join("hold"), "").unwrap();
+        passes_until(&mut ferro, 0, "select count(*) from runs where repo = 'ferro/rz' and issue = 2 and trigger = 'resolve' and state = 'running'", 1, 60).await;
+        merged(&ferro, "rz", 1).await;
+        let approved = ferro.api(Method::GET, "/repos/ferro/rz/pulls/2", None).await["head"]["sha"].as_str().unwrap().to_string();
+        assert!(ferro.supervisor.cancel(run_id_of(&ferro, "rz", "resolve", 0).await));
+        ferro.wait("select count(*) from runs where repo = 'ferro/rz' and issue = 2 and trigger = 'resolve' and state = 'cancelled'", 1, 30).await;
+        // Commit times are whole seconds: the author's commit is after the one the Run ended in.
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        let token: String = sqlx::query_scalar("select token from agent_tokens where agent = 'dev'").fetch_one(&ferro.db).await.unwrap();
+        let url = ferro.gitea.root.replacen("http://", &format!("http://dev:{token}@"), 1) + "/ferro/rz.git";
+        let dir = ferro.dir.join("rz-author");
+        let git = |args: &[&str]| std::process::Command::new("git").args(["-c", "user.name=dev", "-c", "user.email=dev@bots.invalid"]).args(args).current_dir(&dir)
+            .env("GIT_TERMINAL_PROMPT", "0").env("GIT_EDITOR", "true").output().expect("git not on PATH");
+        let out = std::process::Command::new("git").args(["clone", "-q", &url, dir.to_str().unwrap()]).output().expect("git not on PATH");
+        assert!(out.status.success(), "git clone: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(git(&["checkout", "-q", "-b", "work", &approved]).status.success());
+        assert!(!git(&["merge", "-q", "--no-ff", "origin/main"]).status.success(), "the merge conflicts on pr.txt");
+        std::fs::write(dir.join("pr.txt"), "mine\n").unwrap();
+        for args in [&["add", "pr.txt"][..], &["commit", "-qm", "merge main"], &["push", "-q", "origin", "HEAD:other"]] {
+            let out = git(args);
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        }
+        head_recorded(&ferro, "rz", 2, "other").await;
+        passes_until_merged(&mut ferro, 0, "rz", 3).await;
+        for _ in 0..4 {
+            ferro.pass().await;
+        }
+        let pull = ferro.api(Method::GET, "/repos/ferro/rz/pulls/2", None).await;
+        assert_eq!(pull["merged"], false, "the author's merge is not reviewed: {pull}");
+        assert_eq!(escalation(&ferro, "rz", 2).await, (vec!["dev".to_string()], None), "waiting is not an Escalation");
+        assert_eq!(ferro.count("select count(*) from runs where repo = 'ferro/rz' and issue = 2 and trigger = 'resolve'").await, 1, "no Resolution for a pull request outside the queue");
+        approve(&ferro, "rz", 2).await;
+        passes_until_merged(&mut ferro, 0, "rz", 2).await;
+    }
+
     /// Rev2 approves pull request `number` of `repo`, after rev did.
     async fn approve_too(ferro: &Ferro, repo: &str, number: i64) {
         as_agent(ferro, "rev2", Method::POST, &format!("/repos/ferro/{repo}/pulls/{number}/reviews"), Some(json!({ "event": "APPROVED" }))).await;
@@ -1843,8 +1950,17 @@ mod tests {
 
     /// One Run's script: the hold, then the shared Task Run steps (`nix/boot-test/task-run.sh`, the VM checks' too).
     fn task_script() -> Value {
-        let steps = format!("sh {} {} {} {}", repo_file("nix/boot-test/task-run.sh"), repo_file("nix/skills/review/SKILL.md"), repo_file("nix/skills/implement/SKILL.md"), repo_file("nix/skills/resolve/SKILL.md"));
-        json!([[{ "bash": HOLD }, { "bash": steps }]])
+        json!([[{ "bash": HOLD }, { "bash": format!("sh {}", task_steps()) }]])
+    }
+
+    /// The shared Task Run steps' script and the skills they work by, as the arguments of `sh`.
+    fn task_steps() -> String {
+        format!("{} {} {} {}", repo_file("nix/boot-test/task-run.sh"), repo_file("nix/skills/review/SKILL.md"), repo_file("nix/skills/implement/SKILL.md"), repo_file("nix/skills/resolve/SKILL.md"))
+    }
+
+    /// A Run's script that does the shared Task Run steps, then waits for the test to end it.
+    fn pushing_script() -> Value {
+        json!([[{ "bash": format!("sh {}", task_steps()) }, { "bash": HOLD }]])
     }
 
     /// A Run's script that only waits, for the Runs that must be live while passes go by.

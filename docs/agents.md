@@ -101,7 +101,10 @@ changes nothing, since no Agent may merge, and Gitea's refusal is the edge of th
   sides' intent survives, runs the full suite, makes one merge commit and pushes it plain, then comments what it resolved. While it runs, Ferromancer merges
   nothing else in that repository. When it ends `succeeded`, Ferromancer acts at once: it merges the pull request if the commit passes its check, and hands it back
   to its author if the Merger pushed nothing or the check rejected the commit (the base moving since is an Escalation). A failed or timed-out Resolution is Escalated;
-  an interrupted or cancelled one starts again.
+  an interrupted or cancelled one starts again. If the Merger had already pushed (the backend restarted, the Operator cancelled it, or the Merger ran out of usage), the sweep
+  finds that Resolution unsettled and acts on it exactly as above: the pull request has no Claim and its approval is of the commit before its head, and it is told from an
+  author's own push after approval, which stays out of the queue, by its latest Run being a `resolve` Run that is over and its head being a merge commit on the approved
+  head that the Merger itself committed while that Run lasted. It stays at the front of its queue meanwhile.
 - A **Hand-back** is how the Merger returns a pull request it cannot resolve without a decision: keeping both sides would change what either does, the fix needs an edit in
   a file that merged cleanly, or the suite stays red within the conflicted files. The `resolve` skill comments the decision and pushes nothing; Ferromancer then dismisses
   every standing approval as the Operator, with a message that links the Merger's last comment (or quotes the check's rejection of its commit, which stays on the branch).

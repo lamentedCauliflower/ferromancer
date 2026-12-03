@@ -58,6 +58,9 @@ pub struct Pull {
     /// The logins in its ticket's `## Reviewers` (the ticket is the `Closes #n` of its description, `scheduler::ticket_reviewers`), in order. Read only for a pull request
     /// that meets every other entry condition of the Merge Queue (`eligible`), else empty; empty too when it has no ticket, the ticket no such section, or the section no one.
     pub ticket_reviewers: Vec<String>,
+    /// A Resolution whose Run ended without Ferromancer acting on it (it was interrupted or cancelled after the Merger pushed, `scheduler::unsettled`), as (the Run's id, the Merger):
+    /// the pull request is still at the front of its Merge Queue, with no Claim, though its head has moved off the approved commit. Read only where `eligible` would hold but for that.
+    pub unsettled: Option<(i64, String)>,
     /// When the Merger last handed it back (`scheduler::handed_back`: the Operator's dismissal of its approvals, in the timeline), seconds since the epoch, while it has
     /// no standing approval again; read with `events`, so a restart loses nothing.
     pub handed_back: Option<i64>,
@@ -266,8 +269,9 @@ pub fn runnable<'a>(
 /// and not a draft, not assigned to the Operator, with no review request open, no reviewer's latest review requesting changes, and its completing approval given on
 /// its current head, so a push after that approval keeps it out until it is approved again. Except while a Run holds a Claim on it (`claimed`): a Resolution's push
 /// moves the head away from the approved commit, and the pull request must stay at the front until Ferromancer has acted on it, or the next would merge under it.
+/// The same holds for an `unsettled` Resolution, whose Run is over and whose Claim is gone.
 pub fn eligible(p: &Pull, operator: &str, claimed: bool) -> bool {
-    !p.draft && !p.assignees.iter().any(|a| a == operator) && p.reviewers.is_empty() && !p.rejected && p.approved.as_ref().is_some_and(|(_, commit)| claimed || *commit == p.head)
+    !p.draft && !p.assignees.iter().any(|a| a == operator) && p.reviewers.is_empty() && !p.rejected && p.approved.as_ref().is_some_and(|(_, commit)| claimed || p.unsettled.is_some() || *commit == p.head)
 }
 
 /// The reviewers its ticket names that have no standing approval (ticket 50 had the last reviewer check this; Ferromancer merges now, merge-queue 06). Nothing is named
@@ -289,14 +293,15 @@ pub fn short_of_reviewers<'a>(pulls: &'a [Pull], operator: &str, claims: &HashSe
 }
 
 /// Every repository's Merge Queue, derived from the snapshot and the Claims alone (ADR 0004): its queued pull requests, oldest completing approval first (ties by number),
-/// whatever their base branch. Ferromancer merges each queue's front, and nothing behind it, so the next never merges ahead of it.
+/// whatever their base branch, except that an `unsettled` Resolution goes first, as one a Run holds a Claim on is the front it was: the base must not move under its commit.
+/// Ferromancer merges each queue's front, and nothing behind it, so the next never merges ahead of it.
 pub fn merge_queues<'a>(pulls: &'a [Pull], operator: &str, claims: &HashSet<(String, i64)>) -> BTreeMap<&'a str, Vec<&'a Pull>> {
     let mut queues: BTreeMap<&str, Vec<&Pull>> = BTreeMap::new();
     for p in pulls.iter().filter(|p| queued(p, operator, claims.contains(&(p.repo.clone(), p.number)))) {
         queues.entry(p.repo.as_str()).or_default().push(p);
     }
     for queue in queues.values_mut() {
-        queue.sort_by(|a, b| (a.approved.as_ref().map(|x| &x.0), a.number).cmp(&(b.approved.as_ref().map(|x| &x.0), b.number)));
+        queue.sort_by(|a, b| (a.unsettled.is_none(), a.approved.as_ref().map(|x| &x.0), a.number).cmp(&(b.unsettled.is_none(), b.approved.as_ref().map(|x| &x.0), b.number)));
     }
     queues
 }
@@ -313,7 +318,7 @@ mod tests {
 
     fn pull(number: i64) -> Pull {
         Pull { repo: "o/r".into(), number, title: "t".into(), url: "u".into(), created: format!("2026-01-0{number}T00:00:00Z"), draft: false, reviewers: vec!["rev".into()], assignees: vec![], branch: "feat".into(), changes_requested: None, events: vec![], edits: vec![], last_request: 0, reworks: 0,
-            head: "h".into(), base: "main".into(), approved: None, rejected: false, approvers: vec![], ticket_reviewers: vec![], handed_back: None }
+            head: "h".into(), base: "main".into(), approved: None, rejected: false, approvers: vec![], ticket_reviewers: vec![], unsettled: None, handed_back: None }
     }
 
     fn numbers(issues: &[Issue], claims: &[(&str, i64)]) -> Vec<i64> {
@@ -740,6 +745,24 @@ mod tests {
         // The pushed pull request keeps the front, so the one approved after it waits.
         let pulls = [Pull { head: "h2".into(), ..approved(1, "t1") }, approved(2, "t2")];
         assert_eq!(merge_queues(&pulls, "op", &claims(1)).values().next().unwrap().iter().map(|p| p.number).collect::<Vec<_>>(), [1, 2]);
+    }
+
+    /// Merge-queue 07: a Resolution whose Run is over with its push unacted on (`Pull::unsettled`) is queued like one with a Claim, whatever its head, and goes first, but
+    /// only while it is otherwise eligible; and the ticket's reviewers still apply to it, so one that fell short of them is Escalated, not merged.
+    #[test]
+    fn an_unsettled_resolution_stays_the_front_of_its_queue() {
+        let unsettled = |p: Pull| Pull { head: "h2".into(), unsettled: Some((7, "dev2".into())), ..p };
+        let order = |pulls: &[Pull]| merge_queues(pulls, "op", &HashSet::new()).values().next().map(|q| q.iter().map(|p| p.number).collect::<Vec<_>>()).unwrap_or_default();
+        assert_eq!(order(&[unsettled(approved(1, "t1"))]), [1], "its Run is over, its Claim is gone, its head moved: still queued");
+        assert!(order(&[Pull { head: "h2".into(), ..approved(1, "t1") }]).is_empty(), "the same pull request without an unsettled Resolution is out: a push after approval");
+        assert_eq!(order(&[approved(1, "t1"), unsettled(approved(2, "t2"))]), [2, 1], "it goes first, though approved after: the base must not move under its commit");
+        assert!(order(&[unsettled(Pull { rejected: true, ..approved(1, "t1") })]).is_empty(), "out for another reason stays out");
+        assert!(order(&[unsettled(Pull { reviewers: vec!["rev".into()], ..approved(1, "t1") })]).is_empty(), "a review request is open");
+        assert!(order(&[unsettled(Pull { assignees: vec!["op".into()], ..approved(1, "t1") })]).is_empty(), "Escalated");
+        let short = |p: Pull| short_of_reviewers(std::slice::from_ref(&p), "op", &HashSet::new()).len();
+        assert_eq!(short(unsettled(ticketed(&["rev2", "rev"], &["rev"]))), 1, "a named reviewer missing: Escalated naming them, as any other");
+        assert_eq!(short(unsettled(ticketed(&["rev2", "rev"], &["rev", "rev2"]))), 0, "every named reviewer approved: nothing to Escalate, so it settles");
+        assert_eq!(order(&[unsettled(ticketed(&["rev2", "rev"], &["rev", "rev2"]))]), [1]);
     }
 
     /// (number, trigger, agent) of what may start when the pull requests of `conflicted` are conflicted fronts and `dev2` is the Merger (or nobody).

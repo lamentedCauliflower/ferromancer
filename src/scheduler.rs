@@ -54,11 +54,19 @@ pub async fn sweep(cfg: &Config, db: &PgPool, supervisor: &Arc<Supervisor>, ui: 
     }
     // Each Merge Queue's front, and nothing behind it, so a repository's next pull request never merges ahead of its front. A front a Run holds a
     // Claim on (a Resolution, whose push the queue keeps at the front, `runnable::merge_queues`), or that this sweep just Escalated, waits for a later sweep.
+    // One whose Resolution is unsettled (`Pull::unsettled`) is settled instead of merged.
     // A front that conflicts is Runnable for the Merger (`conflicted`); with no Merger it is Escalated.
     let mut conflicted = HashSet::new();
     for (repo, queue) in runnable::merge_queues(&pulls, &g.operator, &claims) {
         let front = queue[0];
         if claims.contains(&(repo.to_string(), front.number)) || escalated.contains(&(repo, front.number)) {
+            continue;
+        }
+        // A Resolution that pushed and was never acted on (the backend restarted, or its Run was cancelled or interrupted): acted on now, as when its Run ends.
+        if let Some((id, merger)) = &front.unsettled {
+            if let Err(e) = act(&g, db, repo, front.number, merger, *id).await {
+                eprintln!("settling the resolution of {repo}#{} failed: {e}", front.number);
+            }
             continue;
         }
         match merge_front(&g, front, cfg.merger().is_some()).await {
@@ -176,9 +184,14 @@ pub async fn resolved(cfg: &Config, db: &PgPool, t: &Task, agent: &str, id: i64,
     if state != "succeeded" {
         return escalate(&g, repo, number, &format!("its Resolution ended {state} ({reason}).")).await;
     }
-    if let Err(e) = settle(&g, db, repo, number, agent, id).await {
+    act(&g, db, repo, number, agent, id).await
+}
+
+/// `settle`, and an Escalation when it fails: the one path for a Resolution that ended `succeeded` (`resolved`) and for one the sweep finds unsettled (`unsettled`).
+async fn act(g: &Gitea, db: &PgPool, repo: &str, number: i64, merger: &str, id: i64) -> Result<()> {
+    if let Err(e) = settle(g, db, repo, number, merger, id).await {
         eprintln!("acting on the end of resolution run {id} failed: {e}");
-        escalate(&g, repo, number, &format!("Ferromancer could not act on its Resolution: {e}.")).await?;
+        escalate(g, repo, number, &format!("Ferromancer could not act on its Resolution: {e}.")).await?;
     }
     Ok(())
 }
@@ -397,6 +410,40 @@ fn reviewers_named(body: &str) -> Vec<String> {
     named
 }
 
+/// The Resolution Run whose push `repo#number`'s branch is at, if it was never acted on (`Pull::unsettled`), as (its id, the Merger). The pull request is at the front of its Merge
+/// Queue (the caller checked `runnable::eligible` apart from the head) and no Claim holds it, and its approval is of `approved`. If the branch has moved on from that, what pushed it is one of:
+/// the Merger's Resolution that ended before `resolved` acted on it (ADR 0004: the backend restarted, `Supervisor::recover`; or it was cancelled or interrupted, which `resolved`
+/// leaves to start again), or the author's own push, which must not merge without review. Told apart by the `runs` table and the commit alone: the latest Run on the item is a
+/// `resolve` Run that is over and not failed or timed out (those were Escalated), and the head is a merge commit on `approved` that the Merger itself committed while that Run ran
+/// (`made_by_resolution`). `succeeded` is included for a restart between the Run's end and `resolved`; a settled one is not approved at its head any more (merged, handed back, Escalated).
+/// Costs one row of the Run table (`runs_resolutions`) per candidate, and Gitea's branch and commit only for one whose latest Run is such a Resolution.
+async fn unsettled(g: &Gitea, db: &PgPool, repo: &str, number: i64, branch: &str, approved: &str) -> Result<Option<(i64, String)>> {
+    let run: Option<(i64, String, String, i64, i64)> = sqlx::query_as(
+        "select id, agent, state, floor(extract(epoch from started_at))::bigint, floor(extract(epoch from coalesce(ended_at, started_at)))::bigint from runs r
+         where repo = $1 and issue = $2 and trigger = 'resolve' and not exists (select 1 from runs n where n.repo = r.repo and n.issue = r.issue and n.id > r.id)
+         order by id desc limit 1").bind(repo).bind(number).fetch_optional(db).await?;
+    let Some((id, merger, state, started, ended)) = run else { return Ok(None) };
+    if !matches!(state.as_str(), "succeeded" | "interrupted" | "cancelled") {
+        return Ok(None);
+    }
+    let head = g.as_operator(Method::GET, &format!("/repos/{repo}/branches/{branch}")).send().await?.error_for_status()?.json::<Value>().await?["commit"]["id"].as_str().unwrap_or_default().to_string();
+    if head == approved {
+        return Ok(None); // pushed nothing: the front starts a Resolution again if it still conflicts
+    }
+    let commit: Value = g.as_operator(Method::GET, &format!("/repos/{repo}/git/commits/{head}")).send().await?.error_for_status()?.json().await?;
+    let parents: Vec<&str> = commit["parents"].as_array().into_iter().flatten().filter_map(|p| p["sha"].as_str()).collect();
+    let (committer, at) = (commit["commit"]["committer"]["name"].as_str().unwrap_or_default(), epoch(db, commit["commit"]["committer"]["date"].as_str().unwrap_or_default()).await?);
+    Ok(made_by_resolution(&parents, approved, committer, at, &merger, (started, ended)).then_some((id, merger)))
+}
+
+/// Whether a head with these `parents`, committed by `committer` at `at`, is the Merger's Resolution commit on `approved`: a merge commit (two parents) whose first is the approved
+/// head, committed by the Merger (every Run's git identity is its Agent's login, `supervisor::SEED`) in the seconds its Run lasted (`started` to `ended`, whole seconds, both ends
+/// included). The author's own merge of the base has the same shape; when the author is the Merger too, only the time tells them apart: theirs is made after the Run ended.
+/// ponytail: a commit's time is the pusher's clock and its own claim; it is no safeguard (`resolution::check` is), only what keeps the author's push from being settled for them.
+fn made_by_resolution(parents: &[&str], approved: &str, committer: &str, at: i64, merger: &str, (started, ended): (i64, i64)) -> bool {
+    parents.len() == 2 && parents[0] == approved && committer == merger && (started..=ended).contains(&at)
+}
+
 /// The reviewers the ticket of a pull request (`Closes #n` in its description, `body`, in the same repository) names, in order; none when it has no ticket, the ticket cannot
 /// be found (deleted, or not in this repository) or it has no reviewers. Costs one request, so the snapshot asks only for a pull request that would otherwise join a Merge Queue.
 async fn ticket_reviewers(g: &Gitea, repo: &str, body: &Value) -> Result<Vec<String>> {
@@ -512,6 +559,7 @@ async fn repo_snapshot(g: &Gitea, cfg: &Config, db: &PgPool, repo: &str, no_pull
             rejected,
             approvers: approvers(&reviews),
             ticket_reviewers: vec![],
+            unsettled: None,
             handed_back,
             changes_requested,
             events,
@@ -519,6 +567,11 @@ async fn repo_snapshot(g: &Gitea, cfg: &Config, db: &PgPool, repo: &str, no_pull
             last_request,
             reworks,
         };
+        // A Resolution the Merger pushed and nothing acted on (merge-queue 07): only for an approved pull request that is otherwise queued, and the branch is read only when its
+        // latest Run is such a Resolution. Not `Pull::head`, which Gitea's pull request listing keeps showing as the approved commit for a while after a push.
+        if let Some((_, commit)) = pull.approved.as_ref().filter(|_| runnable::eligible(&pull, &g.operator, true)) {
+            pull.unsettled = unsettled(g, db, repo, number, &pull.branch, commit).await?;
+        }
         // The ticket's reviewers (merge-queue 06) only for a pull request that would otherwise join a Merge Queue: at most one request per such pull request per sweep.
         if runnable::eligible(&pull, &g.operator, false) {
             pull.ticket_reviewers = ticket_reviewers(g, repo, &p["body"]).await?;
@@ -751,6 +804,21 @@ mod tests {
         assert_eq!(operator_assigned(&timeline, "op"), Some("t2"), "not an Agent's assignment, a removal or a comment");
         assert_eq!(operator_assigned(&timeline[..1], "op"), None);
         assert_eq!(operator_assigned(&[timeline[1].clone(), assign(5, "op", false, "t5")], "op"), Some("t5"), "the newest");
+    }
+
+    /// Merge-queue 07: what makes a pull request's head the Merger's Resolution commit, and not an author's own push (or merge of the base, which has the same shape).
+    #[test]
+    fn a_resolution_commit_is_the_mergers_merge_commit_made_while_its_run_lasted() {
+        let (merger, window) = ("dev2", (100, 160));
+        let is = |parents: &[&str], approved: &str, committer: &str, at: i64| made_by_resolution(parents, approved, committer, at, merger, window);
+        assert!(is(&["a", "b"], "a", "dev2", 130), "the Merger's merge commit on the approved head, during its Run");
+        assert!(is(&["a", "b"], "a", "dev2", 100) && is(&["a", "b"], "a", "dev2", 160), "whole seconds, both ends of the Run included");
+        assert!(!is(&["a", "b"], "a", "dev2", 161), "an author's own merge of the base, made after the Run ended, even when the author is the Merger");
+        assert!(!is(&["a", "b"], "a", "dev2", 99), "or before it began");
+        assert!(!is(&["a", "b"], "a", "dev", 130), "another Agent's or the Operator's merge of the base");
+        assert!(!is(&["z", "b"], "a", "dev2", 130), "not on the approved head");
+        assert!(!is(&["a"], "a", "dev2", 130), "a plain commit, not a merge");
+        assert!(!is(&["a", "b", "c"], "a", "dev2", 130), "an octopus merge");
     }
 
     #[test]
