@@ -6,6 +6,7 @@ mod hooks;
 mod memory;
 mod provision;
 mod redact;
+mod resolution;
 mod runnable;
 mod runs;
 mod scheduler;

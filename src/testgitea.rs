@@ -1179,6 +1179,51 @@ mod tests {
         eprintln!("a Rework merging the base took {:?}", started.elapsed());
     }
 
+    /// Ticket 03: the check fetches the three commits from Gitea as the Operator and accepts a Resolution made by `git merge` on a pull request's head, in a scratch
+    /// directory that is gone afterwards, whether the check ran or failed (an id that is not in the repository), and one that is not a commit id never reaches git.
+    #[tokio::test]
+    async fn a_resolution_is_checked_from_gitea_and_the_scratch_repository_is_removed() {
+        let started = std::time::Instant::now();
+        let mut ferro = Ferro::start(reviewing_agents(), task_script()).await;
+        unhealthy_ghoul(&mut ferro).await;
+        repo(&ferro, "rs").await;
+        ferro.api(Method::POST, "/repos/ferro/rs/branches", Some(json!({ "new_branch_name": "trunk", "old_branch_name": "main" }))).await;
+        let (_, approved) = opened(&ferro, "rs", "dev", "feat", "trunk", "conflicts", "", &["dev"]).await;
+        // `ZnJvbS10aGUtYmFzZQo=` is `from-the-base`: `pr.txt` is added on both sides.
+        ferro.api(Method::POST, "/repos/ferro/rs/contents/pr.txt", Some(json!({ "content": "ZnJvbS10aGUtYmFzZQo=", "message": "base", "branch": "trunk" }))).await;
+        let base = ferro.api(Method::GET, "/repos/ferro/rs/branches/trunk", None).await["commit"]["id"].as_str().unwrap().to_string();
+        let token: String = sqlx::query_scalar("select token from agent_tokens where agent = 'dev'").fetch_one(&ferro.db).await.unwrap();
+        let url = ferro.gitea.root.replacen("http://", &format!("http://dev:{token}@"), 1) + "/ferro/rs.git";
+        let dir = ferro.dir.join("rs-resolution");
+        let cloned = std::process::Command::new("git").args(["clone", "-q", &url, dir.to_str().unwrap()]).output().expect("git not on PATH");
+        assert!(cloned.status.success(), "git clone: {}", String::from_utf8_lossy(&cloned.stderr));
+        let git = |args: &[&str]| {
+            let mut c = std::process::Command::new("git");
+            c.args(["-c", "user.name=dev", "-c", "user.email=dev@bots.invalid"]).args(args).current_dir(&dir).env("GIT_TERMINAL_PROMPT", "0");
+            String::from_utf8_lossy(&c.output().expect("git not on PATH").stdout).trim().to_string()
+        };
+        git(&["checkout", "-q", "-b", "work", &approved]);
+        git(&["merge", "-q", "--no-commit", "--no-ff", "origin/trunk"]);
+        std::fs::write(dir.join("pr.txt"), "from-the-pr\nfrom-the-base\n").unwrap();
+        git(&["add", "pr.txt"]);
+        git(&["commit", "-qm", "resolution"]);
+        git(&["push", "-q", "origin", "HEAD:feat"]);
+        let new = git(&["rev-parse", "HEAD"]);
+        assert_eq!(git(&["rev-list", "--parents", "-n1", &new]), format!("{new} {approved} {base}"), "a merge of the base into the approved head");
+        let gitea = provision::gitea(&ferro.cfg).unwrap();
+        let scratch = ferro.dir.join("scratch");
+        let said = crate::resolution::check_in(&scratch, &gitea, "ferro/rs", &approved, &base, &new).await.unwrap();
+        assert_eq!(said, crate::resolution::Check::Accepted);
+        assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0, "the scratch repository is removed after a check");
+        let missing = crate::resolution::check_in(&scratch, &gitea, "ferro/rs", &approved, &base, &"0".repeat(40)).await;
+        assert!(missing.is_err(), "an id Gitea does not have is a check that could not run: {missing:?}");
+        assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0, "and it is removed after an error");
+        let option = crate::resolution::check_in(&scratch, &gitea, "ferro/rs", "--upload-pack=x", &base, &new).await;
+        assert!(option.is_err(), "{option:?}");
+        assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0, "git never ran for it");
+        eprintln!("a Resolution check took {:?}", started.elapsed());
+    }
+
     /// The `rework-cap` check (ticket 124), for an implementer's pull request.
     #[tokio::test]
     async fn the_rework_cap_for_an_implementers_pull_request() {

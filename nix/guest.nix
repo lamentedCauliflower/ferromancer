@@ -551,7 +551,8 @@ in
 
     systemd.services.ferromancer = {
       wantedBy = [ "multi-user.target" ];
-      path = [ runHelper "/run/wrappers" ]; # ferro-run, sudo
+      path = [ runHelper "/run/wrappers" pkgs.git ]; # ferro-run, sudo; git for the Resolution check (src/resolution.rs), which a service's default PATH lacks
+      environment.FERRO_SCRATCH_DIR = "/state/ferromancer/scratch"; # the check's scratch repositories: on the state volume, not tmpfs (ADR 0001)
       environment.FERRO_RUNS_DIR = "/state/ferromancer/runs"; # session files; the backend's user only
       environment.FERRO_MEMORY_DIR = "/state/ferromancer/memory"; # Chat Memory, one file per Agent (ticket 57); the backend's user only
       wants = [ "postgresql.target" ];
@@ -594,6 +595,7 @@ in
       "d /state/postgres 0700 postgres postgres -"
       "d /state/ferromancer 0700 ferromancer ferromancer -"
       "d /state/ferromancer/memory 0700 ferromancer ferromancer -" # Chat Memory files, one per chatable Agent
+      "D /state/ferromancer/scratch 0700 ferromancer ferromancer -" # the Resolution check's scratch repositories; what a crash left is removed at boot
       "d /state/ferromancer/conversations 0700 ferromancer ferromancer -" # Chat Runs' session files, one directory per Conversation
       "D /state/workspaces 0711 root root -" # the Workspaces volume's root (host.nix mounts it here; one directory per pool user); what a crash left is removed at boot
       # The shared build cache (ferro-run): every pool user writes in it, and what one writes the others can write beside, whatever its umask
