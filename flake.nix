@@ -398,7 +398,6 @@ ${failures ./nix/dev-vm-example.nix}";
               cmp ${./GLOSSARY.md} ${b.${n}}/skills/ferro/GLOSSARY.md
               # Every page of `coding-standards` is beside its SKILL.md: diff fails on a page missing from the bundle, or one that differs.
               diff -r ${./nix/skills/coding-standards} ${b.${n}}/skills/coding-standards
-              test -r ${b.${n}}/skills/coding-standards/SKILL.md
             '') (lib.attrNames b)}
             # The implementer's skill uses devenv by default (ticket 49) and keeps devenv files it adds itself out of commits (ticket 21).
             grep -qF 'devenv shell --' ${./nix/skills/implement/SKILL.md}

@@ -37,7 +37,7 @@ Done when you can name each acceptance criterion and the files that answer it.
 
 ## 2. Judge it
 
-Judge the diff through your **lenses**. A lens is a skill that says what a review looks for and what blocks: `code-review` for code (standards, smells and the repository's checks), or another skill the Operator gave you, for docs, design or security. Load every lens skill you have and do what each says. With none, the focus your description in the Config Mirror names is your lens (the `ferro` skill shows how to read it), so a reviewer need not review code.
+Judge the diff through your **lenses**. A lens is a skill that says what a review looks for and what blocks: `code-review` for code (standards, the language pages of `coding-standards`, smells and the repository's checks), or another skill the Operator gave you, for docs, design or security. Load every lens skill you have and do what each says. With none, the focus your description in the Config Mirror names is your lens (the `ferro` skill shows how to read it), so a reviewer need not review code.
 
 Then the **Spec pass**, every reviewer's whatever the lens: for each acceptance criterion say met, partial or missing, with what shows it (a test, the code, the page). Add behaviour the ticket did not ask for (scope creep), and anything that looks done but is wrong. Quote the criterion for each finding.
 

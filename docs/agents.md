@@ -127,7 +127,7 @@ conventions, the hand-over and Escalation rules, and the Role's job. Repeating t
 ## Skills
 
 Every Agent has the `ferro` skill, which explains how the Ferro works (the `gt` recipes, the Workspace, the glossary), and the
-`coding-standards` skill, a page per language (Rust, devenv) of preferred patterns and anti-patterns for writing, reworking or reviewing code, or for filing work for those who do. No option adds or removes either, and declaring one under `skills` is an error. Each Role adds default skills, so an Agent of that Role needs no declaration for them:
+`coding-standards` skill, a page per language of preferred patterns and anti-patterns for writing, reworking or reviewing code, or for filing work for those who do. No option adds or removes either, and declaring one under `skills` is an error. Each Role adds default skills, so an Agent of that Role needs no declaration for them:
 
 | Role | Default skills |
 | --- | --- |

@@ -1,6 +1,6 @@
 ---
 name: code-review
-description: The code lens of a pull request review - judge the diff against this repository's documented standards, the smell baseline and its own checks. Use with the review skill when the pull request you review changes code.
+description: The code lens of a pull request review - judge the diff against this repository's documented standards, the coding-standards page of each language it touches, the smell baseline and its own checks. Use with the review skill when the pull request you review changes code.
 ---
 
 # Code review
