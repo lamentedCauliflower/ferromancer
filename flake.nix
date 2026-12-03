@@ -38,7 +38,8 @@
       devHost = extra: nixos [ ./nix/dev-vm-host.nix extra ];
       # The default dev guest, evaluated once: the app and the e2e host share it (and so its runner), which keeps a whole
       # guest system's evaluation from happening twice (ticket 119).
-      devGuest = (devHost { }).config.microvm.vms.ferro.config.config;
+      devHostDefault = devHost { };
+      devGuest = devHostDefault.config.microvm.vms.ferro.config.config;
       devVmOn = guest: pkgs.callPackage ./nix/dev-vm.nix {
         runner = guest.microvm.declaredRunner;
         virtiofsd = guest.microvm.virtiofsd.package;
@@ -58,10 +59,13 @@
       # The host-to-Ferro end-to-end test (ticket 64): boots that dev VM and checks it from the host, by a script.
       e2eHost = pkgs.writeShellApplication {
         name = "ferromancer-e2e-host";
-        runtimeInputs = [ pkgs.curl pkgs.git pkgs.jq ];
-        text = ''
+        runtimeInputs = [ pkgs.curl pkgs.git pkgs.jq pkgs.nftables pkgs.util-linux pkgs.procps pkgs.getent pkgs.iproute2 pkgs.python3 ];
+        text = let services = devHostDefault.config.systemd.services; in ''
           devVm=${lib.getExe devVm}
           shutdown=${lib.getExe' devGuest.microvm.declaredRunner "microvm-shutdown"}
+          # The host module's own rule file (ticket 138), off its unit's `nft -f <file>`, and the qemu user it names.
+          hostRules=${lib.last (lib.splitString " " services.ferromancer-host-firewall.serviceConfig.ExecStart)}
+          qemuUser=${services."microvm@".serviceConfig.User}
           ${builtins.readFile ./nix/e2e-host.sh}
         '';
       };

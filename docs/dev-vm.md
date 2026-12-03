@@ -28,7 +28,11 @@ nix run .#dev-vm -- --dir ~/ferro-dev/state --secrets ~/ferro-dev/secrets
 `nix run .#e2e-host` boots that same dev Ferro and checks it from the host: the backend at `/`, Gitea at `/gitea/`, and a
 clone and push through the forwarded port as the Operator (`op`), which also proves the secrets share reached the guest;
 then it restarts the VM on the same directory and checks the clone is still there. It makes its own throwaway state and
-secrets directories and needs `/dev/kvm`.
+secrets directories and needs `/dev/kvm`. It runs as root (it asks `sudo` itself), to load the host module's rule that keeps
+qemu off the host's own addresses (ticket 138) for the run: qemu and virtiofsd run as a throwaway uid that the rule names, so
+your own processes keep localhost. From the guest's serial console it then shows the guest cannot reach a listener on this
+machine's address or, through the gateway, its loopback, while a pool user's DNS and internet work; then it drops the rule and
+shows both answer. That last part needs the internet (`cache.nixos.org`) and a global IPv4 address on this machine.
 
 ## Bring your own Agents and providers
 
