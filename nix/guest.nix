@@ -413,6 +413,16 @@ in
     default = [ ];
     description = "Addresses outside the guest that Runs must not reach: the hypervisor's gateway, which can forward to the host's loopback. Set by the host module.";
   };
+  options.ferromancer.runDnsAddresses = lib.mkOption {
+    type = lib.types.listOf lib.types.str;
+    default = [ ];
+    description = "The resolvers the guest resolves names through, in a private range: Runs reach their port 53 and nothing else of them. Set by the host module.";
+  };
+  options.ferromancer.runAllowedAddresses = lib.mkOption {
+    type = lib.types.listOf lib.types.str;
+    default = [ ];
+    description = "Addresses or ranges in the private ranges that Runs may reach (see the host option of the same name).";
+  };
   options.ferromancer.pi.package = lib.mkOption {
     type = lib.types.package;
     default = pkgs.pi-coding-agent; # pinned by flake.lock; the pi-pin check ties src/pi.rs to its version
@@ -711,7 +721,10 @@ in
     networking.firewall.allowedTCPPorts = [ 80 ];
     # Pasta runs as the pool user, so its sockets carry the uid. A Run may reach loopback (Gitea, by pasta's -T) and the
     # outside world, but not the hypervisor's gateway (user-mode networking maps it to the host's loopback) and not the
-    # guest's own non-loopback addresses, where pasta would connect from the host side of the namespace.
+    # guest's own non-loopback addresses, where pasta would connect from the host side of the namespace. Nor may it reach
+    # any private, link-local or CGNAT range (ticket 136): qemu opens a connection to the host's LAN address, or to any
+    # machine on its networks, from the host itself, so the Operator's host and LAN answer. Only the resolvers' port 53
+    # and what `runAllowedAddresses` names are let through, after the drops above them.
     networking.nftables.enable = true;
     networking.nftables.tables.ferro-runs = {
       family = "inet";
@@ -721,7 +734,23 @@ in
         # (no sandbox netns, so it would reach the backend, Gitea and the gateway as the guest): the build users get no local address at all.
         build = "meta skgid ${toString config.ids.gids.nixbld}";
         v6 = lib.partition (lib.hasInfix ":") cfg.runBlockedAddresses;
-        drop = who: family: addrs: lib.optionalString (addrs != [ ]) "${who} ${family} daddr { ${lib.concatStringsSep ", " addrs} } drop";
+        rule = verdict: who: family: addrs: lib.optionalString (addrs != [ ]) "${who} ${family} daddr { ${lib.concatStringsSep ", " addrs} } ${verdict}";
+        drop = rule "drop";
+        private = {
+          wrong = [ "10.0.0.0/8" "172.16.0.0/12" "192.168.0.0/16" "169.254.0.0/16" "100.64.0.0/10" ]; # IPv4 (`partition` calls the false side `wrong`)
+          right = [ "fc00::/7" "fe80::/10" ];
+        };
+        dns = lib.partition (lib.hasInfix ":") cfg.runDnsAddresses;
+        allowed = lib.partition (lib.hasInfix ":") cfg.runAllowedAddresses;
+        # DNS and the allowed addresses first (accept ends the chain), then the ranges.
+        lan = who: ''
+          ${rule "meta l4proto { tcp, udp } th dport 53 accept" who "ip" dns.wrong}
+          ${rule "meta l4proto { tcp, udp } th dport 53 accept" who "ip6" dns.right}
+          ${rule "accept" who "ip" allowed.wrong}
+          ${rule "accept" who "ip6" allowed.right}
+          ${drop who "ip" private.wrong}
+          ${drop who "ip6" private.right}
+        '';
       in ''
         chain output {
           type filter hook output priority 0; policy accept;
@@ -732,6 +761,8 @@ in
           ${drop pool "ip6" v6.right}
           ${drop build "ip" v6.wrong}
           ${drop build "ip6" v6.right}
+          ${lan pool}
+          ${lan build}
         }
       '';
     };

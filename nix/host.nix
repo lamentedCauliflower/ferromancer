@@ -139,7 +139,7 @@ in
         options.baseUrl = lib.mkOption {
           type = lib.types.nullOr lib.types.str;
           default = null;
-          description = "URL of a custom endpoint. Alone, it routes a built-in provider through a proxy; with `api`, it declares a provider of its own. Null, the default, uses the provider's standard endpoint.";
+          description = "URL of a custom endpoint. Alone, it routes a built-in provider through a proxy; with `api`, it declares a provider of its own. Null, the default, uses the provider's standard endpoint. Pi makes the calls from inside each Run, so an endpoint on a private address (a model server on your LAN) is out of reach until `runAllowedAddresses` names it.";
         };
         options.api = lib.mkOption {
           type = lib.types.nullOr lib.types.str;
@@ -223,6 +223,22 @@ in
       default = 80;
       description = "Host TCP port forwarded to the Ferro's HTTP port, on all host addresses. It becomes part of Gitea's root URL unless it is 80, and a port under 1024 is bound with `CAP_NET_BIND_SERVICE`. The default of 80 gives a URL with no port.";
     };
+    runAllowedAddresses = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [ "192.168.1.20" "10.1.0.0/16" ];
+      description = ''
+        Addresses or CIDR ranges that Runs may reach, though they are in a private, link-local or CGNAT range. By default Runs reach the internet
+        and nothing on the Operator's own networks: the VM's user-mode NIC opens a Run's connection from the host itself, so without this drop a
+        Run could reach the host on its LAN address and every machine on its private networks (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`,
+        `169.254.0.0/16`, `100.64.0.0/10`, `fc00::/7`, `fe80::/10`). Name here, for example, a LAN proxy, package mirror or model server, such as a
+        provider's `baseUrl` that points at a machine on your network. Every Run of every Agent, and every build a Run starts, can then connect to
+        everything at that address on every port, so list only machines you would let any code a Run executes talk to: opening an address exposes
+        every service on it, and a range exposes every machine in it. It cannot open the VM's gateway (`10.0.2.2`, which reaches the host's
+        loopback) or the VM's own addresses, which stay closed. The Nix daemon's substituters and the backend are not affected: they do not run as
+        a Run.
+      '';
+    };
     assertions = lib.mkOption {
       type = lib.types.listOf lib.types.unspecified;
       default = [ ];
@@ -250,6 +266,9 @@ in
       };
       # qemu user-mode gateway (IPv4 and IPv6), which it forwards to the host's loopback.
       ferromancer.runBlockedAddresses = [ "10.0.2.2" "fec0::2" ];
+      # qemu's own resolver (the guest's DNS from DHCP), which Runs need and which the private-range drop would otherwise cut.
+      ferromancer.runDnsAddresses = [ "10.0.2.3" "fec0::3" ];
+      ferromancer.runAllowedAddresses = cfg.runAllowedAddresses;
       ferromancer.rootUrl = "http://${cfg.address}${lib.optionalString (cfg.port != 80) ":${toString cfg.port}"}/gitea/";
       microvm = {
         hypervisor = "qemu";

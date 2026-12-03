@@ -877,7 +877,7 @@ string
 
 
 
-URL of a custom endpoint\. Alone, it routes a built-in provider through a proxy; with ` api `, it declares a provider of its own\. Null, the default, uses the provider’s standard endpoint\.
+URL of a custom endpoint\. Alone, it routes a built-in provider through a proxy; with ` api `, it declares a provider of its own\. Null, the default, uses the provider’s standard endpoint\. Pi makes the calls from inside each Run, so an endpoint on a private address (a model server on your LAN) is out of reach until ` runAllowedAddresses ` names it\.
 
 
 
@@ -890,6 +890,46 @@ null or string
 
 ```nix
 null
+```
+
+
+
+## services\.ferromancer\.runAllowedAddresses
+
+
+
+Addresses or CIDR ranges that Runs may reach, though they are in a private, link-local or CGNAT range\. By default Runs reach the internet
+and nothing on the Operator’s own networks: the VM’s user-mode NIC opens a Run’s connection from the host itself, so without this drop a
+Run could reach the host on its LAN address and every machine on its private networks (` 10.0.0.0/8 `, ` 172.16.0.0/12 `, ` 192.168.0.0/16 `,
+` 169.254.0.0/16 `, ` 100.64.0.0/10 `, ` fc00::/7 `, ` fe80::/10 `)\. Name here, for example, a LAN proxy, package mirror or model server, such as a
+provider’s ` baseUrl ` that points at a machine on your network\. Every Run of every Agent, and every build a Run starts, can then connect to
+everything at that address on every port, so list only machines you would let any code a Run executes talk to: opening an address exposes
+every service on it, and a range exposes every machine in it\. It cannot open the VM’s gateway (` 10.0.2.2 `, which reaches the host’s
+loopback) or the VM’s own addresses, which stay closed\. The Nix daemon’s substituters and the backend are not affected: they do not run as
+a Run\.
+
+
+
+*Type:*
+list of string
+
+
+
+*Default:*
+
+```nix
+[ ]
+```
+
+
+
+*Example:*
+
+```nix
+[
+  "192.168.1.20"
+  "10.1.0.0/16"
+]
 ```
 
 

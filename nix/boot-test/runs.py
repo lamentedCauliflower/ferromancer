@@ -172,15 +172,31 @@ gw = ferro.succeed(in_ns("pool1", "ip -4 route show default")).split()[2]
 # the backend, Postgres, Gitea) and every Run's ports. Only its own listeners, and Gitea on the loopback forward, answer.
 for u in ["pool1", "pool2"]:
     own = ferro.succeed(in_ns(u, "ip -4 -o addr show scope global")).split()[3].split("/")[0]  # pasta copies a guest address in
-    reached = {(h, p) for h in ["127.0.0.1", gw, fakehost_ip, outside_ip] + addrs for p in [80, 8000, 8080, 5432, 3000, 4000, 4001, 4002]
+    reached = {(h, p) for h in ["127.0.0.1", gw, fakehost_ip, outside_ip, lan_ip, allowed_ip, dns_ip, outside_lan_ip] + addrs for p in [80, 8000, 8080, 5432, 3000, 4000, 4001, 4002]
                if ferro.execute(probe(u, h, p))[0] == 0}
     mine = 4000 + int(u[-1])
-    # Only the outside node's 8000 answers beyond the Run's own ports: the guest's other addresses (where pasta would
-    # connect from the host side) and the stand-in for the hypervisor's host (fakehost) are dropped by uid.
-    assert reached == {("127.0.0.1", 3000), ("127.0.0.1", 4000), ("127.0.0.1", mine), (own, 4000), (own, mine), (outside_ip, 8000)}, (u, reached)
+    # Only the outside node's public address and the one address the allow option opens answer on 8000 beyond the Run's own ports: the
+    # guest's other addresses (where pasta would connect from the host side), the stand-in for the hypervisor's host (fakehost), the LAN
+    # (ticket 136: another address of fakehost, and the outside node's own private one) and the DNS server's other ports are dropped by uid.
+    assert reached == {("127.0.0.1", 3000), ("127.0.0.1", 4000), ("127.0.0.1", mine), (own, 4000), (own, mine), (outside_ip, 8000), (allowed_ip, 8000)}, (u, reached)
 for port in [80, 8080, 3000]:
     ferro.succeed(f"curl -s -m 3 -o /dev/null http://127.0.0.1:{port}/")  # control: the same services answer outside the Runs
 ferro.succeed(f"curl -sf -m 3 http://{fakehost_ip}:8000/ | grep -q hello-host")  # control: the guest itself reaches fakehost
+# Every private, link-local and CGNAT range (ticket 136), both families, by the pool user's uid and the Nix build users' gid. fakehost takes an
+# address in each (the VLAN's own 192.168/16 ones are above) and the guest a route to it; the guest as root reaches each, a pool or build user
+# does not. Pool and build users stand for pasta and a fixed-output build, which send as them. (Link-local is fakehost's own, scoped to eth1.)
+fe80 = fakehost.succeed("ip -6 -o addr show dev eth1 scope link | awk '{print $4}' | cut -d/ -f1").strip()
+ranges = {"10/8": "10.9.0.1", "172.16/12": "172.20.0.1", "169.254/16": "169.254.9.1", "100.64/10": "100.100.0.1", "fc00::/7": "fd00:9::1"}
+for a in ranges.values():
+    fakehost.succeed(f"ip addr add {a}/{128 if ':' in a else 32} dev eth1" + (" nodad" if ":" in a else ""))  # nodad: usable at once
+    ferro.succeed(f"ip route add {a}/{128 if ':' in a else 32} dev eth1")
+for a in [*ranges.values(), lan_ip, fe80 + "%25eth1"]:
+    url = f"http://[{a}]:8000/" if ":" in a else f"http://{a}:8000/"
+    ferro.succeed(f"curl -sg -m 3 {url} | grep -q hello-host")  # control
+    for user in ["pool1", "nixbld1"]:
+        ferro.fail(f"sudo -u {user} curl -sg -m 3 -o /dev/null {url}")
+for user in ["pool1", "nixbld1"]:
+    ferro.succeed(f"sudo -u {user} curl -sg -m 3 http://{allowed_ip}:8000/ | grep -q hello-host")  # what the allow option names
 # Nothing a Run binds is reachable from the guest or from another machine.
 for host in addrs:
     for port in [4000, 4001, 4002]:

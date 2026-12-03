@@ -466,6 +466,19 @@ ${failures ./nix/dev-vm-example.nix}";
           assert lib.hasInfix "meta skuid { 40001, 40002, 40003, 40004 } ip daddr { 10.0.2.2 } drop" rules;
           # The Nix build users (a Run's fixed-output builds share the guest's network namespace) get neither its services nor the gateway.
           assert lib.hasInfix "meta skgid 30000 fib daddr type local drop" rules && lib.hasInfix "meta skgid 30000 ip daddr { 10.0.2.2 } drop" rules;
+          # Ticket 136: every private, link-local and CGNAT range is dropped for both, in both families, except the qemu resolver's port 53; the
+          # accepts come before the drops in the chain (the VM check proves the order). No address is allowed by default, and the host option's
+          # value reaches the guest's rules.
+          assert lib.all (who:
+            lib.hasInfix "${who} ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10 } drop" rules
+            && lib.hasInfix "${who} ip6 daddr { fc00::/7, fe80::/10 } drop" rules
+            && lib.hasInfix "${who} ip daddr { 10.0.2.3 } meta l4proto { tcp, udp } th dport 53 accept" rules
+            && lib.hasInfix "${who} ip6 daddr { fec0::3 } meta l4proto { tcp, udp } th dport 53 accept" rules)
+            [ "meta skuid { 40001, 40002, 40003, 40004 }" "meta skgid 30000" ];
+          assert host.config.services.ferromancer.runAllowedAddresses == [ ] && !lib.hasInfix "} accept" (lib.replaceStrings [ "th dport 53 accept" ] [ "" ] rules);
+          assert
+            let r = (hostWith { services.ferromancer.runAllowedAddresses = [ "192.168.1.20" "10.1.0.0/16" "fd00::5" ]; }).config.microvm.vms.ferro.config.config.networking.nftables.tables.ferro-runs.content;
+            in lib.hasInfix "meta skgid 30000 ip daddr { 192.168.1.20, 10.1.0.0/16 } accept" r && lib.hasInfix "meta skgid 30000 ip6 daddr { fd00::5 } accept" r;
           pkgs.runCommand "run-firewall" { } "touch $out";
         # Secrets reach the guest through a read-only share of a root-only copy of the declared files
         # and systemd credentials, never the store, and never the rest of the host's secrets directory.

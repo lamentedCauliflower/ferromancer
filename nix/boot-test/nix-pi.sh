@@ -1,7 +1,7 @@
 # What the `nix` and `nix-devenv` checks' fake Pi does in a Run ($1: the sample repository; /run/nix-outside: the outside node's address;
 # /run/nix-profile: the profile `nix-devenv`'s first Run printed): it copies the sample into its home, then does what /run/nix-mode says.
 # `build`: what Nix says of itself and of this user, a build, and its registration time (the check compares two Runs). `fod`: fixed-output
-# builds, which run in the guest's own network namespace, to the outside node and to the guest's loopback services. `devenv`: `devenv shell`
+# builds, which run in the guest's own network namespace, to the outside node (by address and by name) and to the guest's loopback services. `devenv`: `devenv shell`
 # and `devenv test` in the sample's devenv, its profile and registration time; while /run/hold exists it then stays in a `devenv shell` (the
 # check runs the GC meanwhile) and shows that its profile still works. `reuse`: whether that profile is still valid, and its registration time,
 # with no `devenv` command (ticket 118).
@@ -24,7 +24,7 @@ build)
   echo "ignored=$(nix build -f default.nix --no-link --option sandbox false 2>&1 | grep -ci "client-specified setting 'sandbox'")"
   ;;
 fod)
-  for url in "http://$(cat /run/nix-outside):8000/" http://127.0.0.1:8080/ http://127.0.0.1:3000/api/healthz; do
+  for url in "http://$(cat /run/nix-outside):8000/" http://outside.test:8000/ http://127.0.0.1:8080/ http://127.0.0.1:3000/api/healthz; do
     if nix build -f fod.nix --argstr url "$url" --no-link 2>fod.err; then r=fetched; else r=$(grep -oE 'hash mismatch|failed with exit code [0-9]+' fod.err | head -1); fi
     echo "$url=$r"
   done

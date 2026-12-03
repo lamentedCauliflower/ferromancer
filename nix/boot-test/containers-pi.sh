@@ -34,6 +34,6 @@ for _ in $(seq 100); do docker compose logs probe 2>/dev/null | grep -q "$WHO" &
 echo "web=$(curl -s -m 3 http://127.0.0.1:8080/)"
 echo "probe=$(docker compose logs --no-log-prefix probe 2>/dev/null | tail -1)"
 echo "running=$(docker ps --format '{{.Names}}' | sort | tr '\n' ' ')"
-echo "outside=$(docker run --rm ferro-test wget -qO- http://outside:8000/)"
+echo "outside=$(docker run --rm ferro-test wget -qO- http://outside.test:8000/)"
 docker run --rm ferro-test wget -T 3 -qO- http://fakehost:8000/ >/dev/null 2>&1 && echo fakehost=reached || echo fakehost=refused
 echo "hub=$(docker run --rm docker.io/library/ferro-hello:1 2>&1 | tail -1)"

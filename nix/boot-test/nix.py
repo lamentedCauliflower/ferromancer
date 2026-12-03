@@ -30,6 +30,7 @@ ferro.fail("sudo -u nixbld1 curl -sf -m 5 -o /dev/null http://127.0.0.1:8080/")
 fod = dict(l.rsplit("=", 1) for l in finished(run("fod")))
 print(fod)
 assert fod[f"http://{outside_ip}:8000/"] == "fetched", fod
+assert fod["http://outside.test:8000/"] == "fetched", fod  # its name resolves too: the build user reaches the resolver's port 53 though the resolver is in a private range (ticket 136)
 assert fod["http://127.0.0.1:8080/"].startswith("failed with exit code"), fod  # not "hash mismatch": nothing was fetched
 assert fod["http://127.0.0.1:3000/api/healthz"].startswith("failed with exit code"), fod
 

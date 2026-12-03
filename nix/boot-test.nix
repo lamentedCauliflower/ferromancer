@@ -38,7 +38,7 @@ let
       for p in 4000 400''${who#pool}; do ${py} -m http.server $p -d $HOME >/dev/null 2>&1 & done
       for i in $(seq 100); do curl -sf -m 1 -o /dev/null http://127.0.0.1:4000/who && break; sleep 0.1; done  # until it answers
       echo "own=$(curl -s -m 3 http://127.0.0.1:4000/who)"
-      ${lib.optionalString net ''echo "internet=$(curl -s -m 5 http://outside:8000/)"''}
+      ${lib.optionalString net ''echo "internet=$(curl -s -m 5 http://outside.test:8000/)"''}
       echo "gitea=$(curl -s -m 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/api/healthz)"
       echo "dns=$(sed -n 's/^nameserver //p' /etc/resolv.conf | head -1)"  # a resolver that reads /etc/resolv.conf itself (Nix's curl, Go) must find a nameserver
     ''; }
@@ -58,11 +58,16 @@ let
   ] ]);
   prelude = builtins.readFile ./boot-test/prelude.py;
   # Stand in for the internet and the hypervisor's host: machines outside the guest, one a Run must reach, one it must not.
+  # The test VLAN is 192.168.1.0/24, a private range, and Runs may not reach any: so "the internet" is a public-range address of `outside` on it
+  # (TEST-NET-3, in no blocked range), found by name through `fakehost`'s DNS, and "the Operator's LAN" is more private addresses of `fakehost`:
+  # one blocked, one that the allow option opens (`runAllowedAddresses`), one that only answers DNS (`runDnsAddresses`).
+  internetIp = "203.0.113.1";
+  lanIps = { blocked = "192.168.1.201"; allowed = "192.168.1.202"; dns = "192.168.1.203"; };
   webNode = body: { pkgs, ... }: {
     networking.firewall.allowedTCPPorts = [ 8000 ];
     systemd.services.http = {
       wantedBy = [ "multi-user.target" ];
-      script = "${pkgs.python3}/bin/python3 -m http.server 8000 -d ${pkgs.writeTextDir "index.html" body}";
+      script = "${pkgs.python3}/bin/python3 -m http.server 8000 --bind :: -d ${pkgs.writeTextDir "index.html" body}";
     };
     environment.systemPackages = [ pkgs.curl ];
   };
@@ -117,8 +122,17 @@ let
   mk = name: { net ? false, header ? (_: ""), only ? null, pi ? script net, timeout ? 20, workspacesMiB ? 1024, memoryMiB ? null, nixStoreMiB ? null, extra ? { }, realJwtKey ? false }: pkgs.testers.runNixOSTest {
     name = "ferro-${name}";
     nodes = lib.optionalAttrs net {
-      outside = webNode "hello-internet";
-      fakehost = webNode "hello-host";
+      outside = { ... }: {
+        imports = [ (webNode "hello-internet") ];
+        networking.interfaces.eth1.ipv4.addresses = [{ address = internetIp; prefixLength = 24; }];
+      };
+      fakehost = { pkgs, ... }: {
+        imports = [ (webNode "hello-host") ];
+        networking.interfaces.eth1.ipv4.addresses = map (address: { inherit address; prefixLength = 24; }) (lib.attrValues lanIps);
+        networking.firewall.allowedTCPPorts = [ 53 ];
+        networking.firewall.allowedUDPPorts = [ 53 ];
+        services.dnsmasq = { enable = true; resolveLocalQueries = false; settings = { no-resolv = true; local = "/test/"; host-record = "outside.test,${internetIp}"; }; };
+      };
     } // {
       ferro = { nodes, ... }: {
         imports = [ self.nixosModules.guest extra ];
@@ -127,6 +141,14 @@ let
         # this 16-core machine, which the checks' concurrency oversubscribes (ticket 112).
         virtualisation.cores = 2;
         ferromancer.runBlockedAddresses = lib.optional net nodes.fakehost.networking.primaryIPAddress;
+        # The Run's names come from fakehost's DNS (`outside.test`, not in /etc/hosts), and `outside`'s public address is on the VLAN.
+        networking = lib.mkIf net {
+          nameservers = [ lanIps.dns ];
+          extraHosts = lib.mkForce "${nodes.fakehost.networking.primaryIPAddress} fakehost\n";
+          interfaces.eth1.ipv4.routes = [{ address = "203.0.113.0"; prefixLength = 24; }];
+        };
+        ferromancer.runDnsAddresses = lib.optional net lanIps.dns;
+        ferromancer.runAllowedAddresses = lib.optional net lanIps.allowed;
         # What the virtiofs share looks like in the guest: sops-style root-owned 0400 files.
         systemd.tmpfiles.rules = [
           "d /run/host-secrets 0751 root root -"
@@ -206,7 +228,9 @@ in
       prompts = ${builtins.toJSON (lib.genAttrs [ "base" "owner" "planner" "implementer" "reviewer" ] (n: builtins.readFile ./prompts/${n}.md))}
 
       fakehost_ip = "${nodes.fakehost.networking.primaryIPAddress}"
-      outside_ip = "${nodes.outside.networking.primaryIPAddress}"
+      outside_ip = "${internetIp}"
+      lan_ip, allowed_ip, dns_ip = "${lanIps.blocked}", "${lanIps.allowed}", "${lanIps.dns}"
+      outside_lan_ip = "${nodes.outside.networking.primaryIPAddress}"
 
       outside.wait_for_unit("http.service")
       fakehost.wait_for_unit("http.service")
@@ -265,7 +289,7 @@ in
     nixStoreMiB = 4096; # the store overlay on a disk, as in the microVM; sparse, and much of it is root's build and the database it must keep
     pi = pkgs.writeText "fake-pi-nix.json" (builtins.toJSON [ [ { bash = "sh ${./boot-test/nix-pi.sh} ${nixSample}"; } ] ]);
     header = nodes: ''
-      outside_ip = "${nodes.outside.networking.primaryIPAddress}"
+      outside_ip = "${internetIp}"
       outside.wait_for_unit("http.service")
       fakehost.wait_for_unit("http.service")
       nix_sample = "${nixSample}"
