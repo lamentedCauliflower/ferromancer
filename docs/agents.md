@@ -21,6 +21,9 @@ username, unique ignoring case, and differs from the Operator's username and fro
   services.ferromancer = {
     providers.anthropic.apiKeyFile = "/run/secrets/ferro-anthropic-key"; # a file under secretsDir; the key never enters this config
 
+    # Required once there is a reviewer: the Agent that resolves conflicts at the front of a Merge Queue. Any Role that pushes may hold it.
+    merger = "builder";
+
     agents = {
       boss = {
         role = "owner"; # creates repositories and files PRDs
@@ -85,6 +88,11 @@ changes nothing, since no Agent may merge, and Gitea's refusal is the edge of th
   pull request out of the queue until it is approved again. A front that conflicts with its base, or that Gitea refuses for any other reason, is
   Escalated, and the next one moves up. The Operator can merge without an approval (Gitea's admin override, "Merge without waiting for approval").
 - A Ferro with no reviewer merges only what the Operator merges, and one with no owner can create no repository. Declare an Agent of each Role the work needs.
+- `merger` names the Agent that resolves conflicts at the front of every Merge Queue: its Resolution merges the base into the pull request, and that
+  commit merges without review ([ADR 0005](adr/0005-conflicts-resolved-unreviewed-in-the-merge-queue.md)). Only a reviewer's approval puts a pull
+  request in a queue, so the option is required once a reviewer is declared, and a Ferro with no reviewer, or no Agents, may leave it unset. Being
+  the Merger is not a Role and grants nothing in Gitea. A Resolution pushes to the pull request's branch with the rights of the Merger's Role, so any
+  Role that pushes may hold it, an owner or an implementer; the build fails for a planner or a reviewer, or for a name that is not an Agent.
 - `reportsTo` names another Agent for display, in the Config Mirror and the web interface. It grants nothing: it changes no Role and
   no Agent's work. It must name a declared Agent and form no cycle, or the build fails.
 - `title` is an optional job name such as "Lead planner", shown under the Agent's name in the web interface (the Role when there is none). It is display-only
@@ -243,6 +251,8 @@ suits models without thinking support.
       thinking = "off"; # a model without reasoning ignores a level, but off says so
       runTimeout = 4 * 60 * 60; # a local model is slow
     };
+
+    merger = "local-builder"; # a reviewer is declared below, so a Merger is required
 
     agents.proxied-reviewer = {
       role = "reviewer";

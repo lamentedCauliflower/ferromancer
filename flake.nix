@@ -207,6 +207,7 @@ ${failures ./nix/dev-vm-example.nix}";
               vm = { maxConcurrentRuns = 3; chatIdleSeconds = 600; stateSize = 11; workspacesSize = 41; nixStoreSize = 21; };
               agents.capped = agent // { title = "Lead planner"; thinking = "high"; dailyCostCap = 2.5; runTimeout = 600; maxConcurrentRuns = 2; chat.enable = true; };
               agents.loose = agent // { dailyCostCap = null; };
+              merger = "loose";
             }; };
             inherit (sample.config.microvm.vms.ferro.config.config.ferromancer) mirror;
             # Every secret path, as the host names it and as the guest does (/run/host-secrets), and the directory itself.
@@ -219,14 +220,15 @@ ${failures ./nix/dev-vm-example.nix}";
               && has "ENVIRONMENT.md" [
                 "- Gitea root URL: http://localhost:8080/gitea/" "- Org: acme" "- Concurrent Runs: 3" "- Chat idle time: 600 seconds"
                 "- Transcript retention: 7 days" "- State volume: 11 GiB" "- Workspaces volume: 41 GiB" "- Nix store volume: 21 GiB"
+                "- Merger: loose."
               ]
               && has "agents/capped.md" [
                 "- Title: Lead planner" "- Model: anthropic/m" "- Thinking: high" "- Daily cost cap: 2.5 USD" "- Run timeout: 600 seconds"
-                "- Concurrency: 2 Runs of this Agent" "- Chat: yes"
+                "- Concurrency: 2 Runs of this Agent" "- Chat: yes" "- Merger: no"
               ]
               && has "agents/loose.md" [
                 "- Title: none" "- Thinking: Pi's default" "- Daily cost cap: none" "- Run timeout: 7200 seconds"
-                "- Concurrency: none of its own, only the global cap of 3 Runs" "- Chat: no"
+                "- Concurrency: none of its own, only the global cap of 3 Runs" "- Chat: no" "- Merger: yes, you resolve"
               ]
               && lib.all (f: lib.all (p: lib.assertMsg (!lib.hasInfix p mirror.${f}) "${f} holds the secret path ${p}") secretPaths) (lib.attrNames mirror);
             # The install guide's snippets (docs/install.md, ticket docs/06): its flake and Ferro module, evaluated as a host.
@@ -290,9 +292,10 @@ ${failures ./nix/dev-vm-example.nix}";
               assert lib.assertMsg (lib.hasInfix needle (failures extra)) "${what}: expected '${needle}' in:\n${failures extra}";
               true;
             agents = a: { services.ferromancer.agents = a; };
+            merged = m: a: { services.ferromancer = { agents = a; merger = m; }; };
           in
           assert lib.assertMsg (failures { } == "") "zero agents must be valid";
-          assert lib.assertMsg (failures (agents { dev = agent; reviewer = agent // { role = "reviewer"; reportsTo = "dev"; }; }) == "") "valid agents rejected";
+          assert lib.assertMsg (failures (merged "dev" { dev = agent; reviewer = agent // { role = "reviewer"; reportsTo = "dev"; }; }) == "") "valid agents rejected";
           assert lib.assertMsg (failures (agents { dev = agent // { title = "Lead planner"; }; rev = agent // { title = null; }; }) == "") "a Title, set or null, must be valid";
           assert expect "bad username" (agents { "bad name" = agent; }) "not a valid Gitea username";
           assert expect "case clash" (agents { Dev = agent; dev = agent; }) "unique ignoring case";
@@ -313,6 +316,13 @@ ${failures ./nix/dev-vm-example.nix}";
             "an Agent that only leads into a cycle is not part of it";
           assert expect "self-report" (agents { dev = agent // { reportsTo = "dev"; }; }) "agents.dev.reportsTo: it closes a cycle: dev -> dev.";
           assert lib.assertMsg (failures (agents { boss = agent // { role = "owner"; }; lead = agent // { reportsTo = "boss"; }; dev = agent // { reportsTo = "lead"; }; rev = agent // { reportsTo = "lead"; }; solo = agent; }) == "") "a valid tree rejected";
+          # The Merger (merge-queue 02): required once there is a reviewer, and an Agent that can push. Agents and no reviewer, or none at all, need none.
+          assert lib.assertMsg (failures { } == "" && failures (agents { dev = agent; plan = agent // { role = "planner"; }; }) == "") "a Ferro with no reviewer needs no Merger";
+          assert expect "reviewer, no Merger" (agents { dev = agent; rev = agent // { role = "reviewer"; }; }) "merger: the Ferro has a reviewer (rev) but no Merger";
+          assert expect "undeclared Merger" (merged "ghost" { dev = agent; }) "merger: there is no Agent named `ghost`";
+          assert expect "planner Merger" (merged "plan" { plan = agent // { role = "planner"; }; }) "merger: `plan` is a planner, which cannot push";
+          assert expect "reviewer Merger" (merged "rev" { rev = agent // { role = "reviewer"; }; }) "merger: `rev` is a reviewer, which cannot push";
+          assert lib.assertMsg (failures (merged "boss" { boss = agent // { role = "owner"; }; rev = agent // { role = "reviewer"; }; }) == "") "an owner may be the Merger";
           # An unknown Role is rejected by the option type.
           assert !(builtins.tryEval (hostWith (agents { x = agent // { role = "boss"; }; })).config.services.ferromancer.agents.x.role).success;
           pkgs.runCommand "agent-assertions" { } "touch $out";

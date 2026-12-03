@@ -2,6 +2,9 @@
   services.ferromancer = {
     providers.anthropic.apiKeyFile = "/run/secrets/ferro-anthropic-key"; # a file under secretsDir; the key never enters this config
 
+    # Required once there is a reviewer: the Agent that resolves conflicts at the front of a Merge Queue. Any Role that pushes may hold it.
+    merger = "builder";
+
     agents = {
       boss = {
         role = "owner"; # creates repositories and files PRDs

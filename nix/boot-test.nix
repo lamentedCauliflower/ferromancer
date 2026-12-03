@@ -151,6 +151,7 @@ let
         ferromancer.operator = { username = "op"; email = "op@example.com"; passwordFile = "/run/host-secrets/op"; };
         # Every check has them all: a few exist to be unhealthy or capped (squat, nokey, badmodel, capped, spender, timer) or to be made so
         # (ghoul), which is harmless until a check does it.
+        ferromancer.merger = lib.mkIf (only == null || lib.elem "dev" only) "dev"; # these checks run the guest alone, so the host's rule (a Merger once there is a reviewer) is only mirrored here
         ferromancer.agents = lib.filterAttrs (n: _: only == null || lib.elem n only) {
           boss = { role = "owner"; description = "owns"; model = "anthropic/m"; chat.enable = true; };
           dev = { role = "implementer"; description = "builds"; model = "anthropic/m"; reportsTo = "boss"; thinking = "high"; prompt = "DEV-PROMPT"; tools.exclude = [ "bash" ];

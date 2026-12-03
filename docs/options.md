@@ -700,6 +700,35 @@ list of string
 
 
 
+## services\.ferromancer\.merger
+
+
+
+The name of the Agent that resolves conflicts at the front of every Merge Queue: its Resolution merges the base into the pull request and the result merges without review (ADR 0005)\. Required once the Ferro declares a reviewer, because only reviewer approvals fill a queue; a Ferro with no reviewer, or no Agents, may leave it null, the default, so Agents can be added one at a time\. Being the Merger is not a Role and grants nothing in Gitea: a Resolution pushes to the pull request’s branch with the rights of the Merger’s Role, so it must be an owner or an implementer\. The evaluation fails when it names an Agent that is not declared, a planner or a reviewer\.
+
+
+
+*Type:*
+null or string
+
+
+
+*Default:*
+
+```nix
+null
+```
+
+
+
+*Example:*
+
+```nix
+"builder"
+```
+
+
+
 ## services\.ferromancer\.operator\.email
 
 

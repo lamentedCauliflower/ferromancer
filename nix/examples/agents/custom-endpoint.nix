@@ -21,6 +21,8 @@
       runTimeout = 4 * 60 * 60; # a local model is slow
     };
 
+    merger = "local-builder"; # a reviewer is declared below, so a Merger is required
+
     agents.proxied-reviewer = {
       role = "reviewer";
       description = "Reviews pull requests on Claude, through the proxy.";

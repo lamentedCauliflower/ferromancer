@@ -19,6 +19,7 @@ let
       # Gitea's rule, roughly: alphanumeric start, then letters, digits, `_`, `.` or `-`; no trailing dot.
       validName = n: builtins.match "[a-zA-Z0-9][a-zA-Z0-9_.-]{0,39}" n != null && !(lib.hasSuffix "." n);
       mine = "services.ferromancer.agents";
+      reviewers = lib.filter (n: cfg.agents.${n}.role == "reviewer") names;
       # The Agents from `n` up its chain of managers, each once, stopping at one with no manager (`reportsTo` is checked to resolve below).
       chain = n: map (x: x.key) (builtins.genericClosure {
         startSet = [ { key = n; } ];
@@ -69,7 +70,19 @@ let
         assertion = !(a.reportsTo != null && cfg.agents ? ${a.reportsTo} && lib.elem n (chain a.reportsTo));
         message = "${mine}.${n}.reportsTo: it closes a cycle: ${lib.concatStringsSep " -> " (chain n ++ [ n ])}. The Agents' managers must lead up to one with no `reportsTo`.";
       }
-    ]) names;
+    ]) names
+    ++ [{
+      # Only reviewer approvals fill a Merge Queue, and each queue's conflicts are settled by the Merger (ADR 0005). No reviewer, no queue: Agents can still be added one at a time.
+      assertion = reviewers == [ ] || cfg.merger != null;
+      message = "services.ferromancer.merger: the Ferro has a reviewer (${toString reviewers}) but no Merger; name the Agent that resolves conflicts at the front of a Merge Queue, an owner or an implementer.";
+    } {
+      assertion = cfg.merger == null || cfg.agents ? ${cfg.merger};
+      message = "services.ferromancer.merger: there is no Agent named `${toString cfg.merger}`.";
+    } {
+      # A Resolution pushes to the pull request's branch with the Merger's Role, and neither a planner nor a reviewer can push.
+      assertion = cfg.merger == null || !(cfg.agents ? ${cfg.merger}) || builtins.elem cfg.agents.${cfg.merger}.role [ "owner" "implementer" ];
+      message = "services.ferromancer.merger: `${toString cfg.merger}` is ${if cfg.merger != null && cfg.agents ? ${cfg.merger} then "a ${cfg.agents.${cfg.merger}.role}" else "not an Agent"}, which cannot push; the Merger must be an owner or an implementer.";
+    }];
   copySecrets = pkgs.writeShellApplication {
     name = "ferromancer-copy-secrets";
     runtimeInputs = [ pkgs.coreutils pkgs.findutils ];
@@ -151,6 +164,12 @@ in
       description = "The Agents, by name. Each name becomes a restricted Gitea Bot account, so it must be a valid Gitea username (letters, digits, `_`, `.` and `-`, up to 40 characters), unique ignoring case, and different from the Operator's username and from `org`. Zero Agents, the default, is valid: the Ferro then runs Gitea alone.";
       type = lib.types.attrsOf (import ./agent.nix { inherit lib; });
     };
+    merger = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "builder";
+      description = "The name of the Agent that resolves conflicts at the front of every Merge Queue: its Resolution merges the base into the pull request and the result merges without review (ADR 0005). Required once the Ferro declares a reviewer, because only reviewer approvals fill a queue; a Ferro with no reviewer, or no Agents, may leave it null, the default, so Agents can be added one at a time. Being the Merger is not a Role and grants nothing in Gitea: a Resolution pushes to the pull request's branch with the rights of the Merger's Role, so it must be an owner or an implementer. The evaluation fails when it names an Agent that is not declared, a planner or a reviewer.";
+    };
     operator = {
       username = lib.mkOption { type = lib.types.str; description = "Operator's Gitea administrator username. No default: the Operator chooses their own account. It must differ from `org` (ignoring case) and from every Agent's name; the evaluation fails otherwise."; };
       email = lib.mkOption { type = lib.types.str; description = "Operator's email address, set on their Gitea account. No default: it is the Operator's own."; };
@@ -222,7 +241,7 @@ in
       imports = [ self.nixosModules.guest ];
       ferromancer.package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
       ferromancer = {
-        inherit (cfg) org agents;
+        inherit (cfg) org agents merger;
         inherit (cfg.vm) maxConcurrentRuns chatIdleSeconds stateSize workspacesSize nixStoreSize;
         inherit (cfg) runRetentionDays;
         operator = cfg.operator // { passwordFile = toGuest cfg.operator.passwordFile; };

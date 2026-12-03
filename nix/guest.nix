@@ -27,6 +27,7 @@ let
       # Environment
 
       - Gitea root URL: ${cfg.rootUrl}. Start every link you write in an issue or comment with it, so the Operator can follow it.
+      - Merger: ${if cfg.merger == null then "none" else "${cfg.merger}. It resolves the conflicts at the front of every Merge Queue."}
       - Org: ${cfg.org}. Every repository you work in is `${cfg.org}/<repo>`.
       - Concurrent Runs: ${toString cfg.maxConcurrentRuns}. Across all Agents; with that many Runs going, your next item waits for one to end.
       - Chat idle time: ${toString cfg.chatIdleSeconds} seconds. A chat Run ends after that long without a message and its Workspace is wiped, so push what must survive before you wait.
@@ -41,6 +42,7 @@ let
     - Role: ${a.role}
     - Description: ${a.description}
     - Title: ${if a.title == null then "none" else a.title}
+    - Merger: ${if cfg.merger == n then "yes, you resolve the conflicts at the front of every Merge Queue" else "no"}
     - Reports to: ${if a.reportsTo == null then "none" else a.reportsTo}
     - Model: ${a.model}
     - Thinking: ${if a.thinking == null then "Pi's default" else a.thinking}
@@ -388,6 +390,11 @@ in
     type = lib.types.ints.positive;
     default = 20;
     description = "GiB of the Nix store volume, for the Config Mirror only (see the host option `vm.nixStoreSize`).";
+  };
+  options.ferromancer.merger = lib.mkOption {
+    type = lib.types.nullOr lib.types.str;
+    default = null;
+    description = "The Merger's name, for the Config Mirror only (see the host option of the same name).";
   };
   options.ferromancer.mirror = lib.mkOption {
     type = lib.types.attrsOf lib.types.str;
