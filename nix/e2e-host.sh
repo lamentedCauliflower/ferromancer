@@ -154,14 +154,20 @@ start
 # must end the test, not read as a connection that failed.
 n=0
 rc=
+# A line typed while the serial getty is still logging root in after a boot is flushed unread, and Gitea can answer first on
+# warm disks: so a command that gets no answer is sent again (each is idempotent), under a new marker.
 guest() {
+  local try
   rc=
-  n=$((n + 1))
-  printf '%s; echo "e2e-rc-%s=$?"\n' "$1" "$n" >&3
-  for _ in $(seq 60); do
-    rc=$(tr -d '\r' <"$log" | sed -n "s/.*e2e-rc-$n=\([0-9][0-9]*\).*/\1/p" | tail -1)
-    if [ -n "$rc" ]; then return 0; fi
-    sleep 1
+  for try in 1 2 3; do
+    n=$((n + 1))
+    printf '%s; echo "e2e-rc-%s=$?"\n' "$1" "$n" >&3
+    for _ in $(seq 30); do
+      rc=$(tr -d '\r' <"$log" | sed -n "s/.*e2e-rc-$n=\([0-9][0-9]*\).*/\1/p" | tail -1)
+      if [ -n "$rc" ]; then return 0; fi
+      sleep 1
+    done
+    echo "e2e-host: no answer from the guest's console (try $try), sending again" >&2
   done
   fail "the guest's console did not answer: $1"
 }
