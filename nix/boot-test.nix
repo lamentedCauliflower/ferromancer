@@ -54,7 +54,7 @@ let
     # The key of the Agent's provider, in its environment as Pi's models.json reads it.
     { bash = ''echo "key=$FERRO_API_KEY"''; }
     # The Agent's skills, as files in the writable copy (Pi discovers <agent dir>/skills/*/SKILL.md).
-    { bash = ''ls $PI_CODING_AGENT_DIR/skills; cat $PI_CODING_AGENT_DIR/skills/hi/SKILL.md 2>/dev/null; sed -n 2p $PI_CODING_AGENT_DIR/skills/ferro/SKILL.md; sed -n 1p $PI_CODING_AGENT_DIR/skills/ferro/GLOSSARY.md''; }
+    { bash = ''ls $PI_CODING_AGENT_DIR/skills; cat $PI_CODING_AGENT_DIR/skills/hi/SKILL.md 2>/dev/null; sed -n 2p $PI_CODING_AGENT_DIR/skills/ferro/SKILL.md; sed -n 1p $PI_CODING_AGENT_DIR/skills/ferro/GLOSSARY.md; sed -n 2p $PI_CODING_AGENT_DIR/skills/coding-standards/SKILL.md; head -qn1 $PI_CODING_AGENT_DIR/skills/coding-standards/rust.md $PI_CODING_AGENT_DIR/skills/coding-standards/devenv.md''; }
   ] ]);
   prelude = builtins.readFile ./boot-test/prelude.py;
   # Stand in for the internet and the hypervisor's host: machines outside the guest, one a Run must reach, one it must not.

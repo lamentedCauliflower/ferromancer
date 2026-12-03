@@ -70,6 +70,11 @@ let
         assertion = !(a.reportsTo != null && cfg.agents ? ${a.reportsTo} && lib.elem n (chain a.reportsTo));
         message = "${mine}.${n}.reportsTo: it closes a cycle: ${lib.concatStringsSep " -> " (chain n ++ [ n ])}. The Agents' managers must lead up to one with no `reportsTo`.";
       }
+      {
+        # `ferro` and `coding-standards` are in every bundle already: a declared copy would be a second one.
+        assertion = !(lib.any (s: s ? builtin && lib.elem s.builtin [ "ferro" "coding-standards" ]) a.skills);
+        message = "${mine}.${n}.skills: `ferro` and `coding-standards` are not declared: every Agent has them, and no option adds or removes them. Remove the entry.";
+      }
     ]) names
     ++ [{
       # Only reviewer approvals fill a Merge Queue, and each queue's conflicts are settled by the Merger (ADR 0005). No reviewer, no queue: Agents can still be added one at a time.

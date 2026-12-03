@@ -33,7 +33,7 @@ for row in ferro.succeed(f"{psql} 'select id, workspace_user, exit_reason, ended
     keys = {"dev": ("anthropic", "sk-test"), "rev": ("other", "sk-other")}
     assert (settings["defaultProvider"], settings["defaultModel"], settings["enableInstallTelemetry"]) == (keys[agent][0], "m", False), settings
     assert out[11].strip() == f"key={keys[agent][1]}", out[11]  # its own Agent's provider key, as Pi's models.json names it
-    assert out[12].splitlines() == (["ferro", "hi", "implement", "resolve", "tdd", "---", "name: hi", "description: Say hi.", "---", "Hi."] if agent == "dev" else ["ferro", "review"]) + ["name: ferro", "# Ferromancer"], out[12]  # `ferro` (ticket docs/04: its SKILL.md and glossary readable), its Role's default skills (tickets 49, 50) and its own
+    assert out[12].splitlines() == (["coding-standards", "ferro", "hi", "implement", "resolve", "tdd", "---", "name: hi", "description: Say hi.", "---", "Hi."] if agent == "dev" else ["coding-standards", "ferro", "review"]) + ["name: ferro", "# Ferromancer", "name: coding-standards", "# Rust", "# devenv"], out[12]  # `ferro` (ticket docs/04: its SKILL.md and glossary readable), `coding-standards` (coding-standards 02: its SKILL.md and pages readable), its Role's default skills (tickets 49, 50) and its own
     role = {"dev": "implementer", "rev": "reviewer"}[agent]
     assert "\n".join(prompt) == "\n\n".join([prompts["base"].replace("@operator@", "op").replace("@org@", "ferro").strip(), prompts[role].strip(), agent.upper() + "-PROMPT"]), prompt  # base, then Role, then the Agent's own
     assert (settings.get("defaultThinkingLevel"), settings.get("defaultTools")) == (("high", ["-bash"]) if agent == "dev" else (None, None)), settings

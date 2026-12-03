@@ -428,7 +428,7 @@ positive integer, meaning >0
 
 
 
-Skills the Agent’s Runs can load, besides ` ferro `, which explains how the Ferro works and which every Agent has, and its Role’s default skills (owner: grill-with-docs, to-spec, domain-modeling; planner: to-tickets; implementer: implement, tdd; reviewer: review, which reviews through the lens skills the Agent declares, such as ` code-review ` for code; and ` resolve ` for the Merger, whatever its Role), which need no declaring\. Each entry is exactly one of ` github `, ` builtin ` or ` inline `\. GitHub skills are fetched at build time with the given hash, so a Run never needs the network to load one\. Empty by default: the Role’s skills are enough to start\.
+Skills the Agent’s Runs can load, besides ` ferro `, which explains how the Ferro works, and ` coding-standards `, which holds the preferred patterns and anti-patterns of each language and is for writing, reworking and reviewing code, and for filing work for those who do (every Agent has both; declaring either is an error), and its Role’s default skills (owner: grill-with-docs, to-spec, domain-modeling; planner: to-tickets; implementer: implement, tdd; reviewer: review, which reviews through the lens skills the Agent declares, such as ` code-review ` for code; and ` resolve ` for the Merger, whatever its Role), which need no declaring\. Each entry is exactly one of ` github `, ` builtin ` or ` inline `\. GitHub skills are fetched at build time with the given hash, so a Run never needs the network to load one\. Empty by default: the Role’s skills are enough to start\.
 
 
 
@@ -472,7 +472,7 @@ list of attribute-tagged union with choices: builtin, github, inline
 
 
 
-A skill Ferromancer ships, by name: code-review, coding-standards, domain-modeling, grill-with-docs, implement, resolve, review, tdd, to-spec, to-tickets\.
+A skill Ferromancer ships, by name: code-review, domain-modeling, grill-with-docs, implement, resolve, review, tdd, to-spec, to-tickets\.
 
 
 

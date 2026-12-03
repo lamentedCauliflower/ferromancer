@@ -307,6 +307,9 @@ ${failures ./nix/dev-vm-example.nix}";
           assert expect "negative cap" (agents { dev = agent // { dailyCostCap = -1; }; }) "agents.dev.dailyCostCap: -1 is negative";
           assert lib.assertMsg (failures (agents { dev = agent // { dailyCostCap = 0; }; }) == "" && failures (agents { dev = agent // { dailyCostCap = null; }; }) == "") "a cap of 0 or null must be valid";
           assert expect "operator named like the org" { services.ferromancer.org = "OP"; } "operator.username: `op` is the org's name";
+          assert expect "declared ferro skill" (agents { dev = agent // { skills = [ { builtin = "ferro"; } ]; }; }) "agents.dev.skills: `ferro` and `coding-standards` are not declared: every Agent has them";
+          assert expect "declared coding-standards skill" (agents { dev = agent // { skills = [ { builtin = "coding-standards"; } ]; }; }) "agents.dev.skills: `ferro` and `coding-standards` are not declared";
+          assert lib.assertMsg (failures (agents { dev = agent // { skills = [ { builtin = "code-review"; } { inline = { name = "hi"; text = "x"; }; } ]; }; }) == "") "other skills must be valid";
           assert expect "undeclared provider" (agents { dev = agent // { model = "openai/m"; }; }) "provider declared";
           assert expect "missing reportsTo" (agents { dev = agent // { reportsTo = "ghost"; }; }) "agents.dev.reportsTo: there is no Agent named `ghost`";
           # A manager chain must end: no cycle, however short (the tree of the web interface needs a root).
@@ -339,7 +342,7 @@ ${failures ./nix/dev-vm-example.nix}";
             rev = agent // { role = "reviewer"; model = "local/qwen/7b"; defaultExtensions.exclude = [ "mcp" "todo" ]; subagent.enable = true; };
             boss = agent // { role = "owner"; prompt = "BOSS-PROMPT"; mcpServers.files = { command = "x"; args = [ "/workspace" ]; }; };
             plan = agent // { role = "planner"; };
-            # Every Role with every exclusion option used up: the `ferro` skill still comes (ticket docs/04).
+            # Every Role with every exclusion option used up: the `ferro` and `coding-standards` skills still come (ticket docs/04, coding-standards 02).
             lean = lib.listToAttrs (map (role: lib.nameValuePair "lean-${role}" (agent // { inherit role; tools.exclude = [ "read" "bash" "edit" "write" ]; defaultExtensions.exclude = [ "mcp" "todo" "web-search" "web-fetch" ]; })) [ "owner" "planner" "implementer" "reviewer" ]);
             bundles = { devAgent ? dev, local ? custom }:
               let c = (hostWith { services.ferromancer = { agents = { inherit rev boss plan; dev = devAgent; } // lean; providers.local = local; }; }).config.services.ferromancer;
@@ -347,7 +350,7 @@ ${failures ./nix/dev-vm-example.nix}";
             b = bundles { };
             moved = other: lib.attrNames (lib.filterAttrs (n: v: v.outPath != b.${n}.outPath) other);
           in
-          assert lib.assertMsg (lib.all (n: lib.elem "ferro" b.${n}.skillNames) (lib.attrNames b)) "every Agent's bundle holds the ferro skill, whatever its Role or exclusions";
+          assert lib.assertMsg (lib.all (n: lib.elem "ferro" b.${n}.skillNames && lib.elem "coding-standards" b.${n}.skillNames) (lib.attrNames b)) "every Agent's bundle holds the ferro and coding-standards skills, whatever its Role or exclusions";
           assert lib.assertMsg (moved (bundles { devAgent = dev // { prompt = "other"; }; }) == [ "dev" ]) "a prompt change must move only dev's bundle";
           assert lib.assertMsg (moved (bundles { devAgent = dev // { tools.exclude = [ ]; }; }) == [ "dev" ]) "an exclusion change must move only dev's bundle";
           assert lib.assertMsg (moved (bundles { local = custom // { baseUrl = "http://y/v1"; }; }) == [ "rev" ]) "a provider change must move only its Agents' bundles";
@@ -385,14 +388,17 @@ ${failures ./nix/dev-vm-example.nix}";
             grep -nwiE 'instance|deployment|node|bot|worker|employee|permissions?|rank|session|job|heartbeat|thread|sandbox|container|home|lock|eligible|handoff|alert|ready|unblocked|admin|user|human|config repo|settings repo|knowledge base' ${./nix/prompts}/*.md && exit 1
             grep -nwP 'chat|Chat(?! (Run|Memory))|(?<!Chat )[Mm]emory(?!`)' ${./nix/prompts}/*.md && exit 1
             # An owner's bundle has its Role's default skills (ticket 47), the planner's is to-tickets (ticket 48), the implementer's implement and tdd (ticket 49), the reviewer's review, with no lens until it declares one such as code-review (ticket 50), and a skill says nothing of GitHub, local trackers or Claude Code.
-            # Every Agent also has the `ferro` skill (ticket docs/04), and its glossary is the repo's, copied whole.
-            test "$(ls ${b.boss}/skills)" = "$(printf '%s\n' domain-modeling ferro grill-with-docs to-spec)"
-            test "$(ls ${b.plan}/skills)" = "$(printf '%s\n' ferro to-tickets)"
-            test "$(ls ${b.dev}/skills)" = "$(printf '%s\n' ferro implement tdd)"
-            test "$(ls ${b.rev}/skills)" = "$(printf '%s\n' ferro review)"
+            # Every Agent also has the `ferro` skill (ticket docs/04), and its glossary is the repo's, copied whole, and the `coding-standards` skill (coding-standards 02) with all its pages.
+            test "$(ls ${b.boss}/skills)" = "$(printf '%s\n' coding-standards domain-modeling ferro grill-with-docs to-spec)"
+            test "$(ls ${b.plan}/skills)" = "$(printf '%s\n' coding-standards ferro to-tickets)"
+            test "$(ls ${b.dev}/skills)" = "$(printf '%s\n' coding-standards ferro implement tdd)"
+            test "$(ls ${b.rev}/skills)" = "$(printf '%s\n' coding-standards ferro review)"
             ${lib.concatMapStrings (n: ''
               test -r ${b.${n}}/skills/ferro/SKILL.md
               cmp ${./GLOSSARY.md} ${b.${n}}/skills/ferro/GLOSSARY.md
+              # Every page of `coding-standards` is beside its SKILL.md: diff fails on a page missing from the bundle, or one that differs.
+              diff -r ${./nix/skills/coding-standards} ${b.${n}}/skills/coding-standards
+              test -r ${b.${n}}/skills/coding-standards/SKILL.md
             '') (lib.attrNames b)}
             # The implementer's skill uses devenv by default (ticket 49) and keeps devenv files it adds itself out of commits (ticket 21).
             grep -qF 'devenv shell --' ${./nix/skills/implement/SKILL.md}

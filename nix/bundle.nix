@@ -39,6 +39,8 @@ let
   } // { web-fetch = ./extensions/web-fetch; };
   # The `ferro` skill (ticket docs/04) is in every bundle, whatever the Agent's options: its glossary is the repo's, copied whole at build time.
   ferroSkill = { name = "ferro"; path = pkgs.runCommand "ferro-skill" { } "mkdir $out && cp ${./skills/ferro/SKILL.md} $out/SKILL.md && cp ${../GLOSSARY.md} $out/GLOSSARY.md"; };
+  # The `coding-standards` skill (coding-standards 02) is in every bundle too, with every page of its directory beside its SKILL.md.
+  codingStandardsSkill = skill { builtin = "coding-standards"; };
   json = name: v: pkgs.writeText name (builtins.toJSON v);
   # Each Role's default skills (ticket 47), ahead of the Agent's own `skills`; the planner's is ticket 48, the implementer's ticket 49, the reviewer's ticket 50.
   roleSkills = { owner = [ "grill-with-docs" "to-spec" "domain-modeling" ]; planner = [ "to-tickets" ]; implementer = [ "implement" "tdd" ]; reviewer = [ "review" ]; };
@@ -51,7 +53,7 @@ lib.mapAttrs (name: a:
     extensions = map extension a.extensions;
     defaults = lib.attrValues (removeAttrs defaultPackages (a.defaultExtensions.exclude ++ lib.optional (!webSearch) "web-search" ++ lib.optional (!a.subagent.enable) "subagent"));
     mcp = !(builtins.elem "mcp" a.defaultExtensions.exclude);
-    skills = [ ferroSkill ] ++ map skill (map (builtin: { inherit builtin; }) (roleSkills.${a.role} ++ lib.optional (merger == name) "resolve") ++ a.skills);
+    skills = [ ferroSkill codingStandardsSkill ] ++ map skill (map (builtin: { inherit builtin; }) (roleSkills.${a.role} ++ lib.optional (merger == name) "resolve") ++ a.skills);
   in
   # `extensions` is for the checks, which build one on its own; `skillNames` is for the Config Mirror.
   { inherit extensions; skillNames = map (s: s.name) skills; } // pkgs.linkFarm "ferro-pi-${name}" [

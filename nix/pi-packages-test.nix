@@ -50,7 +50,7 @@ pkgs.runCommand "pi-packages" { nativeBuildInputs = [ pkgs.jq ]; } ''
     ${pkgs.pi-coding-agent}/bin/pi --mode rpc --no-session > out.json
   jq -c '.data.commands[] | {name, source}' out.json
   jq -e '[.data.commands[] | select(.source != "extension" or (.sourceInfo.source | startswith("builtin") | not)) | .name] | sort
-    == ["fixture-git", "fixture-npm", "skill:code-review", "skill:ferro", "skill:ghs", "skill:hi", "skill:implement", "skill:tdd", "todos"]' out.json
+    == ["fixture-git", "fixture-npm", "skill:code-review", "skill:coding-standards", "skill:ferro", "skill:ghs", "skill:hi", "skill:implement", "skill:tdd", "todos"]' out.json
   # The default set (ticket 18): `todos` above is the todo extension's, and MCP is Pi's built-in client, present with no servers.
   jq -e '[.data.commands[] | select(.name == "mcp") | .sourceInfo.source | startswith("builtin")] == [true]' out.json
   touch $out
