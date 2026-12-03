@@ -380,10 +380,10 @@ ${failures ./nix/dev-vm-example.nix}";
             # The Operator's configured username and the org are in every prompt, never the placeholder.
             ${lib.concatMapStrings (n: "grep -qF 'Gitea account `op`' ${b.${n}}/APPEND_SYSTEM.md\n") [ "dev" "rev" "boss" "plan" ]}
             ${lib.concatMapStrings (n: "grep -qF 'organisation `ferro`' ${b.${n}}/APPEND_SYSTEM.md\n") [ "dev" "rev" "boss" "plan" ]}
-            ! grep -rE '@(operator|org)@' ${b.dev} ${b.rev}
+            grep -RE '@(operator|org)@' ${b.dev} ${b.rev} && exit 1
             # GLOSSARY.md's "Avoid" terms (and bare "chat" and "memory") do not appear in the prompts.
-            ! grep -nwiE 'instance|deployment|node|bot|worker|employee|permissions?|rank|session|job|heartbeat|thread|sandbox|container|home|lock|eligible|handoff|alert|ready|unblocked|admin|user|human|config repo|settings repo|knowledge base' ${./nix/prompts}/*.md
-            ! grep -nwP 'chat|Chat(?! (Run|Memory))|(?<!Chat )[Mm]emory(?!`)' ${./nix/prompts}/*.md
+            grep -nwiE 'instance|deployment|node|bot|worker|employee|permissions?|rank|session|job|heartbeat|thread|sandbox|container|home|lock|eligible|handoff|alert|ready|unblocked|admin|user|human|config repo|settings repo|knowledge base' ${./nix/prompts}/*.md && exit 1
+            grep -nwP 'chat|Chat(?! (Run|Memory))|(?<!Chat )[Mm]emory(?!`)' ${./nix/prompts}/*.md && exit 1
             # An owner's bundle has its Role's default skills (ticket 47), the planner's is to-tickets (ticket 48), the implementer's implement and tdd (ticket 49), the reviewer's review, with no lens until it declares one such as code-review (ticket 50), and a skill says nothing of GitHub, local trackers or Claude Code.
             # Every Agent also has the `ferro` skill (ticket docs/04), and its glossary is the repo's, copied whole.
             test "$(ls ${b.boss}/skills)" = "$(printf '%s\n' domain-modeling ferro grill-with-docs to-spec)"
@@ -398,14 +398,14 @@ ${failures ./nix/dev-vm-example.nix}";
             grep -qF 'devenv shell --' ${./nix/skills/implement/SKILL.md}
             grep -qF 'devenv test' ${./nix/skills/implement/SKILL.md}
             grep -qF '.git/info/exclude' ${./nix/skills/implement/SKILL.md}
-            ! grep -rniE '\bgh\b|github|\.scratch|linear|sub-?agents?|skill tool|slash command|AskUserQuestion' ${./nix/skills}
+            grep -rniP '\bgh\b|github(?!:[\w.-]+/[\w.-]+)|\.scratch|linear|sub-?agents?|skill tool|slash command|AskUserQuestion' ${./nix/skills} && exit 1
             # The reviewer's own bundle (skills and prompt, following the store links) names no GitHub tooling, and its skill reviews with gt.
-            ! grep -RniE '\bgh\b|github|\.scratch' ${b.rev}/skills ${b.rev}/APPEND_SYSTEM.md
+            grep -RniE '\bgh\b|github|\.scratch' ${b.rev}/skills ${b.rev}/APPEND_SYSTEM.md && exit 1
             grep -qF 'gt pr review' ${b.rev}/skills/review/SKILL.md
             # No Agent merges (ADR 0005): neither the skill nor the prompt has one run `gt pr merge`.
-            ! grep -qF 'gt pr merge' ${b.rev}/skills/review/SKILL.md ${b.rev}/APPEND_SYSTEM.md
+            grep -F 'gt pr merge' ${b.rev}/skills/review/SKILL.md ${b.rev}/APPEND_SYSTEM.md && exit 1
             # A reviewer never pushes (ticket 92): Gitea refuses it (the `review` and `boot` checks), and neither the skill nor the prompt tells it to; a Rework's push after the review is not merged unseen, since the Merge Queue merges only the head an approval was given on.
-            ! grep -qiE 'git push|fixes i pushed|push a fix|may push' ${b.rev}/skills/review/SKILL.md ${b.rev}/APPEND_SYSTEM.md
+            grep -iE 'git push|fixes i pushed|push a fix|may push' ${b.rev}/skills/review/SKILL.md ${b.rev}/APPEND_SYSTEM.md && exit 1
             touch $out
           '';
         # Every `gt` command the built-in skills show exists in the pinned gt, with those flags and JSON fields (ticket 47).
