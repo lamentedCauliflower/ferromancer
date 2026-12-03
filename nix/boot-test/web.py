@@ -1,3 +1,4 @@
+import urllib.parse
 up()
 tokens_before, held_before = tokens(), held()
 # The UI needs a session from the Gitea login, and only Gitea admins get one. Browsers (curl here) use the pinned URL's host.
@@ -20,7 +21,7 @@ assert ferro.succeed(f"cat {app_file}") != app_before
 
 # Signed out: the UI redirects to the login and the API says 401.
 for path in ["/", "/runs/123", "/assets/x.js"]:
-    assert code("/tmp/anon", ui + path) == f"303 {ui}/auth/login", path
+    assert code("/tmp/anon", ui + path) == f"303 {ui}/auth/login?{urllib.parse.urlencode({'next': path})}", path  # back to the page asked for, once signed in
 for path in ["/api/me", "/api/runs"]:
     assert code("/tmp/anon", ui + path).startswith("401"), path
 
@@ -192,7 +193,9 @@ assert d["transcript_expired"] is False
 calls = [t for t in d["transcript"] if t["type"] == "tool_call"]
 assert len(calls) == len([e for e in events if e["type"] == "tool_execution_end"]) and any(t["type"] == "message" and t["role"] == "user" for t in d["transcript"]), d
 assert (calls[0]["name"], calls[0]["is_error"]) == ("bash", False) and "command" in calls[0]["args"] and calls[0]["result"].strip() == "root", calls[0]
-assert [c["result"] for c in calls] == [e["result"]["content"][0]["text"] for e in events if e["type"] == "tool_execution_end"]
+# The transcript is redacted (src/redact.rs), the session file is not: the fake Pi echoes its provider key (`sk-test`), which the UI shows as `[provider key]`.
+assert [c["result"] for c in calls] == [e["result"]["content"][0]["text"].replace("sk-test", "[provider key]") for e in events if e["type"] == "tool_execution_end"]
+assert any(c["result"].strip() == "key=[provider key]" for c in calls), calls
 manual = run_json(manual_id)  # killed mid-Run: no usage was reported, the transcript is whatever was written
 assert (manual["trigger"], manual["item_url"], manual["state"]) == (None, None, "failed"), manual
 assert sql(f"select tokens from runs where id = {manual_id}") == str(manual["tokens"])  # a killed Run's row keeps what it had reported

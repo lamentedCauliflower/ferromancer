@@ -125,7 +125,7 @@ hardkill
 start
 # `/` is the backend (it sends a browser to its own sign-in), not nginx's default or Gitea.
 [ "$(curl -s -o /dev/null -w '%{http_code}' "$base/")" = 303 ] || fail "/ did not redirect to the backend's sign-in"
-[ "$(curl -s -D- -o /dev/null "$base/" | tr -d '\r' | sed -n 's/^location: //p')" = /auth/login ] || fail "/ is not the backend"
+[ "$(curl -s -D- -o /dev/null "$base/" | tr -d '\r' | sed -n 's/^location: //p')" = '/auth/login?next=%2F' ] || fail "/ is not the backend"
 # Gitea, through the /gitea/ sub-path and the same forward.
 api "$base/gitea/api/v1/version" | grep -q '"version"' || fail "/gitea/ did not answer with Gitea's version"
 # The Operator's password file from the share: bootstrap read /run/host-secrets/op on the guest and made it the admin's.
