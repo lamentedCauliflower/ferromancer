@@ -1197,26 +1197,54 @@ mod tests {
         eprintln!("a Resolution took {:?}", started.elapsed());
     }
 
-    /// Merge-queue 04: a Resolution that also edits a file the base changed and that merged cleanly is not merged, and the pull request is Escalated with the check's
-    /// reason, quoted: the Merger's commit stays on the branch (nothing force-pushes), and the next pull request merges.
+    /// Merge-queue 05: a Resolution that also edits a file the base changed and that merged cleanly is not merged: the pull request is handed back to its author. Every
+    /// approval is dismissed with a message that quotes the check's reason, the Merger's commit stays on the branch (nothing force-pushes), the next pull request merges, and
+    /// the author's Rework (by the `implement` skill's own blocks) asks the approver again, so that the commit goes through review before the pull request merges.
     #[tokio::test]
-    async fn a_resolution_that_edits_a_cleanly_merged_file_is_escalated_with_the_checks_reason() {
+    async fn a_resolution_that_edits_a_cleanly_merged_file_is_handed_back_with_the_checks_reason() {
         let mut ferro = Ferro::start_merged(reviewing_agents(), task_script()).await;
         unhealthy_ghoul(&mut ferro).await;
         repo(&ferro, "rx").await;
         conflicting_queue(&ferro, "rx", true).await;
         passes_until_merged(&mut ferro, 0, "rx", 3).await;
-        let (assignees, said) = escalation(&ferro, "rx", 2).await;
-        assert_eq!(assignees, ["op"], "Escalated to the Operator alone");
-        let said = said.expect("an Escalation comment");
-        assert!(said.contains("not one Ferromancer merges without review") && said.contains("`extra.txt` did not conflict, but the new head changes its content from git's own merge."), "{said}");
-        assert!(!said.contains("`pr.txt`"), "the conflicted file is the Merger's to resolve: {said}");
+        assert!(standing_approvals(&ferro, "rx", 2).await.is_empty(), "every approval is dismissed");
+        let said = hand_backs(&ferro, "rx", 2).await;
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].starts_with("Hand-back: the Merger's commit is not one Ferromancer merges without review") && said[0].contains("`extra.txt` did not conflict, but the new head changes its content from git's own merge."), "{said:?}");
+        assert!(!said[0].contains("`pr.txt`"), "the conflicted file is the Merger's to resolve: {said:?}");
+        let (assignees, escalation) = escalation(&ferro, "rx", 2).await;
+        assert_eq!((assignees, escalation), (vec!["dev".to_string()], None), "handed back to its author, not Escalated");
         let pull = ferro.api(Method::GET, "/repos/ferro/rx/pulls/2", None).await;
         assert_eq!(pull["merged"], false, "{pull}");
         let parents = ferro.api(Method::GET, "/repos/ferro/rx/git/commits/other", None).await["parents"].as_array().map(Vec::len);
-        assert_eq!(parents, Some(2), "the Merger's commit is on the branch");
-        assert_eq!(ferro.count("select count(*) from runs where repo = 'ferro/rx' and issue = 2 and trigger = 'resolve' and state = 'succeeded'").await, 1);
+        assert_eq!(parents, Some(2), "the Merger's commit stays on the branch");
+        // The Rework builds on it, and the approver reviews the pull request again; only then does it merge.
+        passes_until_merged(&mut ferro, SETTLE, "rx", 2).await;
+        assert_eq!(series(&ferro, "rx", 2).await, ["dev:resolve", "dev:rework", "rev:review"]);
+        let rework = lines(&ferro, "rx", 2, "dev", "rework", 0).await;
+        assert_contains(&rework, &["reworked"]);
+        assert_eq!(requested_in(&rework), ["rev"]);
         assert_eq!(ferro.count("select count(*) from claims").await, 0);
+    }
+
+    /// Pull request `number` of `repo`'s approvals that stand (not dismissed), as logins.
+    async fn standing_approvals(ferro: &Ferro, repo: &str, number: i64) -> Vec<String> {
+        let reviews = ferro.api(Method::GET, &format!("/repos/ferro/{repo}/pulls/{number}/reviews"), None).await;
+        reviews.as_array().unwrap().iter().filter(|r| r["state"] == "APPROVED" && r["dismissed"] != true).filter_map(|r| Some(r["user"]["login"].as_str()?.to_string())).collect()
+    }
+
+    /// The reviewers the pull request lists as requested after the Rework's request block ran (its last line, Gitea's order within a second), sorted: the order they are
+    /// started in is the Runs' (`series`).
+    fn requested_in(rework: &[String]) -> Vec<&str> {
+        let mut listed: Vec<&str> = rework.iter().find_map(|l| l.strip_prefix("reviewers=")).map_or(vec![], |l| l.split(',').collect());
+        listed.sort();
+        listed
+    }
+
+    /// The messages of the Operator's Hand-back dismissals on the pull request (one per approval), oldest first.
+    async fn hand_backs(ferro: &Ferro, repo: &str, number: i64) -> Vec<String> {
+        let timeline = ferro.api(Method::GET, &format!("/repos/ferro/{repo}/issues/{number}/timeline?limit=200"), None).await;
+        timeline.as_array().unwrap().iter().filter(|c| c["type"] == "dismiss_review" && c["user"]["login"] == "op").filter_map(|c| Some(c["body"].as_str()?.to_string())).collect()
     }
 
     /// Merge-queue 04: a Resolution that ends `failed` is Escalated with a comment that names the failure, and the next pull request merges.
@@ -1233,6 +1261,104 @@ mod tests {
         assert!(said.contains("its Resolution ended failed (provider error: 400 prompt is too long)."), "{said}");
         assert_eq!(ferro.api(Method::GET, "/repos/ferro/rf/pulls/2", None).await["merged"], false);
         assert_eq!(ferro.count("select count(*) from runs where repo = 'ferro/rf' and issue = 2 and trigger = 'resolve' and state = 'failed'").await, 1, "one Resolution, not one a sweep");
+    }
+
+    /// Rev2 approves pull request `number` of `repo`, after rev did.
+    async fn approve_too(ferro: &Ferro, repo: &str, number: i64) {
+        as_agent(ferro, "rev2", Method::POST, &format!("/repos/ferro/{repo}/pulls/{number}/reviews"), Some(json!({ "event": "APPROVED" }))).await;
+    }
+
+    /// Merge-queue 05: the Merger cannot resolve #2, so its Resolution (the fake Pi runs the `resolve` skill's own merge and Hand-back blocks) comments and pushes nothing.
+    /// Ferromancer dismisses every approval with a message that links that comment, #2 leaves the queue (it is still its author's, not Escalated: the next pull request
+    /// merges), and the author's Rework starts, told it is for a Hand-back, and reads the dismissal. By the `implement` skill's own blocks it merges the base and asks
+    /// for review again from the earlier approvers in the order they approved, who then review in that order, and the pull request merges.
+    #[tokio::test]
+    async fn the_merger_hands_back_a_pull_request_and_its_author_reworks_it_and_asks_for_review_again() {
+        let started = std::time::Instant::now();
+        let mut ferro = Ferro::start_merged(reviewing_agents(), task_script()).await;
+        unhealthy_ghoul(&mut ferro).await;
+        repo(&ferro, "hb").await;
+        conflicting_queue(&ferro, "hb", false).await;
+        approve_too(&ferro, "hb", 2).await;
+        let approved = ferro.api(Method::GET, "/repos/ferro/hb/pulls/2", None).await["head"]["sha"].as_str().unwrap().to_string();
+        passes_until_merged(&mut ferro, 0, "hb", 3).await;
+        assert_eq!(ferro.count("select count(*) from runs where repo = 'ferro/hb' and issue = 2 and trigger = 'resolve' and state = 'succeeded'").await, 1);
+        assert!(standing_approvals(&ferro, "hb", 2).await.is_empty(), "every approval is dismissed");
+        let pull = ferro.api(Method::GET, "/repos/ferro/hb/pulls/2", None).await;
+        assert_eq!((pull["merged"].clone(), pull["head"]["sha"].as_str()), (json!(false), Some(approved.as_str())), "nothing merged or pushed: {pull}");
+        assert_eq!(escalation(&ferro, "hb", 2).await, (vec!["dev".to_string()], None), "handed back to its author, not Escalated");
+        let comments = ferro.api(Method::GET, "/repos/ferro/hb/issues/2/comments", None).await;
+        let merger = comments.as_array().unwrap().iter().find(|c| c["user"]["login"] == "dev" && c["body"].as_str().unwrap_or_default().contains("<the decision the author must make")).expect("the Merger's comment");
+        let said = hand_backs(&ferro, "hb", 2).await;
+        assert_eq!(said.len(), 2, "one dismissal per approval: {said:?}");
+        for message in &said {
+            assert!(message.starts_with("Hand-back: the Merger pushed no commit") && message.contains(merger["html_url"].as_str().unwrap()), "it links the Merger's last comment: {message}");
+        }
+        // The Rework, then the reviewers in order.
+        passes_until_merged(&mut ferro, SETTLE, "hb", 2).await;
+        assert_eq!(series(&ferro, "hb", 2).await, ["dev:resolve", "dev:rework", "rev:review", "rev2:review"], "the approvers review again in the order they approved");
+        let id = run_id_of(&ferro, "hb", "rework", 0).await;
+        assert!(session_file(&ferro, id).contains("The Merger handed this pull request back"), "the Rework prompt says why");
+        let rework = lines(&ferro, "hb", 2, "dev", "rework", 0).await;
+        assert_contains(&rework, &["merging", "reworked"]);
+        assert_eq!(requested_in(&rework), ["rev", "rev2"], "the skill's request block asks both");
+        assert!(rework.iter().any(|l| l.starts_with("dismissal=Hand-back: the Merger pushed no commit")), "it read the dismissal: {rework:?}");
+        assert_eq!(ferro.count("select count(*) from claims").await, 0);
+        eprintln!("a Hand-back and its Rework took {:?}", started.elapsed());
+    }
+
+    /// Merge-queue 05: a Hand-back counts toward the Rework cap like a request for changes. The Merger always hands back and the Rework changes only the head, so each round
+    /// is a Resolution, a Rework and a review; the fourth Hand-back is Escalated, once, and no fourth Rework starts.
+    #[tokio::test]
+    async fn hand_backs_count_toward_the_rework_cap_and_the_one_after_it_is_escalated() {
+        let mut ferro = Ferro::start_merged(reviewing_agents(), task_script()).await;
+        unhealthy_ghoul(&mut ferro).await;
+        repo(&ferro, "hc").await;
+        conflicting_queue(&ferro, "hc", false).await;
+        passes_until_listed(&mut ferro, SETTLE, "/repos/ferro/hc/issues/2/comments", "Rework cap reached (3 cycles)", 3, 300).await;
+        ferro.wait("select count(*) from claims", 0, 20).await;
+        let mut want: Vec<String> = (0..3).flat_map(|_| ["dev:resolve", "dev:rework", "rev:review"].map(String::from)).collect();
+        want.push("dev:resolve".into());
+        assert_eq!(series(&ferro, "hc", 2).await, want, "three rounds, then the Hand-back the cap Escalates");
+        assert_eq!(hand_backs(&ferro, "hc", 2).await.len(), 4);
+        let (assignees, _) = escalation(&ferro, "hc", 2).await;
+        assert_eq!(assignees, ["op"], "Escalated to the Operator alone");
+        let comments = ferro.api(Method::GET, "/repos/ferro/hc/issues/2/comments", None).await;
+        let capped = comments.as_array().unwrap().iter().filter(|c| c["body"].as_str().unwrap_or_default().contains("Rework cap reached (3 cycles)")).count();
+        assert_eq!(capped, 1, "one comment, not one a sweep: {comments}");
+        assert_eq!(ferro.count("select count(*) from runs where repo = 'ferro/hc' and issue = 2 and trigger = 'rework'").await, 3);
+        assert_eq!(ferro.api(Method::GET, "/repos/ferro/hc/pulls/3", None).await["merged"], true, "the next pull request merged when #2 first left the queue");
+        close_pull(&ferro, "hc", 2).await;
+    }
+
+    /// Merge-queue 05: the Hand-back is read from Gitea (the Operator's dismissal in the timeline) and the Rework count from the `runs` table, so a restart between the
+    /// Hand-back and its Rework loses nothing: the first pass of the new process starts the Rework. This pull request has a ticket (to Gitea a pull request is an issue
+    /// too, so #1, which merges first, stands in for it) naming the reviewers in an order that is not the approvers': the Rework asks for them.
+    #[tokio::test]
+    async fn a_restart_between_a_hand_back_and_its_rework_still_starts_the_rework() {
+        let mut ferro = Ferro::start_merged(reviewing_agents(), task_script()).await;
+        unhealthy_ghoul(&mut ferro).await;
+        repo(&ferro, "hr").await;
+        conflicting_queue(&ferro, "hr", false).await;
+        ferro.api(Method::PATCH, "/repos/ferro/hr/pulls/1", Some(json!({ "body": "## Reviewers\n\n1. rev2\n2. rev\n" }))).await;
+        ferro.api(Method::PATCH, "/repos/ferro/hr/pulls/2", Some(json!({ "body": "Closes #1\n\nthe change" }))).await;
+        // Passes until the Resolution has started, and no more: the Hand-back is made as it ends, with no pass in between to start the Rework.
+        until!(120, 100, async {
+            ferro.pass().await;
+            if ferro.count("select count(*) from runs where repo = 'ferro/hr' and issue = 2 and trigger = 'resolve'").await == 1 { Ok(()) } else { Err("no Resolution yet".to_string()) }
+        });
+        until!(60, 100, async {
+            if hand_backs(&ferro, "hr", 2).await.is_empty() { Err("not handed back yet".to_string()) } else { Ok(()) }
+        });
+        ferro.wait("select count(*) from claims where issue = 2", 0, 20).await;
+        assert_eq!(ferro.count("select count(*) from runs where repo = 'ferro/hr' and issue = 2 and trigger = 'rework'").await, 0, "no Rework yet");
+        ferro.restart().await;
+        passes_until(&mut ferro, 0, "select count(*) from runs where repo = 'ferro/hr' and issue = 2 and trigger = 'rework' and state = 'succeeded'", 1, 120).await;
+        let rework = lines(&ferro, "hr", 2, "dev", "rework", 0).await;
+        assert_contains(&rework, &["merging", "reworked"]);
+        assert_eq!(requested_in(&rework), ["rev", "rev2"], "the ticket names rev2, which never approved");
+        passes_until_merged(&mut ferro, SETTLE, "hr", 2).await;
+        assert_eq!(series(&ferro, "hr", 2).await, ["dev:resolve", "dev:rework", "rev2:review", "rev:review"], "the ticket's reviewers, in its order");
     }
 
     /// A repo protected while reviewers could merge (their team on `main`'s merge whitelist) converges on the next pass: the Operator alone merges.
@@ -1252,13 +1378,13 @@ mod tests {
         as_agent(ferro, "rev", Method::POST, &format!("/repos/ferro/{repo}/pulls/{number}/reviews"), Some(json!({ "event": "APPROVED" }))).await;
     }
 
-    /// Ticket 137: two pull requests change `pr.txt`, one merges into their base (`trunk`, not `main`, so the Rework cannot assume it), and the other's Rework by the
-    /// implement skill's merge block (the fake Pi runs it as it stands) merges the base, resolves the conflict and pushes with the plain push the prompt gives:
-    /// the pull request is mergeable again. The same branch rebased is refused, plain and forced (the `**` rule has no force-push allowance, ticket 137).
+    /// Ticket 137: two pull requests change `pr.txt`, one merges into their base (`trunk`, not `main`, so the Rework cannot assume it), and the other, handed back by the
+    /// Merger (merge-queue 05: a Rework merges the base after a Hand-back only), is reworked by the implement skill's merge block (the fake Pi runs it as it stands):
+    /// it merges the base, resolves the conflict and pushes with the plain push the prompt gives, and the pull request is mergeable again. The same branch rebased is refused, plain and forced (the `**` rule has no force-push allowance, ticket 137).
     #[tokio::test]
     async fn a_rework_merges_the_base_into_a_conflicting_branch_and_a_rebase_is_refused() {
         let started = std::time::Instant::now();
-        let mut ferro = Ferro::start(reviewing_agents(), task_script()).await;
+        let mut ferro = Ferro::start_merged(reviewing_agents(), task_script()).await;
         unhealthy_ghoul(&mut ferro).await;
         repo(&ferro, "mg").await;
         ferro.api(Method::POST, "/repos/ferro/mg/branches", Some(json!({ "new_branch_name": "trunk", "old_branch_name": "main" }))).await;
@@ -1273,7 +1399,7 @@ mod tests {
             ferro.api(Method::GET, "/repos/ferro/mg/pulls/2", None).await["mergeable"].as_bool()
         }
         until!(30, 200, async { if mergeable(&ferro).await == Some(false) { Ok(()) } else { Err("not yet conflicted".to_string()) } });
-        as_agent(&ferro, "rev", Method::POST, "/repos/ferro/mg/pulls/2/reviews", Some(json!({ "event": "REQUEST_CHANGES", "body": "conflicts with trunk" }))).await;
+        approve(&ferro, "mg", 2).await; // the Merger finds it conflicted at the front and hands it back
         let rework = "select count(*) from runs where repo = 'ferro/mg' and issue = 2 and trigger = 'rework' and state = 'succeeded'";
         passes_until(&mut ferro, 0, rework, 1, 120).await;
         assert_contains(&lines(&ferro, "mg", 2, "dev", "rework", 0).await, &["merging", "reworked"]);

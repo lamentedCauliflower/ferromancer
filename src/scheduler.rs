@@ -41,7 +41,7 @@ pub async fn sweep(cfg: &Config, db: &PgPool, supervisor: &Arc<Supervisor>, ui: 
         }
     }
     for (repo, number) in runnable::rework_capped(&pulls, |a| cfg.has_agent(a), &runs, &claims) {
-        if let Err(e) = escalate(&g, repo, number, &format!("Rework cap reached ({REWORK_CAP} cycles): the reviewer and the author have not converged.")).await {
+        if let Err(e) = escalate(&g, repo, number, &format!("Rework cap reached ({REWORK_CAP} cycles): the author and the reviewers or the Merger have not converged.")).await {
             eprintln!("escalating {repo}#{number} failed: {e}");
         }
     }
@@ -155,9 +155,9 @@ const LOOKS: usize = 10;
 
 /// A Resolution's Run ended in `state` (`supervisor::launch`, before its Claim goes, so that the queue still holds the pull request at its front while this acts):
 /// Ferromancer acts at once, without waiting for a sweep. An interrupted or cancelled Run starts again, as any Run does (the front still conflicts, and no mark is left).
-/// A failed or timed-out one is Escalated. A `succeeded` one: the Merger's commit is merged if the check accepts it (ticket 03), and Escalated if the Merger pushed no
-/// commit (quoting what it said), if the check rejects it (quoting the check), or if the base moved since (only the Operator merging by hand can do that: the pushed merge
-/// commit cannot be undone without a force-push). Ticket 05 turns the middle two into a Hand-back.
+/// A failed or timed-out one is Escalated. A `succeeded` one: the Merger's commit is merged if the check accepts it (ticket 03), handed back if the Merger pushed no
+/// commit (linking what it said) or if the check rejects it (quoting the check), and Escalated if the base moved since (only the Operator merging by hand can do that: the pushed merge
+/// commit cannot be undone without a force-push). The first two are a Hand-back (`hand_back`) to its author instead.
 /// Whatever fails on the way (Gitea, the check could not run) is Escalated too: the Claim goes after this, the Merger's push has moved the head off the approval, and
 /// the pull request would otherwise leave the queue with nobody to act on it.
 pub async fn resolved(cfg: &Config, db: &PgPool, t: &Task, agent: &str, id: i64, state: &str, reason: &str) -> Result<()> {
@@ -192,7 +192,8 @@ async fn settle(g: &Gitea, db: &PgPool, repo: &str, number: i64, merger: &str, i
     let commit = |v: Value| v["commit"]["id"].as_str().unwrap_or_default().to_string();
     let new = commit(get(format!("/repos/{repo}/branches/{branch}")).await?);
     if new == approved {
-        return escalate(g, repo, number, &format!("its Resolution pushed no commit.{}", merger_said(g, db, repo, number, merger, id).await?)).await;
+        let said = match merger_comment(g, db, repo, number, merger, id).await? { Some(url) => format!("Its last comment says what: {url}"), None => "It said nothing.".into() };
+        return hand_back(g, repo, number, &format!("the Merger pushed no commit: it could not resolve the conflict with `{base}` without a decision the author must make. {said}")).await;
     }
     let base_head = commit(get(format!("/repos/{repo}/branches/{base}")).await?);
     let parents: Vec<String> = get(format!("/repos/{repo}/git/commits/{new}")).await?["parents"].as_array().into_iter().flatten().filter_map(|p| p["sha"].as_str().map(String::from)).collect();
@@ -200,7 +201,7 @@ async fn settle(g: &Gitea, db: &PgPool, repo: &str, number: i64, merger: &str, i
         return escalate(g, repo, number, &format!("its base `{base}` moved after its Resolution began, so the Merger's commit no longer merges it, and it cannot be undone without a force-push.")).await;
     }
     match resolution::check(g, repo, &approved, &base_head, &new).await? {
-        Check::Rejected(why) => escalate(g, repo, number, &format!("the Merger's commit is not one Ferromancer merges without review:\n\n{why}\n\n")).await,
+        Check::Rejected(why) => hand_back(g, repo, number, &format!("the Merger's commit is not one Ferromancer merges without review, so it stays on the branch for the author to build on or revert:\n\n{why}\n\n")).await,
         Check::Accepted => {
             for _ in 0..LOOKS {
                 match try_merge(g, repo, number, &new).await? {
@@ -215,18 +216,31 @@ async fn settle(g: &Gitea, db: &PgPool, repo: &str, number: i64, merger: &str, i
     }
 }
 
-/// What the Merger last said on the pull request since Run `id` began (its reason, when it could not resolve), quoted and led by a sentence, or that it said nothing.
+/// A Hand-back: the Merger returns `repo#number`, the front of a Merge Queue, to its author. Every standing approval is dismissed as the Operator, with `why` as the
+/// message (it begins `Hand-back:`, which is how the sweep reads it back, `handed_back`): the pull request has no approval, so it leaves the queue and the next moves up,
+/// and its author's Rework is due (`runnable::owed`). Nothing is kept beyond Gitea's dismissal, so a restart loses nothing.
+async fn hand_back(g: &Gitea, repo: &str, number: i64, why: &str) -> Result<()> {
+    for review in pages(g, &format!("/repos/{repo}/pulls/{number}/reviews?")).await?.iter().filter(|r| r["dismissed"] != true && r["state"] == "APPROVED") {
+        let path = format!("/repos/{repo}/pulls/{number}/reviews/{}/dismissals", review["id"]);
+        g.as_operator(Method::POST, &path).json(&json!({ "message": format!("{HAND_BACK} {why}") })).send().await?.error_for_status()?;
+    }
+    Ok(())
+}
+
+/// What a Hand-back's dismissal message begins with.
+const HAND_BACK: &str = "Hand-back:";
+
+/// The link to the Merger's last comment on the pull request since Run `id` began (its reason, when it could not resolve), if it made one.
 /// Ferromancer's own comments under its account link to `/runs/` and are not its words (`agent_words`).
-async fn merger_said(g: &Gitea, db: &PgPool, repo: &str, number: i64, merger: &str, id: i64) -> Result<String> {
+async fn merger_comment(g: &Gitea, db: &PgPool, repo: &str, number: i64, merger: &str, id: i64) -> Result<Option<String>> {
     let started: i64 = sqlx::query_scalar("select floor(extract(epoch from started_at))::bigint from runs where id = $1").bind(id).fetch_one(db).await?;
     let timeline = pages(g, &format!("/repos/{repo}/issues/{number}/timeline?")).await?;
     for c in timeline.iter().rev().filter(|c| c["type"] == "comment" && c["user"]["login"] == merger && !c["body"].as_str().unwrap_or_default().contains("/runs/")) {
         if epoch(db, c["created_at"].as_str().unwrap_or_default()).await? >= started {
-            let quoted: Vec<String> = c["body"].as_str().unwrap_or_default().lines().map(|l| format!("> {l}")).collect();
-            return Ok(format!(" The Merger said:\n\n{}\n\n", quoted.join("\n")));
+            return Ok(c["html_url"].as_str().map(String::from));
         }
     }
-    Ok(" The Merger said nothing.".into())
+    Ok(None)
 }
 
 /// Paused ones too: the pause lifts by itself once `paused_until` has passed.
@@ -235,10 +249,11 @@ async fn unavailable(db: &PgPool) -> Result<HashSet<String>> {
 }
 
 const LAST_RUNS: &str = "select distinct on (agent, repo, issue) repo, issue, agent, floor(extract(epoch from started_at))::bigint from runs
-    where repo is not null and state <> 'interrupted' and state <> 'cancelled' order by agent, repo, issue, started_at desc";
+    where repo is not null and state <> 'interrupted' and state <> 'cancelled' and trigger is distinct from 'resolve' order by agent, repo, issue, started_at desc";
 
 /// The latest Task Run of each Agent on each item that was neither interrupted nor cancelled, for the evaluator's last Run (`runnable::PastRun`):
-/// either was cut short, so a Rework it was started for is still owed. A cancelled Rework still counts toward the cap (`REWORKS`).
+/// either was cut short, so a Rework it was started for is still owed. Not a Resolution: it is the Merger's work, not its author's, and it ends in the very Hand-back
+/// a Rework is due after, so for an author who is also the Merger it would hide that Rework when the two fall in one second. A cancelled Rework still counts toward the cap (`REWORKS`).
 /// The database folds it over the `runs_last` index, so only one row per Agent and item is read, not the Run table.
 /// ponytail: one row per Agent and item ever run, each sweep; pass in the open items instead (a lateral lookup per item) when that outgrows a Ferro's volume.
 async fn past_runs(db: &PgPool) -> Result<Vec<PastRun>> {
@@ -291,6 +306,13 @@ fn closed(timeline: &[Value]) -> bool {
 fn operator_assigned<'a>(timeline: &'a [Value], operator: &str) -> Option<&'a str> {
     let by_operator = |c: &&Value| c["type"] == "assignees" && c["user"]["login"] == operator && c["removed_assignee"] != true;
     timeline.iter().filter(by_operator).max_by_key(|c| c["id"].as_i64()).and_then(|c| c["created_at"].as_str())
+}
+
+/// When the Merger last handed the pull request back (`Pull::handed_back`): the newest timeline `dismiss_review` event by the Operator whose message is a Hand-back's
+/// (`hand_back`), as Gitea's timestamp. The Operator dismissing a review by hand is not one.
+fn handed_back<'a>(timeline: &'a [Value], operator: &str) -> Option<&'a str> {
+    let by_hand_back = |c: &&Value| c["type"] == "dismiss_review" && c["user"]["login"] == operator && c["body"].as_str().is_some_and(|b| b.starts_with(HAND_BACK));
+    timeline.iter().filter(by_hand_back).max_by_key(|c| c["id"].as_i64()).and_then(|c| c["created_at"].as_str())
 }
 
 /// When the newest review request (`review_request` event: a request, or the withdrawal of one) happened, as Gitea's timestamp (`Pull::last_request`).
@@ -397,11 +419,14 @@ async fn repo_snapshot(g: &Gitea, cfg: &Config, db: &PgPool, repo: &str, no_pull
         let draft = p["draft"].as_bool().unwrap_or(false);
         // The reviews of every pull request that may be in its Merge Queue or have a review or Rework trigger; the timeline only for the triggers.
         let reviews = if draft { vec![] } else { pages(g, &format!("/repos/{repo}/pulls/{number}/reviews?")).await? };
-        let (events, edits, reworks, last_request) = if requested.is_empty() && !matches!(assignees.as_slice(), [a] if cfg.has_agent(a)) { (vec![], vec![], 0, 0) } else {
+        let (approved, rejected) = verdicts(&reviews);
+        let (events, edits, reworks, last_request, handed_back) = if requested.is_empty() && !matches!(assignees.as_slice(), [a] if cfg.has_agent(a)) { (vec![], vec![], 0, 0, None) } else {
             let timeline = pages(g, &format!("/repos/{repo}/issues/{number}/timeline?")).await?;
             let assigned = match operator_assigned(&timeline, &g.operator) { Some(at) => epoch(db, at).await?, None => 0 };
             let requested_at = match last_request(&timeline) { Some(at) => epoch(db, at).await?, None => 0 };
-            (events(&timeline), edits(&p, &timeline), reworks(db, repo, number, assigned).await?, requested_at)
+            // A Hand-back stands until the pull request is approved again: then it is in the Merge Queue, not owed a Rework.
+            let handed_back = match handed_back(&timeline, &g.operator).filter(|_| approved.is_none()) { Some(at) => Some(epoch(db, at).await?), None => None };
+            (events(&timeline), edits(&p, &timeline), reworks(db, repo, number, assigned).await?, requested_at, handed_back)
         };
         for (at, r) in reviews.iter().enumerate().filter(|(_, r)| r["dismissed"] != true) {
             if let (Some(user), Some(state @ ("APPROVED" | "REQUEST_CHANGES" | "REQUEST_REVIEW"))) = (r["user"]["login"].as_str(), r["state"].as_str()) {
@@ -417,7 +442,6 @@ async fn repo_snapshot(g: &Gitea, cfg: &Config, db: &PgPool, repo: &str, no_pull
             Some(at) => Some(epoch(db, at).await?),
             None => None,
         };
-        let (approved, rejected) = verdicts(&reviews);
         pulls.push(Pull {
             repo: repo.into(),
             number,
@@ -432,6 +456,7 @@ async fn repo_snapshot(g: &Gitea, cfg: &Config, db: &PgPool, repo: &str, no_pull
             base: p["base"]["ref"].as_str().unwrap_or_default().into(),
             approved,
             rejected,
+            handed_back,
             changes_requested,
             events,
             edits,
@@ -545,7 +570,9 @@ async fn begin(g: &Gitea, db: &PgPool, supervisor: &Arc<Supervisor>, ws: Workspa
             if branch.is_empty() || branch.starts_with('-') || !branch.chars().all(|c| c.is_ascii_alphanumeric() || "._/-".contains(c)) {
                 return Err(format!("the branch name {branch:?} of {repo}#{number} is not one to push to").into());
             }
-            if r.trigger == "rework" {
+            if r.trigger == "rework" && r.handed_back {
+                format!(" The Merger handed this pull request back from its Merge Queue, because it could not resolve the conflict with its base without a decision of yours, and dismissed its approvals: make the change, then push your commits to the pull request's branch with `git push origin HEAD:'{branch}'` and ask for review again.")
+            } else if r.trigger == "rework" {
                 format!(" A reviewer requested changes: address them, then push your commits to the pull request's branch with `git push origin HEAD:'{branch}'` and request the reviewer's review again.")
             } else {
                 // The base is Gitea's string too, but the skill takes it from `gt`, so it is named here for the reader only.
@@ -663,6 +690,20 @@ mod tests {
         assert_eq!(operator_assigned(&timeline, "op"), Some("t2"), "not an Agent's assignment, a removal or a comment");
         assert_eq!(operator_assigned(&timeline[..1], "op"), None);
         assert_eq!(operator_assigned(&[timeline[1].clone(), assign(5, "op", false, "t5")], "op"), Some("t5"), "the newest");
+    }
+
+    #[test]
+    fn a_hand_back_is_the_operators_dismissal_that_says_so() {
+        let ev = |id: i64, ty: &str, by: &str, body: &str, at: &str| json!({ "id": id, "type": ty, "user": { "login": by }, "body": body, "created_at": at });
+        let timeline = [
+            ev(1, "dismiss_review", "op", "Hand-back: the Merger pushed no commit.", "t1"),
+            ev(2, "dismiss_review", "op", "Hand-back: the Merger's commit is not one Ferromancer merges.", "t2"),
+            ev(3, "dismiss_review", "op", "stale, by hand", "t3"),
+            ev(4, "dismiss_review", "dev", "Hand-back: not the Operator's", "t4"),
+            ev(5, "comment", "op", "Hand-back: a comment", "t5"),
+        ];
+        assert_eq!(handed_back(&timeline, "op"), Some("t2"), "the newest dismissal by the Operator that begins Hand-back:");
+        assert_eq!(handed_back(&timeline[2..], "op"), None);
     }
 
     #[test]

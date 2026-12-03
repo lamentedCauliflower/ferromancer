@@ -59,19 +59,38 @@ if [ "$repo" = ferro/rw ] || [ "$repo" = ferro/rw2 ]; then  # a Rework: the deta
   echo again=\$AGAIN; echo pending=\$PENDING" && echo reworked
   exit 0
 fi
-if [ "$repo" = ferro/rz ] || [ "$repo" = ferro/rx ]; then  # a Resolution (merge-queue 04): the resolve skill's merge, commit and comment blocks as they stand, the plain push the prompt gives
-  # (rx also edits `extra.txt`, which the base changed and merged cleanly, so Ferromancer's check refuses the commit)
-  REPO=$repo N=2 bash -ec "$(blk "$RESOLVE" 'git merge')" >/dev/null 2>&1; [ -e .git/MERGE_HEAD ] && echo merging
-  echo resolved > pr.txt
-  [ "$repo" != ferro/rx ] || { echo tampered > extra.txt && git add extra.txt; }
-  REPO=$repo N=2 bash -ec "$(blk "$RESOLVE" 'git commit')" && git push -q origin HEAD:other && REPO=$repo N=2 bash -ec "$(blk "$RESOLVE" 'gt pr comment')" && echo resolved-it
-  exit 0
-fi
-if [ "$repo" = ferro/mg ]; then  # a Rework of a pull request that conflicts with its base (ticket 137): the implement skill's merge block as it stands, the conflict resolved, the plain push
-  REPO=$repo N=2 bash -ec "$(blk "$IMPLEMENT" 'git merge')" >/dev/null 2>&1; [ -e .git/MERGE_HEAD ] && echo merging
-  echo resolved > pr.txt && git add pr.txt && git commit -q --no-edit && git push -q origin HEAD:feat && echo reworked
-  exit 0
-fi
+case $repo in ferro/rz|ferro/rx|ferro/hb|ferro/hc|ferro/hr|ferro/mg)
+  br=other; [ "$repo" != ferro/mg ] || br=feat  # the pull request's branch
+  # The Merger's Resolution while the pull request still has a standing approval (merge-queue 04), the author's Rework once a Hand-back has dismissed them all (05).
+  standing=$(gt pr review list 2 --repo $repo --json state,dismissed --jq '[.[] | select(.state == "APPROVED" and (.dismissed | not))] | length')
+  if [ "$standing" -gt 0 ]; then
+    # The resolve skill's merge, commit and comment blocks as they stand, the plain push the prompt gives. rx also edits `extra.txt`, which the base changed and merged
+    # cleanly, so Ferromancer's check refuses the commit. hb, hc and hr hand the pull request back instead: the skill's own Hand-back block, no push.
+    REPO=$repo N=2 bash -ec "$(blk "$RESOLVE" 'git merge')" >/dev/null 2>&1; [ -e .git/MERGE_HEAD ] && echo merging
+    case $repo in ferro/hb|ferro/hc|ferro/hr|ferro/mg)
+      REPO=$repo N=2 bash -ec "$(blk "$RESOLVE" 'EOF_HANDBACK')" && echo handed-back
+      exit 0;;
+    esac
+    echo resolved > pr.txt
+    [ "$repo" != ferro/rx ] || { echo tampered > extra.txt && git add extra.txt; }
+    REPO=$repo N=2 bash -ec "$(blk "$RESOLVE" 'git commit')" && git push -q origin HEAD:$br && REPO=$repo N=2 bash -ec "$(blk "$RESOLVE" 'gt pr comment')" && echo resolved-it
+    exit 0
+  fi
+  # A Rework after the Hand-back, by the implement skill's own blocks: the dismissal it reads, the base merged (hc only changes the head and leaves the conflict), the
+  # plain push, and the request for every reviewer again, from the approvers in the order they approved (no ticket here).
+  REPO=$repo N=2 bash -ec "$(blk "$IMPLEMENT" 'dismiss_review')" 2>&1 | grep -m1 '^Hand-back:' | sed 's/^/dismissal=/'
+  if [ "$repo" = ferro/hc ]; then
+    git commit -q --allow-empty -m again
+  else
+    REPO=$repo N=2 bash -ec "$(blk "$IMPLEMENT" 'git merge')" >/dev/null 2>&1; [ -e .git/MERGE_HEAD ] && echo merging
+    [ ! -e .git/MERGE_HEAD ] || { echo resolved > pr.txt && git add pr.txt && git commit -q --no-edit; }
+  fi
+  git push -q origin HEAD:$br || exit 0
+  # (mg, ticket 137's: only the merge matters there, and a request would start the reviewer and merge the pull request the test is still looking at)
+  [ "$repo" = ferro/mg ] || REPO=$repo N=2 bash -ec "$(blk "$IMPLEMENT" 'if [ -n "$TICKET" ]')" | sed 's/^/reviewers=/'
+  echo reworked
+  exit 0;;
+esac
 if [ "$repo" = ferro/cap ] || [ "$repo" = ferro/capo ]; then  # (capo: the owner's pull request) a Rework that changes nothing but the head, and asks the reviewer again
   git commit -q --allow-empty -m again && git push -q origin HEAD:feat \
     && curl -sf -H "$h" -H 'Content-Type: application/json' $GITEA_CLI_HOST/api/v1/repos/$repo/pulls/2/requested_reviewers -d '{"reviewers":["rev"]}' >/dev/null && echo reworked

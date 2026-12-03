@@ -97,9 +97,15 @@ changes nothing, since no Agent may merge, and Gitea's refusal is the edge of th
   takes a Claim, waits for the Merger's cap, pause and health (the repository's queue waits with it), and costs against the Merger's daily cap. Its Workspace is the
   pull request's approved head, and its `resolve` skill (a default skill of the Merger, beside its Role's) merges the base into it, resolves each conflict so that both
   sides' intent survives, runs the full suite, makes one merge commit and pushes it plain, then comments what it resolved. While it runs, Ferromancer merges
-  nothing else in that repository. When it ends `succeeded`, Ferromancer acts at once: it merges the pull request if the commit passes its check, and otherwise
-  Escalates it (the Merger pushed nothing, the check rejected the commit, or the base moved since). A failed or timed-out Resolution is Escalated; an interrupted
-  or cancelled one starts again. The Merger is trusted with exactly one thing: a merge commit of the base into the approved head that changes nothing beyond the
+  nothing else in that repository. When it ends `succeeded`, Ferromancer acts at once: it merges the pull request if the commit passes its check, and hands it back
+  to its author if the Merger pushed nothing or the check rejected the commit (the base moving since is an Escalation). A failed or timed-out Resolution is Escalated;
+  an interrupted or cancelled one starts again.
+- A **Hand-back** is how the Merger returns a pull request it cannot resolve without a decision: keeping both sides would change what either does, the fix needs an edit in
+  a file that merged cleanly, or the suite stays red within the conflicted files. The `resolve` skill comments the decision and pushes nothing; Ferromancer then dismisses
+  every standing approval as the Operator, with a message that links the Merger's last comment (or quotes the check's rejection of its commit, which stays on the branch).
+  The pull request has no approval, so it leaves the queue and the next moves up. Its author's Rework starts as after a request for changes, and counts toward the same
+  cap: the `implement` skill merges the base, makes the change, and asks for review again itself (the ticket's `## Reviewers` in their order, or the earlier approvers).
+  The Hand-back is read from the dismissal in Gitea's timeline and the cycles from the Runs table, so a restart loses nothing. The Merger is trusted with exactly one thing: a merge commit of the base into the approved head that changes nothing beyond the
   conflicted files merges without review. Ferromancer checks that and does not trust the prompt: a commit that adds anything else, or any second commit, is not merged.
 - `reportsTo` names another Agent for display, in the Config Mirror and the web interface. It grants nothing: it changes no Role and
   no Agent's work. It must name a declared Agent and form no cycle, or the build fails.

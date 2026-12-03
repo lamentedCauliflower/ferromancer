@@ -370,7 +370,8 @@ impl Supervisor {
                     }
                 }
                 // Before the Claim goes, so that no sweep starts the item again first. Interrupted and cancelled Runs leave no mark (`leaves_mark`), so a still-Runnable item starts a fresh Run at the next sweep.
-                if leaves_mark(state) {
+                // Nor does a Resolution: it is acted on above, and when its Merger also authored the pull request the mark would hold back the Rework its Hand-back owes (merge-queue 05).
+                if leaves_mark(state) && t.trigger != "resolve" {
                     if let Err(e) = scheduler::mark_progress(&this.cfg, &this.db, &t.repo, t.issue, &agent, t.trigger != "issue").await {
                         eprintln!("recording the progress mark of run {id} failed: {e}");
                     }

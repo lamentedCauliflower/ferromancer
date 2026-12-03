@@ -53,6 +53,9 @@ pub struct Pull {
     pub approved: Option<(String, String)>,
     /// Some reviewer's latest undismissed review requests changes, whoever came after it.
     pub rejected: bool,
+    /// When the Merger last handed it back (`scheduler::handed_back`: the Operator's dismissal of its approvals, in the timeline), seconds since the epoch, while it has
+    /// no standing approval again; read with `events`, so a restart loses nothing.
+    pub handed_back: Option<i64>,
     /// Rework cycles used since the Operator last assigned someone to it (Ferro's own Escalation counts): its Rework Runs that started after that, whichever Agent,
     /// not counting interrupted ones (they were cut short; every other state used its cycle). So the Operator handing the pull request back gives its author a fresh budget.
     /// Read from the `runs` table with `events` (`scheduler::reworks`), 0 when they are not read; a restart loses nothing.
@@ -90,6 +93,8 @@ pub struct Runnable<'a> {
     /// A pull request's base branch and head commit, which a Resolution is told; empty otherwise.
     pub base: &'a str,
     pub head: &'a str,
+    /// A Rework owed because the Merger handed the pull request back, not because a reviewer requested changes.
+    pub handed_back: bool,
     /// The newest event id on its timeline, which is what a progress mark for this Run records.
     pub seen: i64,
     /// The newest edit stamp (`Issue::edits`), recorded with `seen`; empty when none was read.
@@ -122,11 +127,17 @@ fn last_runs(runs: &[PastRun]) -> HashMap<(String, i64, String), i64> {
     runs.iter().map(|r| ((r.repo.clone(), r.number, r.agent.clone()), r.started)).collect()
 }
 
-/// The Agent a Rework is owed to: the pull request's one assignee, an Agent of any Role (its author: Agents assign their own pull requests to themselves), when the latest
-/// official review requests changes and was submitted after that Agent's last Run on it. Whether it may start (Claim, availability, the cap) is for the caller.
-fn rework_due<'a>(p: &'a Pull, is_agent: impl Fn(&str) -> bool, last_runs: &HashMap<(String, i64, String), i64>) -> Option<&'a String> {
-    match (p.assignees.as_slice(), p.changes_requested) {
-        ([agent], Some(at)) if is_agent(agent) && last_runs.get(&(p.repo.clone(), p.number, agent.clone())).is_none_or(|&run| at > run) => Some(agent),
+/// When a Rework became owed on `p` and whether the Merger's Hand-back is why: the newer of the latest request for changes and the Hand-back.
+fn owed(p: &Pull) -> Option<(i64, bool)> {
+    [p.changes_requested.map(|at| (at, false)), p.handed_back.map(|at| (at, true))].into_iter().flatten().max()
+}
+
+/// The Agent a Rework is owed to, and whether it is for a Hand-back: the pull request's one assignee, an Agent of any Role (its author: Agents assign their own pull requests
+/// to themselves), when the latest official review requests changes or the Merger handed it back (`owed`) after that Agent's last Run on it. Whether it may start (Claim,
+/// availability, the cap) is for the caller.
+fn rework_due<'a>(p: &'a Pull, is_agent: impl Fn(&str) -> bool, last_runs: &HashMap<(String, i64, String), i64>) -> Option<(&'a String, bool)> {
+    match (p.assignees.as_slice(), owed(p)) {
+        ([agent], Some((at, back))) if is_agent(agent) && last_runs.get(&(p.repo.clone(), p.number, agent.clone())).is_none_or(|&run| at > run) => Some((agent, back)),
         _ => None,
     }
 }
@@ -199,7 +210,7 @@ pub fn runnable<'a>(
     for i in issues.iter().filter(|i| i.open && i.open_blockers == 0 && i.closing_pulls == 0 && free(&i.repo, i.number)) {
         if let [agent] = i.assignees.as_slice() {
             if is_agent(agent) && !unavailable.contains(agent) && changed_by_others(marks, &i.repo, i.number, agent, &i.events, &i.edits) {
-                out.push((&i.created, Runnable { repo: &i.repo, number: i.number, title: &i.title, url: &i.url, agent, trigger: "issue", branch: "", base: "", head: "", seen: seen(&i.events), edited: edited(&i.edits) }));
+                out.push((&i.created, Runnable { repo: &i.repo, number: i.number, title: &i.title, url: &i.url, agent, trigger: "issue", branch: "", base: "", head: "", handed_back: false, seen: seen(&i.events), edited: edited(&i.edits) }));
             }
         }
     }
@@ -208,8 +219,8 @@ pub fn runnable<'a>(
         if due.is_some() && p.reworks >= REWORK_CAP {
             continue;
         }
-        if let Some(agent) = due.filter(|a| !unavailable.contains(*a) && changed_by_others(marks, &p.repo, p.number, a, &p.events, &p.edits)) {
-            out.push((&p.created, Runnable { repo: &p.repo, number: p.number, title: &p.title, url: &p.url, agent, trigger: "rework", branch: &p.branch, base: "", head: "", seen: seen(&p.events), edited: edited(&p.edits) }));
+        if let Some((agent, handed_back)) = due.filter(|(a, _)| !unavailable.contains(*a) && changed_by_others(marks, &p.repo, p.number, a, &p.events, &p.edits)) {
+            out.push((&p.created, Runnable { repo: &p.repo, number: p.number, title: &p.title, url: &p.url, agent, trigger: "rework", branch: &p.branch, base: "", head: "", handed_back, seen: seen(&p.events), edited: edited(&p.edits) }));
             continue;
         }
         if now - p.last_request < REQUESTS_SETTLE {
@@ -217,14 +228,14 @@ pub fn runnable<'a>(
         }
         // Series: an unavailable first reviewer holds the later ones back too.
         if let Some(agent) = p.reviewers.iter().find(|a| is_reviewer(a)).filter(|a| !unavailable.contains(*a) && changed_by_others(marks, &p.repo, p.number, a, &p.events, &p.edits)) {
-            out.push((&p.created, Runnable { repo: &p.repo, number: p.number, title: &p.title, url: &p.url, agent, trigger: "review", branch: &p.branch, base: "", head: "", seen: seen(&p.events), edited: edited(&p.edits) }));
+            out.push((&p.created, Runnable { repo: &p.repo, number: p.number, title: &p.title, url: &p.url, agent, trigger: "review", branch: &p.branch, base: "", head: "", handed_back: false, seen: seen(&p.events), edited: edited(&p.edits) }));
         }
     }
     // A Resolution: the Merger's, on a Merge Queue's front that the sweep found conflicted with its base (ADR 0005). It takes the Merger's pause, health and cap
     // like any Run; no progress mark applies, as an interrupted or cancelled Resolution starts again and any other is acted on when it ends (`scheduler::resolved`).
     for p in pulls.iter().filter(|p| conflicted.contains(&(p.repo.clone(), p.number)) && free(&p.repo, p.number)) {
         if let Some(agent) = merger.filter(|m| !unavailable.contains(*m)) {
-            out.push((&p.created, Runnable { repo: &p.repo, number: p.number, title: &p.title, url: &p.url, agent, trigger: "resolve", branch: &p.branch, base: &p.base, head: &p.head, seen: 0, edited: String::new() }));
+            out.push((&p.created, Runnable { repo: &p.repo, number: p.number, title: &p.title, url: &p.url, agent, trigger: "resolve", branch: &p.branch, base: &p.base, head: &p.head, handed_back: false, seen: 0, edited: String::new() }));
         }
     }
     // Oldest item first (spec: by the item's creation, not by when it became Runnable), ties by repo and number so the order never depends on Gitea's listing.
@@ -277,7 +288,7 @@ mod tests {
 
     fn pull(number: i64) -> Pull {
         Pull { repo: "o/r".into(), number, title: "t".into(), url: "u".into(), created: format!("2026-01-0{number}T00:00:00Z"), draft: false, reviewers: vec!["rev".into()], assignees: vec![], branch: "feat".into(), changes_requested: None, events: vec![], edits: vec![], last_request: 0, reworks: 0,
-            head: "h".into(), base: "main".into(), approved: None, rejected: false }
+            head: "h".into(), base: "main".into(), approved: None, rejected: false, handed_back: None }
     }
 
     fn numbers(issues: &[Issue], claims: &[(&str, i64)]) -> Vec<i64> {
@@ -430,6 +441,30 @@ mod tests {
         assert_eq!(reworking(None, |p| p.assignees = vec!["own".into()]), [(1, "rework")], "an owner's pull request, whichever Role: its author reworks it");
         assert!(reworking(None, |p| p.assignees.push("op".into())).is_empty(), "two assignees");
         assert_eq!(reworking(None, |p| p.reviewers = vec!["rev".into()]), [(1, "rework")], "Rework goes before a review of the same pull request");
+    }
+
+    /// Ticket merge-queue 05: a Hand-back owes its author a Rework exactly as a request for changes does (a Run of `dev` on it older than the Hand-back, the same cap), and
+    /// the Rework is told it is for the Hand-back; a request for changes that is newer than the Hand-back is the reason, as is no Hand-back.
+    #[test]
+    fn a_hand_back_owes_its_author_a_rework_like_a_request_for_changes() {
+        let rework = |runs: &[PastRun], used: usize, f: fn(&mut Pull)| {
+            let mut p = pull(1);
+            (p.assignees, p.changes_requested, p.handed_back, p.reviewers, p.reworks) = (vec!["dev".into()], None, Some(100), vec![], used);
+            f(&mut p);
+            let started = runnable(&[], std::slice::from_ref(&p), |a| a != "op", |a| a == "rev", runs, &HashMap::new(), &HashSet::new(), &HashSet::new(), None, &HashSet::new(), NOW, &HashMap::new(), |_| None).items
+                .iter().map(|r| (r.trigger, r.handed_back)).collect::<Vec<_>>();
+            (started, rework_capped(std::slice::from_ref(&p), |a| a != "op", runs, &HashSet::new()).len())
+        };
+        assert_eq!(rework(&[], 0, |_| ()), (vec![("rework", true)], 0), "handed back, the author never ran on it");
+        assert_eq!(rework(&[past(99)], 0, |_| ()).0, [("rework", true)], "the Hand-back is newer than the author's last Run");
+        assert!(rework(&[past(100)], 0, |_| ()).0.is_empty(), "the author's Rework started in the Hand-back's second: it is that Rework");
+        assert!(rework(&[past(101)], 0, |_| ()).0.is_empty(), "the author ran after the Hand-back");
+        assert!(rework(&[], 0, |p| p.handed_back = None).0.is_empty(), "no Hand-back");
+        assert_eq!(rework(&[], 0, |p| p.changes_requested = Some(150)).0, [("rework", false)], "a later request for changes is the reason");
+        assert_eq!(rework(&[], 0, |p| p.changes_requested = Some(50)).0, [("rework", true)], "a later Hand-back is");
+        assert_eq!(rework(&[], 2, |_| ()).0, [("rework", true)], "two cycles used: the third is a Rework");
+        assert_eq!(rework(&[], 3, |_| ()), (vec![], 1), "three used: the next Hand-back is Escalated, not reworked");
+        assert!(rework(&[], 0, |p| p.assignees = vec!["op".into()]).0.is_empty(), "already with the Operator");
     }
 
     /// (what may start, what is Escalated) for a pull request `dev` owes a Rework on (changes requested at 100), with `used` Rework cycles used, `dev`'s last Run started at 30.
