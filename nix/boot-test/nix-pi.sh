@@ -4,7 +4,8 @@
 # builds, which run in the guest's own network namespace, to the outside node (by address and by name) and to the guest's loopback services. `devenv`: `devenv shell`
 # and `devenv test` in the sample's devenv, its profile and registration time; while /run/hold exists it then stays in a `devenv shell` (the
 # check runs the GC meanwhile) and shows that its profile still works. `reuse`: whether that profile is still valid, and its registration time,
-# with no `devenv` command (ticket 118).
+# with no `devenv` command (ticket 118). `above`: a repository with no `devenv.nix`, and one the Run wrote a directory above its clone (the `implement` skill's routine):
+# `devenv shell --` and `devenv test` inside the clone use it, and the clone stays as it was.
 cp -rL --no-preserve=mode "$1" "$HOME/repo" && cd "$HOME/repo" || exit 1
 reg() { nix path-info --json --json-format 1 "$1" | jq -r 'to_entries[0].value.registrationTime'; }
 case $(cat /run/nix-mode) in
@@ -51,5 +52,19 @@ reuse)
   nix-store --check-validity "$profile" || exit 1
   echo "profile=$profile"
   echo "reg=$(reg "$profile")"
+  ;;
+above)
+  mv devenv.yaml "$HOME" && cd "$HOME" && mkdir clone && cd clone && git init -q . && echo x > README && git add README && git -c user.name=run -c user.email=run@bots.invalid commit -qm init
+  echo '{ pkgs, ... }: { packages = [ pkgs.hello ]; enterTest = "hello | grep -q Hello"; }' > ../devenv.nix
+  echo "bare=$(command -v hello || echo none)"
+  before=$(sha256sum .git/info/exclude)
+  echo "shell=$(devenv shell -- hello 2>../devenv.err)"
+  [ -s ../devenv.err ] && grep -E 'error|×' ../devenv.err | head -5
+  devenv test >../test.out 2>&1; echo "test=$?"
+  [ -e ../.devenv ] || tail -5 ../test.out
+  echo "above=$(cd .. && ls -d .devenv devenv.lock | tr '\n' ' ')"
+  echo "exclude=$([ "$before" = "$(sha256sum .git/info/exclude)" ] && echo same || echo changed)"
+  echo "files=$(ls -A | grep -v '^.git$' | tr '\n' ' ')"
+  echo "status=[$(git status --porcelain)]"
   ;;
 esac

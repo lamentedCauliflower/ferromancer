@@ -399,10 +399,13 @@ ${failures ./nix/dev-vm-example.nix}";
               # Every page of `coding-standards` is beside its SKILL.md: diff fails on a page missing from the bundle, or one that differs.
               diff -r ${./nix/skills/coding-standards} ${b.${n}}/skills/coding-standards
             '') (lib.attrNames b)}
-            # The implementer's skill uses devenv by default (ticket 49) and keeps devenv files it adds itself out of commits (ticket 21).
+            # The implementer's skill uses devenv by default (ticket 49) and writes its own above the clone, out of the pull request (coding-standards 04).
             grep -qF 'devenv shell --' ${./nix/skills/implement/SKILL.md}
             grep -qF 'devenv test' ${./nix/skills/implement/SKILL.md}
-            grep -qF '.git/info/exclude' ${./nix/skills/implement/SKILL.md}
+            grep -qF 'directory above the clone' ${./nix/skills/implement/SKILL.md}
+            grep -qF 'devenv init' ${./nix/skills/implement/SKILL.md} && exit 1
+            grep -qF 'rust-overlay' ${./nix/skills/implement/SKILL.md} && exit 1
+            grep -qF 'nixpkgs-python' ${./nix/skills/implement/SKILL.md} && exit 1
             grep -rniP '\bgh\b|github(?!:[\w.-]+/[\w.-]+)|\.scratch|linear|sub-?agents?|skill tool|slash command|AskUserQuestion' ${./nix/skills} && exit 1
             # The reviewer's own bundle (skills and prompt, following the store links) names no GitHub tooling, and its skill reviews with gt.
             grep -RniE '\bgh\b|github|\.scratch' ${b.rev}/skills ${b.rev}/APPEND_SYSTEM.md && exit 1

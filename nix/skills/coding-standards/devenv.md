@@ -12,6 +12,7 @@ devenv 2.4: which feature fits each need in a repository's `devenv.nix` and `dev
 ## Toolchains and tools
 
 - A language is `languages.<lang>.enable = true;`. It brings the compiler, formatter, language server and linker settings together, so it wins over listing `pkgs.cargo` and `pkgs.rustc` in `packages`.
+- `languages.<lang>.version` pins a version only once the language's extra input is in `devenv.yaml`: `rust-overlay` for Rust, `nixpkgs-python` for Python. devenv's error prints the `devenv inputs add` line to run; add `--follows nixpkgs` to it (see Inputs and the lock). Without the input leave `version` unset, which takes nixpkgs' default.
 - `packages` holds every other tool, by its nixpkgs name (`devenv search` finds it).
 - A tool the project needs goes in `packages`, so every Run and developer gets it from the lock. `cargo install`, `npm install -g` and `pip install --user` leave it on one machine. For Rust these are `pkgs.cargo-nextest`, `pkgs.cargo-insta`, `pkgs.cargo-deny`, `pkgs.sqlx-cli`, `pkgs.cargo-shear` and `pkgs.bacon`.
 - A language's own installer runs from its module, over a hand-written `enterShell` line: `languages.javascript.npm.install.enable` (or `pnpm`, `yarn`, `bun`), and `languages.python.uv.enable` with `uv.sync.enable`.
@@ -21,13 +22,11 @@ devenv 2.4: which feature fits each need in a repository's `devenv.nix` and `dev
 
 - `languages.rust.enable = true;` alone takes nixpkgs' toolchain at the locked revision: rustc, cargo, clippy, rustfmt and rust-analyzer, with no extra input.
 - A repository with a `rust-toolchain.toml` sets `languages.rust.toolchainFile = ./rust-toolchain.toml;`, so rustup users and devenv build with one toolchain.
-- These need the `rust-overlay` input:
+- These need the `rust-overlay` input, added as above:
   - `toolchainFile`;
-  - `channel` (`"stable"`, `"beta"`, `"nightly"`) and `version`;
+  - `channel` (`"stable"`, `"beta"`, `"nightly"`);
   - `targets` (`"wasm32-unknown-unknown"`, cross targets);
   - components beyond the defaults (`"miri"`).
-
-  devenv's error prints the `devenv inputs add` line to run.
 - `languages.rust.rustflags` and the `mold`, `wild` and `cranelift` options set `RUSTFLAGS` or Cargo's environment.
   - That overrides `[build] rustflags` in `.cargo/config.toml`.
   - Every crate compiles again under the new flags, missing the shared cache.

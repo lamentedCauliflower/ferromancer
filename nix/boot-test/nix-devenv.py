@@ -43,6 +43,15 @@ print(again)
 assert again["reg"] == dv["reg"], (again, dv)  # reused, not rebuilt
 ferro.succeed(f"nix-store --check-validity {profile}")
 
+# A repository with no `devenv.nix`, and a Run that wrote its own a directory above the clone (the `implement` skill's routine): `devenv shell --` and
+# `devenv test` run inside the clone use it, devenv's files land above the clone, and the clone (its exclude file, its files, `git status`) is as it was.
+above = dict(l.split("=", 1) for l in finished(run("above")) if "=" in l)
+print(above)
+assert above["bare"] == "none", above  # the Workspace lacks the toolchain
+assert above["shell"] == "Hello, world!" and above["test"] == "0", above
+assert above["above"] == ".devenv devenv.lock ", above
+assert above["exclude"] == "same" and above["files"] == "README " and above["status"] == "[]", above
+
 # With every Run gone nothing holds the profile, and the GC takes it, and the guest's own system stays.
 ferro.succeed("systemctl start nix-gc")
 ferro.fail(f"nix-store --check-validity {profile}")
