@@ -24,7 +24,6 @@ uv run pytest
 - A new project is `uv init --package <name>`: a `src/<name>/` layout, the `uv_build` backend, a `[project.scripts]` entry and a `.python-version`. Commit `uv.lock` and `.python-version`.
 - `requires-python` is `">=3.14"` for an application. A library names the oldest release that [devguide.python.org/versions](https://devguide.python.org/versions/) lists as supported (3.11 in December 2026).
 - `.python-version` names the Python the devenv provides (`3.14`). devenv sets `UV_PYTHON_DOWNLOADS=never`, so another version fails with "No interpreter found".
-- `pyproject.toml` exists before `uv.sync` is enabled in devenv: with none, the shell fails with "No pyproject.toml found". `uv init` writes it.
 - `main` stays thin: `cli.py` holds `main(argv: Sequence[str] | None = None) -> int`, which parses arguments with `argparse`, configures logging and calls into modules that hold the logic. The entry point is `sys.exit(main())`, and only it exits.
 - Imports are absolute (`from pkg.mod import x`). Tests sit in `tests/` and mirror the package.
 - A new project starts from this block. An existing one keeps its configuration and fixes what it reports. Formatting is `ruff format` with its defaults.
@@ -245,8 +244,8 @@ New code reaches for these; code already built on an alternative keeps it. The s
 Before the push, each item holds:
 
 - [ ] The repository's checks, or this page's [Checks](#checks), are green.
-- [ ] The diff has no `print`, `breakpoint()`, commented-out code, `Any`, `cast` or comment narrating the edit.
-- [ ] Each `# noqa` and `# type: ignore` has its code and its reason.
+- [ ] The diff has no `print`, `breakpoint()`, commented-out code, `Any` or comment narrating the edit.
+- [ ] Each `cast` has its reason, and each `# noqa` and `# type: ignore` its code and its reason.
 - [ ] Data from outside enters through a model, each I/O call has a deadline, and each task is in a `TaskGroup` or held.
 - [ ] Each new dependency is named, with why, in the pull request description, and `uv.lock` is committed.
 - [ ] Each new public item has its docstring.

@@ -224,7 +224,7 @@ New code reaches for these; code already built on an alternative keeps it. Node'
 Before the push, each item holds:
 
 - [ ] The repository's checks, or this page's [Checks](#checks), are green.
-- [ ] The diff has no debug `console.log`, `debugger`, commented-out code, `@ts-ignore`, `any`, `!` or comment narrating the edit.
+- [ ] The diff has no debug `console.log`, `debugger`, commented-out code, `@ts-ignore`, `any`, non-null `!` or comment narrating the edit.
 - [ ] Each `as` cast, `@ts-expect-error` and `biome-ignore` has its reason.
 - [ ] Data from outside enters through a schema, and each promise is awaited, returned or caught, each I/O call with a deadline.
 - [ ] Each new dependency is named, with why, in the pull request description, the lockfile is committed, and `@types/node` has Node's major version.

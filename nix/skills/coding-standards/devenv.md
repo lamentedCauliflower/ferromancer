@@ -15,7 +15,7 @@ devenv 2.4: which feature fits each need in a repository's `devenv.nix` and `dev
 - `languages.<lang>.version` pins a version only once the language's extra input is in `devenv.yaml`: `rust-overlay` for Rust, `nixpkgs-python` for Python. devenv's error prints the `devenv inputs add` line to run; add `--follows nixpkgs` to it (see Inputs and the lock). Without the input leave `version` unset, which takes nixpkgs' default.
 - `packages` holds every other tool, by its nixpkgs name (`devenv search` finds it).
 - A tool the project needs goes in `packages`, so every Run and developer gets it from the lock. `cargo install`, `npm install -g` and `pip install --user` leave it on one machine. For Rust these are `pkgs.cargo-nextest`, `pkgs.cargo-insta`, `pkgs.cargo-deny`, `pkgs.sqlx-cli`, `pkgs.cargo-shear` and `pkgs.bacon`.
-- A language's own installer runs from its module, over a hand-written `enterShell` line: `languages.javascript.npm.install.enable` (or `pnpm`, `yarn`, `bun`), and `languages.python.uv.enable` with `uv.sync.enable`.
+- A language's own installer runs from its module, over a hand-written `enterShell` line: `languages.javascript.npm.install.enable` (or `pnpm`, `yarn`, `bun`), and `languages.python.uv.enable` with `uv.sync.enable`, which needs a `pyproject.toml` first: with none the shell fails with "No pyproject.toml found" (`uv init` writes one).
 - An unfree package is allowed by name in `devenv.yaml` (`nixpkgs.permitted_unfree_packages: [ ... ]`), over `nixpkgs.allow_unfree: true` for everything.
 
 ## Rust
