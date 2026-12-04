@@ -407,8 +407,9 @@ ${failures ./nix/dev-vm-example.nix}";
             grep -qF 'rust-overlay' ${./nix/skills/implement/SKILL.md} && exit 1
             grep -qF 'nixpkgs-python' ${./nix/skills/implement/SKILL.md} && exit 1
             grep -rniP '\bgh\b|github(?!:[\w.-]+/[\w.-]+)|\.scratch|linear|sub-?agents?|skill tool|slash command|AskUserQuestion' ${./nix/skills} && exit 1
-            # The reviewer's own bundle (skills and prompt, following the store links) names no GitHub tooling, and its skill reviews with gt.
-            grep -RniE '\bgh\b|github|\.scratch' ${b.rev}/skills ${b.rev}/APPEND_SYSTEM.md && exit 1
+            # The reviewer's own bundle (skills and prompt, following the store links) names no GitHub tooling, and its skill reviews with gt. A flake
+            # reference (`github:<owner>/<repo>`, in the coding-standards Nix page) is not tooling, so the scan allows it as the skills scan above does.
+            grep -RniP '\bgh\b|github(?!:[\w.-]+/[\w.-]+)|\.scratch' ${b.rev}/skills ${b.rev}/APPEND_SYSTEM.md && exit 1
             grep -qF 'gt pr review' ${b.rev}/skills/review/SKILL.md
             # No Agent merges (ADR 0005): neither the skill nor the prompt has one run `gt pr merge`.
             grep -F 'gt pr merge' ${b.rev}/skills/review/SKILL.md ${b.rev}/APPEND_SYSTEM.md && exit 1
