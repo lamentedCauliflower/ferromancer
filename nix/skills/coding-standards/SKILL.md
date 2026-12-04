@@ -1,6 +1,6 @@
 ---
 name: coding-standards
-description: "Coding standards, a page per language of preferred patterns and anti-patterns. Use before writing, reworking or reviewing Rust, TypeScript or JavaScript, or a devenv (devenv.nix, devenv.yaml, its processes)."
+description: "Coding standards, a page per language of preferred patterns and anti-patterns. Use before writing, reworking or reviewing Rust, Python, TypeScript or JavaScript, or a devenv (devenv.nix, devenv.yaml, its processes)."
 ---
 
 # Coding standards
@@ -10,6 +10,7 @@ The repository decides first: whatever its docs, its lint and format configurati
 Read the page of each language your change touches, before writing:
 
 - Rust (`*.rs`, `Cargo.toml`): [rust.md](rust.md)
+- Python (`*.py`, `pyproject.toml`): [python.md](python.md)
 - TypeScript and JavaScript (`*.ts`, `*.tsx`, `*.js`, `package.json`, `tsconfig.json`): [typescript.md](typescript.md)
 - devenv (`devenv.nix`, `devenv.yaml`, starting a repository's processes): [devenv.md](devenv.md)
 
