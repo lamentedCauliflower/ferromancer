@@ -158,7 +158,7 @@ let
   # pool user, collides with none of them (a clash with another declared user is NixOS's own assertion).
   poolUid = n: 40000 + n;
   # The Run's own Podman (ticket 20), started inside its namespaces so it ends with the unit: `docker` and `docker compose`
-  # talk to this service through DOCKER_HOST. There is no user systemd session, hence cgroupfs and the file events logger.
+  # talk to this service through CONTAINER_HOST and DOCKER_HOST. There is no user systemd session, hence cgroupfs and the file events logger.
   # Podman keeps its images and layers in the Workspace's `containers` directory on the Workspaces volume (FERRO_CONTAINERS, wiped by ferro-run after
   # the unit), and its runtime state (sockets, locks, networks) in the Run's runtime directory, which goes with the unit. That leaves the home and /dev/shm clean (the file lock).
   # It stays the Run's parent (not an exec) to take the containers and the service down when Pi ends.
@@ -178,7 +178,11 @@ let
     XDG_CONFIG_HOME=$XDG_RUNTIME_DIR/config podman system service --time=0 "$DOCKER_HOST" >"$XDG_RUNTIME_DIR/podman.log" 2>&1 &
     svc=$!
     for _ in $(seq 100); do [ -S "$XDG_RUNTIME_DIR/podman.sock" ] && break; sleep 0.1; done
-    "$@" && status=0 || status=$?
+    # Pi runs as the pool user, not as root: Podman needs uid 0 of the Run's namespace, but tools refuse root (initdb, so devenv's
+    # services.postgres and with it `devenv test`). A user namespace nested in the Run's maps the pool user's own uid onto that uid 0, so
+    # Pi holds no capability, and its `docker` and `podman` go to the service (CONTAINER_HOST): a local Podman needs that root.
+    env -u _CONTAINERS_USERNS_CONFIGURED -u _CONTAINERS_ROOTLESS_UID -u _CONTAINERS_ROOTLESS_GID CONTAINER_HOST="$DOCKER_HOST" \
+      ${pkgs.util-linux}/bin/unshare --user --map-user="$_CONTAINERS_ROOTLESS_UID" --map-group="$_CONTAINERS_ROOTLESS_GID" -- "$@" && status=0 || status=$?
     # Containers a Run leaves running ignore the unit's SIGTERM: they would hold the stop for TimeoutStopSec.
     podman rm -fa -t 0 >/dev/null 2>&1 || true
     kill $svc
@@ -187,15 +191,18 @@ let
   # Every Run starts in its own user, mount and network namespaces (spike 02's recipe, as the pool user): the netns is a
   # bind mount that goes with the mount namespace, and pasta (no auto-forwarding, no route to the guest's loopback)
   # gives it the internet and two forwards, Gitea and the Docker Hub cache, on the Run's own loopback. Pasta sits in the unit's cgroup, so it
-  # ends with the unit. Inside, uid 0 is the pool user and its subuid range maps to 1..65536. The netns file must not be
+  # ends with the unit. Inside, uid 0 is the pool user (Podman's; Pi is back to the pool user's own uid, in podmanService) and its subuid range maps to 1..65536. The netns file must not be
   # named `netns`: rootless Podman keeps its containers' network namespaces in a directory of that name.
   # The mask on /run/systemd hides the file /etc/resolv.conf points to (resolved's stub), so a resolver that reads it itself (Nix's curl fetching a
   # `github:` input, Go) finds no nameserver and a Run cannot resolve a name: the guest's upstream resolv.conf is put there instead, copied before the mask.
+  # /var/tmp is `containers/tmp` on the Workspaces volume, not the unit's private one in the guest's RAM: a build sent to the service stages its
+  # context and two copies of each layer it commits there (in /var/tmp itself, whatever TMPDIR says), and so does what Pi writes there.
   runNs = pkgs.writeShellScript "ferro-run-ns" ''
     export _CONTAINERS_USERNS_CONFIGURED=done _CONTAINERS_ROOTLESS_UID=$(${pkgs.coreutils}/bin/id -u) _CONTAINERS_ROOTLESS_GID=$(${pkgs.coreutils}/bin/id -g)
     exec ${pkgs.util-linux}/bin/unshare --user --map-root-user --map-auto --mount -- ${pkgs.runtimeShell} -ec '
       dns=$(${pkgs.coreutils}/bin/cat /run/systemd/resolve/resolv.conf 2>/dev/null || true)
       ${pkgs.util-linux}/bin/mount -t tmpfs none /run/systemd
+      ${pkgs.coreutils}/bin/mkdir "$FERRO_CONTAINERS/tmp"; ${pkgs.util-linux}/bin/mount --bind "$FERRO_CONTAINERS/tmp" /var/tmp
       if [ -n "$dns" ]; then ${pkgs.coreutils}/bin/mkdir /run/systemd/resolve; echo "$dns" > /run/systemd/resolve/stub-resolv.conf; fi
       NS=$XDG_RUNTIME_DIR/pasta-ns; touch "$NS"
       ${pkgs.util-linux}/bin/unshare --net="$NS" true

@@ -192,7 +192,7 @@ assert int(row_tokens) == d["tokens"] and abs(float(row_cost) - d["cost"]) < 1e-
 assert d["transcript_expired"] is False
 calls = [t for t in d["transcript"] if t["type"] == "tool_call"]
 assert len(calls) == len([e for e in events if e["type"] == "tool_execution_end"]) and any(t["type"] == "message" and t["role"] == "user" for t in d["transcript"]), d
-assert (calls[0]["name"], calls[0]["is_error"]) == ("bash", False) and "command" in calls[0]["args"] and calls[0]["result"].strip() == "root", calls[0]
+assert (calls[0]["name"], calls[0]["is_error"]) == ("bash", False) and "command" in calls[0]["args"] and calls[0]["result"].strip().startswith("pool"), calls[0]
 # The transcript is redacted (src/redact.rs), the session file is not: the fake Pi echoes its provider key (`sk-test`), which the UI shows as `[provider key]`.
 assert [c["result"] for c in calls] == [e["result"]["content"][0]["text"].replace("sk-test", "[provider key]") for e in events if e["type"] == "tool_execution_end"]
 assert any(c["result"].strip() == "key=[provider key]" for c in calls), calls

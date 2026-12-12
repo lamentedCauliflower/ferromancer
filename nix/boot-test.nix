@@ -274,7 +274,7 @@ in
   };
   # Workspaces on a volume of their own: a Run writes more than /run could hold and builds an image of a gigabyte in many files (some owned by subuids); all of it is gone after the Run, however long that takes. A Run that fills the volume leaves Gitea and Postgres working.
   workspaces = mk "workspaces" {
-    workspacesMiB = 2048;
+    workspacesMiB = 4096; # the image, the build's container and the two copies of its layer that Podman stages in /var/tmp, on this volume, as it commits
     pi = pkgs.writeText "fake-pi-workspaces.json" (builtins.toJSON [ [
       { bash = "sh ${./boot-test/workspaces-pi.sh} ${pkgs.pkgsStatic.busybox}"; }
       { bash = "while [ -e /run/hold ]; do sleep 1; done"; }

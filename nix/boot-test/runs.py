@@ -18,7 +18,7 @@ for row in ferro.succeed(f"{psql} 'select id, workspace_user, exit_reason, ended
     assert (reason, ordered) == ("settled", "t"), row
     events = run_events(rid)
     out = [e["result"]["content"][0]["text"] for e in events if e["type"] == "tool_execution_end"]
-    assert out[0].strip() == "root", out  # uid 0 in its own user namespace, which is the pool user outside (pgrep -u below)
+    assert out[0].strip() == user, out  # the pool user, not root (initdb refuses root): its own uid, though Podman is uid 0 of the Run's namespace
     assert out[1].strip() == "0", out  # home empty at start
     assert "Permission denied" in out[3], out  # the other Run's home is unreadable
     assert out[4].strip() == f"/run/{user}", out

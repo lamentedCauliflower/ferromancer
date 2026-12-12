@@ -11,7 +11,8 @@ run, finished = nix_run, nix_finished  # shared with nix-devenv (prelude.py)
 first = dict(l.split("=", 1) for l in finished(run("build")))
 second = dict(l.split("=", 1) for l in finished(run("build")))
 print(first, second)
-assert first["user"] in ("root",) and first["remote"] == "daemon", first  # uid 0 of its own user namespace, and the daemon, not the store directly
+assert first["user"].startswith("pool") and first["remote"] == "daemon", first  # the pool user, and the daemon, not the store directly
+assert first["initdb"] == "ok", first  # Postgres starts in a Run (devenv's services.postgres): initdb refuses root
 assert first["trusted"] == "0" and first["trusted-users"] == "root", first  # the pool users are not trusted
 assert first["substituters"].split() == ["https://devenv.cachix.org", "https://cache.nixos.org/"] or sorted(first["substituters"].split()) == ["https://cache.nixos.org/", "https://devenv.cachix.org"], first
 assert "devenv.cachix.org-1:w1cLUi8dv3hnoSPGAuibQv+f9TZLr6cv/Hm9XgU50cw=" in first["keys"].split() and "cache.nixos.org-1:" in first["keys"], first
